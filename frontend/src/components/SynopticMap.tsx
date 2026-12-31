@@ -1,3 +1,4 @@
+import { useInbox } from "../inboxContext";
 import "./map.css";
 import { MapLayers } from "./MapLayers";
 import { ForecastTimeline } from "./ForecastTimeline";
@@ -457,7 +458,11 @@ export const SynopticMap: React.FC<Props> = ({
   const [pointOnRight, setPointOnRight] = useState(false);
   const [probe, setProbe] = useState<ProbeCoords | null>(null);
   const [selectedBuoy, setSelectedBuoy] = useState<MarineBuoy | null>(null);
+  const { pins, loaded: inboxReady } = useInbox();
   const [selectedHfRx, setSelectedHfRx] = useState<HfRxMapPin | null>(null);
+  useEffect(() => {
+    if (inboxReady) setSelectedHfRx(prev => prev && (pins.find(p => p.packet_id === prev.packet_id) ?? null));
+  }, [pins, inboxReady]);
   const [zoomReadout, setZoomReadout] = useState(4.1);
   const [radarHdMode, setRadarHdMode] = useState(false);
   const [viewportSynoptic, setViewportSynoptic] = useState<SynopticPayload | null>(null);
@@ -508,6 +513,7 @@ export const SynopticMap: React.FC<Props> = ({
   // Never paint the last frame under the new lead time while a slice loads.
   const synoptic = isHfRxActive || ((candidate?.forecast_hour ?? 0) === forecastHour && !frameError)
     ? candidate : null;
+  const packetPins = inboxReady ? pins : synoptic?.hf_rx_pins;
   const availableFhrs = useMemo(() => frameHours(candidate), [candidate]);
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
@@ -1902,10 +1908,10 @@ export const SynopticMap: React.FC<Props> = ({
       }
 
       // 5b. Amateur HF-RX Station Pins (glowing violet/magenta hex/diamond markers)
-      if (showHfRx && synoptic.hf_rx_pins?.length) {
+      if (showHfRx && packetPins?.length) {
         ctx.save();
         ctx.font = '700 9.5px "JetBrains Mono", monospace';
-        for (const pin of synoptic.hf_rx_pins) {
+        for (const pin of packetPins) {
           if (!Number.isFinite(pin.lat) || !Number.isFinite(pin.lon)) continue;
           const p = map.project([pin.lon, pin.lat]);
           if (p.x < 16 || p.x > rect.width - 28 || p.y < safeTop + 6 || p.y > safeBottom - 6)
@@ -2326,6 +2332,7 @@ export const SynopticMap: React.FC<Props> = ({
     topBarBottom,
     showBuoys,
     showHfRx,
+    packetPins,
     isHfRxActive,
     hfRxPacketId,
     selectedBuoy?.station_id,
@@ -2695,7 +2702,7 @@ export const SynopticMap: React.FC<Props> = ({
               fronts: "Derived · " + count(synoptic?.fronts.length),
               radar: radarNote, sat_ir: satNote, metar_pins: count(synoptic?.metar_pins.length),
               buoys: count(synoptic?.buoy_pins?.length), grayline: "Current sun",
-              hf_rx: count(synoptic?.hf_rx_pins?.length), offline_map: offlineLayersReady ? "Vector coastlines" : "Loading",
+              hf_rx: count(packetPins?.length), offline_map: offlineLayersReady ? "Vector coastlines" : "Loading",
             }} />
           {radarReady && <div className="map-buttons radar-play">
             <button aria-pressed={looping} onClick={() => setLooping(v => !v)}

@@ -1,0 +1,94 @@
+/* The pane follows both the map divider and the available rail width. */
+.outlook {
+  container: week / size;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-value);
+}
+.outlook-empty { text-align: center; margin: auto; color: var(--text-soft); }
+.outlook-grid {
+  display: grid;
+  grid-template-columns: 8em minmax(15em, 1.08fr) minmax(13em, 1.5fr) 4.2em 9em 4em;
+  padding-inline: 7px;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: clamp(11px, 4.5cqh, 14px);
+}
+.outlook-head {
+  position: sticky; top: 0; z-index: 2;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  min-height: clamp(17px, 7cqh, 23px);
+  color: var(--text-soft); font-weight: 700;
+  text-transform: uppercase;
+}
+.outlook-head span { font-size: .89em; letter-spacing: .035em; }
+.outlook-head span:nth-child(n+3) { text-align: center; }
+.outlook-head span:nth-child(n+5) { text-align: right; }
+.outlook-day {
+  flex: 1 0 auto;
+  min-width: 100%;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+}
+.outlook-day:nth-child(even) { background: color-mix(in srgb, var(--text-soft) 5%, transparent); }
+.outlook-day[data-today=true] { box-shadow: inset 2px 0 var(--accent); }
+.outlook-day[data-today=true] .outlook-date strong { color: var(--accent); }
+.outlook-day:is([open], :hover) { background: var(--sel-bg); }
+.outlook-day summary {
+  list-style: none;
+  cursor: pointer;
+  min-height: max(19px, calc((100cqh - clamp(17px, 7cqh, 23px)) / 7 - 1.2px));
+}
+.outlook-day summary::-webkit-details-marker { display: none; }
+.outlook-day summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.outlook-date, .outlook-condition, .outlook-range, .outlook-uv { display: flex; align-items: center; gap: .55em; }
+.outlook-date::before { content: ""; width: .39em; height: .39em; border-right: 1.5px solid; border-bottom: 1.5px solid; color: var(--text-soft); transform: rotate(-45deg); }
+.outlook-day[open] .outlook-date::before { transform: rotate(45deg); }
+.outlook-date time { margin-left: auto; color: var(--text-soft); font-size: .92em; }
+.outlook-condition { font-weight: 600; }
+.outlook-condition span { overflow: hidden; text-overflow: ellipsis; }
+.outlook-condition small { color: var(--text-soft); font-weight: 500; }
+.outlook-short { display: none; }
+.weather-symbol {
+  --sun: #ffca57; --cloud: #c5daec; --rain: #54c9ff; --ice: #91f0ff;
+  height: clamp(18px, 11cqh, 36px);
+  width: auto; flex: none;
+}
+.outlook-range > :first-child, .outlook-range strong { min-width: 4.4em; }
+.outlook-range > :first-child { text-align: right; color: var(--text); }
+.outlook-track { flex: 1; height: .53em; position: relative; background: #93a7c52b; border-radius: 9px; }
+.outlook-track span { position: absolute; inset-block: 0; border-radius: inherit; }
+.outlook-track i { position: absolute; top: 50%; transform: translate(-50%, -50%); width: .75em; height: .75em; border-radius: 50%; background: var(--text-value); border: 1.5px solid var(--bg); }
+.outlook-pop { justify-self: center; padding: 0 .45em; border-radius: 1em; font-weight: 600; }
+.outlook-pop[data-risk] { color: #96daff; background: #38bdf81a; }
+.outlook-pop[data-risk=medium] { background: #0ea5e938; color: #bae6fd; }
+.outlook-pop[data-risk=high] { background: #0284c75c; color: #e0f2fe; box-shadow: inset 0 0 0 1px #7dd3fc; }
+.outlook-wind { text-align: right; }
+.outlook-wind strong { color: var(--warn); }
+.outlook-uv { font-weight: 700; justify-content: flex-end; }
+.outlook-meter { display: flex; width: 2em; gap: 2px; }
+.outlook-meter i { flex: 1; height: .4em; background: currentColor; border-radius: 2px; }
+.outlook-details { display: flex; gap: 5px 16px; flex-wrap: wrap; padding: 5px 12px 9px; font-size: 12px; }
+.outlook-details strong { color: var(--accent); }
+@container week (max-width: 1040px) {
+  .outlook-condition small { display: none; }
+  .outlook-grid { font-size: clamp(11px, 4.5cqh, 12px); }
+}
+@container week (max-width: 800px) {
+  .outlook-grid { grid-template-columns: 92px minmax(135px, 1fr) minmax(145px, 1.45fr) 44px 90px 26px; gap: 5px; padding-inline: 5px; font-size: 11px; }
+  .outlook-meter, .outlook-long { display: none; }
+  .outlook-short { display: inline; }
+}
+@container week (max-width: 590px) {
+  .outlook-date time { display: none; }
+  .outlook-grid { grid-template-columns: 55px minmax(114px, 1fr) minmax(125px, 1.4fr) 38px 84px 22px; gap: 3px; padding-inline: 3px; }
+  .weather-symbol { max-height: 22px; }
+}
+@media (forced-colors: active) {
+  .weather-symbol { --sun: CanvasText; --cloud: CanvasText; --rain: CanvasText; --ice: CanvasText; }
+}

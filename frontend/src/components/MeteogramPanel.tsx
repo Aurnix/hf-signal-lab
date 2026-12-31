@@ -1,5 +1,7 @@
+import { WeatherSymbol } from "./WeatherSymbol";
+import { dayCaption, forecastSymbol, stationDate } from "../weatherSymbol";
 import { chartTime, nearestHour, utc, HOUR } from "../mapForecast";
-import { marineSafety } from "../feeds";
+import { marineSafety, effectiveState } from "../feeds";
 import { useWorkspaceState } from "../workspace";
 import React, { useEffect, useId, useMemo, useState } from "react";
 import { fmtTemp, fmtWind } from "../api";
@@ -667,7 +669,6 @@ export const MeteogramPanel: React.FC<Props> = ({
   const [tab, setTab] = useWorkspaceState<ChartTab>("MeteogramPanel.tab", "24h");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [pin, setPin] = useState<{ time: number; index: number } | null>(null);
-  const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
 
   // Press Escape anywhere to unpin a locked comparison hour
   useEffect(() => {
@@ -684,6 +685,8 @@ export const MeteogramPanel: React.FC<Props> = ({
   const hourly = dashboard?.weather.hourly ?? EMPTY_HOURLY;
   const grid48 = dashboard?.weather.grid_48h ?? EMPTY_GRID48;
   const daily = dashboard?.weather.daily ?? EMPTY_DAILY;
+  const today = tab === "7day"
+    ? stationDate(Date.now(), dashboard?.weather.timezone, dashboard?.weather.utc_offset_seconds) : null;
   const cur = dashboard?.weather.current;
   const hfRxMeta = dashboard?.hf_rx_meta ?? null;
   const received = Boolean(hfRxMeta?.active);
@@ -1680,7 +1683,7 @@ export const MeteogramPanel: React.FC<Props> = ({
             {received && !isMarineTab
               ? lastHour ? `HF FORECAST TO +${lastHour}h` : "HF SNAPSHOT"
               : tab === "7day"
-              ? "METEOGRAM & 7-DAY OUTLOOK"
+              ? "7-day outlook"
               : tab === "marine"
               ? "METEOGRAM & MARINE SWELL"
               : "Meteogram"}
@@ -3182,61 +3185,24 @@ export const MeteogramPanel: React.FC<Props> = ({
             </>
           )
         ) : tab === "7day" ? (
-          /* Compact, zero-clip 7-Day Horizontal Outlook Rows (all 7 days visible) */
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              minHeight: 0,
-              overflowY: "auto",
-            }}
-          >
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns:
-                  "86px minmax(100px, 1.05fr) minmax(144px, 1.75fr) 58px 104px 62px",
-                gap: 8,
-                alignItems: "center",
-                padding: "1px 8px 3px",
-                borderBottom: "1px solid var(--border)",
-                fontSize: 9,
-                fontWeight: 700,
-                letterSpacing: "0.06em",
-                color: "var(--text-soft)",
-                flexShrink: 0,
-              }}
-            >
-              <span>DAY</span>
-              <span>CONDITION</span>
-              <span style={{ textAlign: "center" }}>7-DAY RANGE</span>
-              <span style={{ textAlign: "center" }}>POP</span>
-              <span style={{ textAlign: "right" }}>WIND / GUST</span>
-              <span style={{ textAlign: "right" }}>UV</span>
+          <div className="outlook" role="region" aria-label="Seven-day forecast">
+            <div className="outlook-grid outlook-head">
+              <span>Day</span>
+              <span>Conditions</span>
+              <span>Low · High</span>
+              <span title="Maximum probability of precipitation">PoP</span>
+              <span>Wind · {windUnit}</span>
+              <span>UV</span>
             </div>
-
             {daily.length === 0 ? (
-              <div
-                style={{
-                  padding: 18,
-                  textAlign: "center",
-                  color: "var(--text-soft)",
-                  fontSize: 11,
-                }}
-              >
-                Awaiting 7-day forecast data…
+              <div role="status" className="outlook-empty">
+                {dashboard ? "Seven-day forecast unavailable for this station." : "Loading seven-day forecast…"}
               </div>
             ) : (
-              daily.map((d, i) => {
-                const dt = new Date(d.date + "T12:00:00");
-                const dayLabel =
-                  i === 0
-                    ? "TODAY"
-                    : Number.isNaN(dt.getTime())
-                    ? "DAY"
-                    : dt
-                        .toLocaleDateString("en-US", { weekday: "short" })
-                        .toUpperCase();
+              daily.map((d) => {
+                const dayLabel = dayCaption(d.date, today);
+                const isToday = dayLabel === "Today";
+                const symbol = forecastSymbol(d.weather_code, d.condition_abbr);
                 const hasRange = d.temp_min_c != null && d.temp_max_c != null;
                 const loC = toTempC(d.temp_min_c, d.temp_min_f) ?? daySpan.minC;
                 const hiC = toTempC(d.temp_max_c, d.temp_max_f) ?? daySpan.maxC;
@@ -3273,7 +3239,8 @@ export const MeteogramPanel: React.FC<Props> = ({
 
                 const curTempC = toTempC(cur?.temp_c, cur?.temp_f);
                 const showCurDot =
-                  i === 0 &&
+                  isToday &&
+                  effectiveState(dashboard?.weather.health?.surface) === "fresh" &&
                   curTempC !== null &&
                   curTempC >= loC - 0.5 &&
                   curTempC <= hiC + 0.5;
@@ -3310,320 +3277,60 @@ export const MeteogramPanel: React.FC<Props> = ({
                     ? "#facc15"
                     : "var(--ok)";
 
-                const isHovered = hoveredDayIdx === i;
-                const rowBg = isHovered
-                  ? "var(--sel-bg)"
-                  : i % 2 === 0
-                  ? "rgba(148, 163, 184, 0.065)"
-                  : "transparent";
-
+                const sunrise = fmtIsoHHMM(d.sunrise);
+                const sunset = fmtIsoHHMM(d.sunset);
+                const description = symbol.kind === "unknown" ? symbol.label : d.condition || symbol.label;
+                const low = fmtTemp(d.temp_min_f, d.temp_min_c, units);
+                const high = fmtTemp(d.temp_max_f, d.temp_max_c, units);
                 return (
-                  <div
-                    key={d.date}
-                    onMouseEnter={() => setHoveredDayIdx(i)}
-                    onMouseLeave={() => setHoveredDayIdx(null)}
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns:
-                        "86px minmax(100px, 1.05fr) minmax(144px, 1.75fr) 58px 104px 62px",
-                      gap: 8,
-                      alignItems: "center",
-                      padding: "3px 8px",
-                      minHeight: 21,
-                      flex: "1 0 auto",
-                      borderRadius: 3,
-                      background: rowBg,
-                      borderBottom:
-                        i < daily.length - 1
-                          ? "1px dashed color-mix(in srgb, var(--border) 55%, transparent)"
-                          : "none",
-                      borderLeft:
-                        i === 0
-                          ? "2px solid var(--accent)"
-                          : "2px solid transparent",
-                      transition: "background 0.12s ease",
-                    }}
-                  >
-                    {/* Day + Date inline */}
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "baseline",
-                        gap: 5,
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      <strong
-                        style={{
-                          fontSize: 10,
-                          color: i === 0 ? "var(--accent)" : "var(--text-value)",
-                          letterSpacing: "0.03em",
-                          minWidth: 34,
-                        }}
-                      >
-                        {dayLabel}
-                      </strong>
-                      <span style={{ fontSize: 9, color: "var(--text-soft)" }}>
-                        {fmtIsoMMDD(d.date, d.date)}
+                  <details key={d.date} className="outlook-day" data-today={isToday}>
+                    <summary className="outlook-grid"
+                      title={`${description} · Sunrise ${sunrise} · Sunset ${sunset} · Show details`}>
+                      <span className="outlook-date">
+                        <strong>{dayLabel}</strong>
+                        <time dateTime={d.date}>{fmtIsoMMDD(d.date, "—")}</time>
                       </span>
-                    </div>
-
-                    {/* Condition Abbr + Description */}
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 5,
-                        minWidth: 0,
-                      }}
-                      title={`${d.condition} · Sunrise ${fmtIsoHHMM(d.sunrise)} · Sunset ${fmtIsoHHMM(d.sunset)}`}
-                    >
-                      <span
-                        style={{
-                          fontSize: 9,
-                          fontWeight: 700,
-                          color: wxColor(d.condition_abbr),
-                          padding: "0.5px 4px",
-                          borderRadius: 3,
-                          border: `1px solid color-mix(in srgb, ${wxColor(
-                            d.condition_abbr
-                          )} 55%, transparent)`,
-                          background: "var(--bar)",
-                          flexShrink: 0,
-                          letterSpacing: "0.03em",
-                          lineHeight: 1.25,
-                        }}
-                      >
-                        {d.condition_abbr}
+                      <span className="outlook-condition">
+                        <WeatherSymbol kind={symbol.kind} />
+                        <span className="outlook-long">{symbol.label}</span>
+                        <span className="outlook-short">{symbol.compact}</span>
+                        {symbol.kind !== "unknown" && <small>{symbol.abbr}</small>}
                       </span>
-                      <span
-                        style={{
-                          fontSize: 9.8,
-                          color: "var(--text-soft)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {d.condition}
+                      <span className="outlook-range" aria-label={`Low ${low}, high ${high}`}>
+                        <span>{low}</span>
+                        <span className="outlook-track">
+                          {hasRange && <span style={{
+                            left: leftPct + "%", width: widthPct + "%",
+                            background: `linear-gradient(90deg, ${relColorAt(loC)}, ${relColorAt(midC)}, ${relColorAt(hiC)})`,
+                          }} />}
+                          {hasRange && curDotPct !== null &&
+                            <i style={{ left: curDotPct + "%" }} title={`Now ${fmtTemp(cur?.temp_f, cur?.temp_c, units)}`} />}
+                        </span>
+                        <strong>{high}</strong>
                       </span>
-                    </div>
-
-                    {/* Cold -> Warm Temp Range Bar */}
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 7,
-                        minWidth: 0,
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: 34,
-                          textAlign: "right",
-                          fontSize: 10,
-                          fontWeight: 600,
-                          color: "var(--text-soft)",
-                          flexShrink: 0,
-                        }}
-                      >
-                        {fmtTemp(d.temp_min_f, d.temp_min_c, units)}
-                      </span>
-                      <div
-                        style={{
-                          position: "relative",
-                          flex: 1,
-                          height: 6,
-                          borderRadius: 999,
-                          background: "rgba(140, 165, 195, 0.14)",
-                          border: "1px solid rgba(140, 165, 195, 0.18)",
-                          minWidth: 48,
-                        }}
-                      >
-                        <div
-                          style={{
-                            position: "absolute",
-                            left: `${leftPct}%`,
-                            width: hasRange ? `${widthPct}%` : 0,
-                            top: -0.5,
-                            bottom: -0.5,
-                            borderRadius: 999,
-                            background: `linear-gradient(90deg, ${relColorAt(
-                              loC
-                            )}, ${relColorAt(midC)}, ${relColorAt(hiC)})`,
-                          }}
-                        />
-                        {hasRange && curDotPct !== null && (
-                          <div
-                            title={`Now: ${fmtTemp(cur?.temp_f, cur?.temp_c, units)}`}
-                            style={{
-                              position: "absolute",
-                              left: `${curDotPct}%`,
-                              top: "50%",
-                              transform: "translate(-50%, -50%)",
-                              width: 7,
-                              height: 7,
-                              borderRadius: "50%",
-                              background: "var(--text-value)",
-                              border: "1.5px solid var(--bg)",
-                              boxShadow: "0 0 4px rgba(255,255,255,0.7)",
-                            }}
-                          />
-                        )}
-                      </div>
-                      <span
-                        style={{
-                          width: 34,
-                          textAlign: "left",
-                          fontSize: 10,
-                          fontWeight: 700,
-                          color: "var(--text-value)",
-                          flexShrink: 0,
-                        }}
-                      >
-                        {fmtTemp(d.temp_max_f, d.temp_max_c, units)}
-                      </span>
-                    </div>
-
-                    {/* Severity-Ramped Precip Probability Pill */}
-                    <div style={{ display: "flex", justifyContent: "center" }}>
-                      <span
-                        title={precipTitle}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 2.5,
-                          padding: "0.5px 6px",
-                          borderRadius: 999,
-                          fontSize: 9.2,
-                          fontWeight: 700,
-                          background:
-                            pop >= 80
-                              ? "rgba(2, 132, 199, 0.36)"
-                              : pop >= 50
-                              ? "rgba(14, 165, 233, 0.22)"
-                              : pop >= 25
-                              ? "rgba(56, 189, 248, 0.11)"
-                              : "var(--panel-alt)",
-                          border: `1px solid ${
-                            pop >= 80
-                              ? "#7dd3fc"
-                              : pop >= 50
-                              ? "#38bdf8"
-                              : pop >= 25
-                              ? "rgba(56, 189, 248, 0.42)"
-                              : "var(--border)"
-                          }`,
-                          color:
-                            pop >= 80
-                              ? "#e0f2fe"
-                              : pop >= 50
-                              ? "#bae6fd"
-                              : pop >= 25
-                              ? "#7dd3fc"
-                              : "var(--text-soft)",
-                          minWidth: 44,
-                          justifyContent: "center",
-                          lineHeight: 1.35,
-                        }}
-                      >
-                        <svg
-                          width="6.5"
-                          height="8"
-                          viewBox="0 0 8 10"
-                          aria-hidden="true"
-                          style={{ flexShrink: 0 }}
-                        >
-                          <path
-                            d="M4 0.6 C4 0.6 0.8 4.6 0.8 6.6 A3.2 3.2 0 0 0 7.2 6.6 C7.2 4.6 4 0.6 4 0.6 Z"
-                            fill="currentColor"
-                            opacity={pop >= 20 ? 0.92 : 0.45}
-                          />
-                        </svg>
+                      <span className="outlook-pop" title={precipTitle}
+                        data-risk={pop >= 80 ? "high" : pop >= 50 ? "medium" : pop >= 25 ? "low" : undefined}>
                         {popLabel}
                       </span>
-                    </div>
-
-                    {/* Wind + Gust Inline Micro-Readout (unambiguous G prefix) */}
-                    <div
-                      style={{
-                        textAlign: "right",
-                        fontSize: 9.5,
-                        color: "var(--text-soft)",
-                        whiteSpace: "nowrap",
-                      }}
-                      title={
-                        showGust
-                          ? `Max wind ${d.wind_dir_card} ${windVal ?? "—"} ${windUnit}, gusts to ${gustVal} ${windUnit}`
-                          : `Max wind ${d.wind_dir_card} ${windVal ?? "—"} ${windUnit}`
-                      }
-                    >
-                      <span style={{ color: "var(--text-value)", fontWeight: 600 }}>
-                        {d.wind_dir_card} {windVal ?? "—"}
+                      <span className="outlook-wind">
+                        {d.wind_dir_card || "—"} {windVal ?? "—"}
+                        {showGust && <strong> G{gustVal}</strong>}
                       </span>
-                      <span style={{ fontSize: 8.5, marginLeft: 1 }}>
-                        {windUnit}
-                      </span>
-                      {showGust && (
-                        <span
-                          style={{
-                            fontSize: 8.8,
-                            color: "var(--warn)",
-                            fontWeight: 700,
-                            marginLeft: 3,
-                          }}
-                        >
-                          G{gustVal}
+                      <span className="outlook-uv" style={{ color: uvColor }} title={`Peak UV index ${d.uv_max?.toFixed(1) ?? "—"}`}>
+                        {d.uv_max == null ? "—" : Math.round(uv)}
+                        <span className="outlook-meter" aria-hidden="true">
+                          {[2, 4, 6, 8].map(level => <i key={level} style={{ opacity: uv >= level ? 1 : .18 }} />)}
                         </span>
-                      )}
-                    </div>
-
-                    {/* UV Micro-Readout Inline */}
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "flex-end",
-                        gap: 4,
-                      }}
-                      title={`Peak UV Index: ${d.uv_max?.toFixed(1) ?? "—"} (scale 0–11+)`}
-                    >
-                      <span
-                        style={{
-                          fontSize: 9.2,
-                          fontWeight: 700,
-                          color: uvColor,
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        UV{d.uv_max == null ? "—" : Math.round(uv)}
                       </span>
-                      <div
-                        style={{
-                          display: "flex",
-                          gap: 1,
-                          width: 24,
-                          height: 4,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {[2, 4, 6, 8].map((lvl) => (
-                          <span
-                            key={lvl}
-                            style={{
-                              flex: 1,
-                              borderRadius: 1,
-                              background:
-                                uv >= lvl
-                                  ? uvColor
-                                  : "rgba(148, 163, 184, 0.2)",
-                            }}
-                          />
-                        ))}
-                      </div>
+                    </summary>
+                    <div className="outlook-details">
+                      <strong>{description}{symbol.kind !== "unknown" && " · " + symbol.abbr}</strong>
+                      <span>Sunrise {sunrise} · Sunset {sunset} local</span>
+                      <span>Precipitation {precipTitle}</span>
+                      <span>Gusts {gustVal ?? "—"} {windUnit}</span>
+                      <span>Peak UV {d.uv_max?.toFixed(1) ?? "—"}</span>
                     </div>
-                  </div>
+                  </details>
                 );
               })
             )}

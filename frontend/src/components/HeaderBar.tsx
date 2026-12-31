@@ -315,7 +315,7 @@ export const HeaderBar: React.FC<Props> = ({
                 ? `Active Off-Grid HF-RX Packet from ${hfRxMeta.from_callsign} (${hfRxMeta.mode} · ${hfRxMeta.wire_bytes} B · CRC ${hfRxMeta.crc32_hex}) — click to manage (O)`
                 : `Off-Grid Field Toolkit & HF-RX Manager (O)${
                     dashboard?.offline_readiness
-                      ? ` · ${offlineReadyPct}% ready`
+                      ? ` · cache inventory ${offlineReadyPct}%`
                       : ""
                   }`
             }
@@ -327,7 +327,7 @@ export const HeaderBar: React.FC<Props> = ({
             {!hfRxMeta && offlineReadyPct >= 60 && (
               <span
                 className="offgrid-ready-dot"
-                aria-label={`Off-grid cache ready (${offlineReadyPct}%)`}
+                aria-label={`Off-grid cache inventory (${offlineReadyPct}%)`}
               />
             )}
           </button>

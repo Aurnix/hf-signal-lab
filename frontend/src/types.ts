@@ -665,6 +665,8 @@ export interface HfRxMeta {
 }
 
 export interface OfflineReadiness {
+  gfs_cycle_utc?: string | null;
+  hrrr_cycle_utc?: string | null;
   gfs_cached_fhrs: number[];
   gfs_cache_mb: number;
   hrrr_cached_fhrs: number[];

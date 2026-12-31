@@ -1,3 +1,5 @@
+import { useInbox } from "../inboxContext";
+import { PacketInbox } from "./PacketInbox";
 import "./comms.css";
 import { DispatchTransfer, type StagedRequest } from "./DispatchTransfer";
 import { prepareMessage, inScope, linkSummary, crcMismatch } from "../comms";
@@ -53,7 +55,7 @@ interface Props {
   onLoadHfRxDashboard?: (dash: DashboardPayload) => void;
 }
 
-type StreamTab = "session" | "packets" | "hex" | "wxv2";
+type StreamTab = "session" | "packets" | "hex" | "wxv2" | "inbox";
 type DirFilter = "ALL" | "TX" | "RX" | "SYS";
 type MsgDir = "TX" | "RX" | "SYS";
 
@@ -741,6 +743,7 @@ export const CommsView: React.FC<Props> = ({
   onInspectPayload,
   onLoadHfRxDashboard,
 }) => {
+  const { store, packets: inboxPackets, open: openPacket } = useInbox();
   const [streamTab, setStreamTab] = useWorkspaceState<StreamTab>("CommsView.streamTab", "session");
   const [hexSource, setHexSource] = useWorkspaceState<"v1" | "v2">("CommsView.hexSource", "v2");
   const [dirFilter, setDirFilter] = useWorkspaceState<DirFilter>("CommsView.dirFilter", "ALL");
@@ -1239,7 +1242,7 @@ export const CommsView: React.FC<Props> = ({
     setDraft("");
     setSentNotice(`Simulated #${frame.seq} to ${activePeer}`);
     setFollowing(true);
-    if (streamTab === "wxv2" || streamTab === "hex") {
+    if (streamTab === "wxv2" || streamTab === "hex" || streamTab === "inbox") {
       setStreamTab("session");
     }
   };
@@ -1637,12 +1640,12 @@ export const CommsView: React.FC<Props> = ({
     }));
 
     try {
-      const res = await api.ingestWxPacket({
+      const res = await store.save(api.ingestWxPacket({
         wire_b64: wireB64,
         from_callsign: config.callsign || "LOCAL",
         origin: "local_weather",
         mode: "LOCAL WX",
-      });
+      }));
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
       const { wb, crc } = populateVerifiedWxV2FromIngest(
         res,
@@ -1703,12 +1706,12 @@ export const CommsView: React.FC<Props> = ({
     }));
 
     try {
-      const res = await api.ingestWxPacket({
+      const res = await store.save(api.ingestWxPacket({
         wire_b64: cleanB64,
         from_callsign: callsign,
         mode: "WX_V2 IMPORT",
         origin: "import",
-      });
+      }));
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
       const { wb, crc } = populateVerifiedWxV2FromIngest(
         res,
@@ -1780,7 +1783,7 @@ export const CommsView: React.FC<Props> = ({
     }));
 
     try {
-      const res = await api.simulateHfPeer({ preset: p.preset });
+      const res = await store.save(api.simulateHfPeer({ preset: p.preset }));
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
       const { wb, rb, tx4k, ratio, crc } = populateVerifiedWxV2FromIngest(
         res,
@@ -1831,15 +1834,9 @@ export const CommsView: React.FC<Props> = ({
   const loadCurrentDecodedIntoWxStation = async () => {
     if (decoderBusy || wxV2State.status !== "verified" || !wxV2State.wireB64 || wxV2State.flipInfo) return;
     if (wxV2State.loadedDashboard) {
-      onLoadHfRxDashboard?.(wxV2State.loadedDashboard);
-      setWxV2State((prev) => ({ ...prev, loadedIntoWx: true }));
-      pushMsg(
-        "SYS",
-        "WX-STATION",
-        `Loaded ${wxV2State.sourceCallsign || activePeer} (${wxV2State.decoded?.qth.grid || "—"}) packet into main Weather Station offline.`,
-        `0x${(wxV2State.expectedCrc || "").toUpperCase()}`,
-        true
-      );
+      const id = wxV2State.loadedDashboard.hf_rx_meta?.packet_id;
+      if (id) openPacket(id);
+      else onLoadHfRxDashboard?.(wxV2State.loadedDashboard);
       return;
     }
     // A remote or imported packet already has a loadedDashboard. Never
@@ -2359,7 +2356,7 @@ export const CommsView: React.FC<Props> = ({
               )}
               {streamTab === "wxv2"
                 ? "WX2 inspector"
-                : streamTab === "hex" ? "Dashboard bytes" : scope || "All traffic"}
+                : streamTab === "inbox" ? "Stored weather" : streamTab === "hex" ? "Dashboard bytes" : scope || "All traffic"}
             </span>
             <div className="bracket-bar" style={{ flexWrap: "wrap" }}>
               <button
@@ -2392,6 +2389,10 @@ export const CommsView: React.FC<Props> = ({
                 aria-pressed={streamTab === "wxv2"} onClick={() => setStreamTab("wxv2")}
               >
                 WX2 decoder
+              </button>
+              <button className={`bracket-btn ${streamTab === "inbox" ? "active" : ""}`}
+                aria-pressed={streamTab === "inbox"} onClick={() => setStreamTab("inbox")}>
+                WX2 inbox ({inboxPackets.length})
               </button>
             </div>
           </div>
@@ -2523,7 +2524,7 @@ export const CommsView: React.FC<Props> = ({
                 const el = e.currentTarget;
                 if (streamTab === "session") setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 12);
               }}>
-              {streamTab === "hex" ? (
+              {streamTab === "inbox" ? <PacketInbox /> : streamTab === "hex" ? (
                 <>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexShrink: 0 }}>
                     <div className="bracket-bar">

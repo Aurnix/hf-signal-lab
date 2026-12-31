@@ -1,9 +1,11 @@
+import { useInbox } from "../inboxContext";
+import { PacketInbox } from "./PacketInbox";
+import { AirtimePlanner } from "./AirtimePlanner";
 import "./dispatch.css";
 import { DispatchSetups } from "./DispatchSetups";
 import { WxImport } from "./WxImport";
-import { deletionAllowed, packetMatches, extractErrorMessage } from "../dispatch";
+import { extractErrorMessage } from "../dispatch";
 import { bulletinBody, filterBulletins, updateBulletinCache } from "../bulletin";
-import { packetLabel } from "../feeds";
 import { useWorkspaceState } from "../workspace";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -19,11 +21,9 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
-  Trash2,
-  Waves,
   X,
 } from "lucide-react";
-import { api, fmtBaro, fmtTemp } from "../api";
+import { api } from "../api";
 import type {
   AppConfig,
   DashboardPayload,
@@ -66,9 +66,6 @@ interface SaildocsEstimate {
   ny: number;
   nx: number;
   est_grib_bytes: number;
-  grib_tx_time_s_4kbps: number;
-  grib_tx_time_s_2400bps: number;
-  grib_tx_time_s_1200bps: number;
 }
 
 interface LocalResult {
@@ -254,40 +251,20 @@ function numField(obj: Record<string, unknown>, key: string, fallback = 0): numb
 }
 
 function parseSaildocsEstimate(raw: Record<string, unknown>): SaildocsEstimate {
-  const airtime =
-    raw.airtime && typeof raw.airtime === "object"
-      ? (raw.airtime as Record<string, { grib_s?: number; v2_s?: number }>)
-      : {};
   return {
     saildocs_cmd: typeof raw.saildocs_cmd === "string" ? raw.saildocs_cmd : "",
     ny: numField(raw, "ny"),
     nx: numField(raw, "nx"),
     est_grib_bytes: numField(raw, "est_grib_bytes"),
-    grib_tx_time_s_4kbps: numField(raw, "grib_tx_time_s_4kbps", airtime.fireball_mcs6_4070bps?.grib_s ?? 0),
-    grib_tx_time_s_2400bps: numField(raw, "grib_tx_time_s_2400bps", airtime.vara_hf_2400bps?.grib_s ?? 0),
-    grib_tx_time_s_1200bps: numField(raw, "grib_tx_time_s_1200bps", airtime.robust_mcs2_1200bps?.grib_s ?? 0),
   };
 }
 
-function fmtBytes(n: number | undefined): string {
-  if (n == null || !Number.isFinite(n)) return "—";
-  if (n < 1024) return `${Math.round(n)} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 function fmtAirtime(sec: number | undefined): string {
-  if (sec == null || !Number.isFinite(sec) || sec <= 0) return "0.0s";
-  if (sec < 10) return `${sec.toFixed(1)}s`;
-  if (sec < 60) return `${Math.round(sec)}s`;
-  if (sec < 3600) {
-    const m = Math.floor(sec / 60);
-    const s = Math.round(sec % 60);
-    return `${m}m ${String(s).padStart(2, "0")}s`;
-  }
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  return `${h}h ${m}m`;
+  if (!sec || !Number.isFinite(sec) || sec < 0) return "—";
+  if (sec < 0.1) return "<0.1s";
+  if (sec < 10) return sec.toFixed(1) + "s";
+  const seconds = Math.round(sec);
+  return seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + String(seconds % 60).padStart(2, "0") + "s";
 }
 
 function fmtUtcAge(iso: string | null | undefined, nowMs: number): string {
@@ -343,16 +320,6 @@ function categoryTone(category: string): string {
   if (cat === "TROPICAL") return "warn";
   if (cat === "SPACE WX") return "ok";
   return "";
-}
-
-function formatPacketWind(pkt: HfRxPacketRecord, units: UnitSystem): string {
-  const s = pkt.summary;
-  if (!s || s.wind_kt == null) return "—";
-  const dir = s.wind_dir_card ? `${s.wind_dir_card} ` : "";
-  if (units === "metric") {
-    return `${dir}${Math.round(s.wind_kt * 1.852)} km/h`;
-  }
-  return `${dir}${Math.round(s.wind_kt)} kt`;
 }
 
 function boxSpanLon(lonMin: number, lonMax: number): number {
@@ -433,8 +400,6 @@ function getSvgRectsForBox(box: BoxCoords): { x: number; y: number; w: number; h
 export function WxDispatchView({
   config,
   location,
-  dashboard,
-  units,
   onInspectPayload,
   onLoadHfRxPacket,
   onOpenOffline,
@@ -443,8 +408,7 @@ export function WxDispatchView({
   const [task, setTask] = useWorkspaceState<"compose" | "bulletins">("dispatch.task", "compose");
   const [inboxSearch, setInboxSearch] = useWorkspaceState("dispatch.inboxSearch", "");
   const [importOpen, setImportOpen] = useWorkspaceState("dispatch.importOpen", false);
-  const [confirmId, setConfirmId] = useState<string | null>(null);
-  const inboxSeq = useRef(0);
+  const { store, packets } = useInbox();
   const [copyFailed, setCopyFailed] = useState(false);
   // --- Left: NOAA Catalog + Peer Sim ---
   const [catalog, setCatalog] = useState<WinlinkCatalogItem[]>([]);
@@ -489,14 +453,6 @@ export function WxDispatchView({
 
   const [coastPaths, setCoastPaths] = useState<string[]>(() => _coastlinePathsCache ?? []);
 
-  // --- Right: HF-RX Inbox + Import .wx2 ---
-  const [packets, setPackets] = useState<HfRxPacketRecord[]>(
-    dashboard?.hf_rx_packets ?? []
-  );
-  const [inboxLoading, setInboxLoading] = useState(false);
-  const [inboxErr, setInboxErr] = useState<string | null>(null);
-  const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
-
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -515,22 +471,6 @@ export function WxDispatchView({
       cancelled = true;
     };
   }, [coastPaths.length]);
-
-  const refreshInbox = useCallback(async () => {
-    const id = ++inboxSeq.current;
-    setConfirmId(null);
-    setInboxLoading(true);
-    setInboxErr(null);
-    try {
-      const res = await api.listHfRxPackets();
-      if (id !== inboxSeq.current) return;
-      setPackets(res.packets || []);
-    } catch (e) {
-      if (id === inboxSeq.current) setInboxErr(extractErrorMessage(e));
-    } finally {
-      if (id === inboxSeq.current) setInboxLoading(false);
-    }
-  }, []);
 
   const loadProduct = useCallback(async (productId: string, forceRefresh = false) => {
     const seq = ++productReqSeq.current;
@@ -577,9 +517,8 @@ export function WxDispatchView({
 
   useEffect(() => {
     void loadCatalog();
-    void refreshInbox();
-    return () => { catalogReqSeq.current++; productReqSeq.current++; copySeq.current++; inboxSeq.current++; };
-  }, [loadCatalog, refreshInbox]);
+    return () => { catalogReqSeq.current++; productReqSeq.current++; copySeq.current++; };
+  }, [loadCatalog]);
 
   // --- Parsed bounding box & debounced Saildocs estimate ---
   const parsedBox = useMemo(
@@ -717,7 +656,7 @@ export function WxDispatchView({
     setFailedPreview(null);
     setSaved(null);
     try {
-      const res = await api.winlinkGribRequest({
+      const res = await store.save(api.winlinkGribRequest({
         lat_min: box.lat_min,
         lat_max: box.lat_max,
         lon_min: box.lon_min,
@@ -727,7 +666,7 @@ export function WxDispatchView({
         station_name: label,
         ingest: !!preview,
         expected_wire_b64: preview?.v2_binary.wire_b64,
-      });
+      }));
       if (preview && !res.packet) throw new Error("GFS was encoded but the inbox did not confirm a save.");
       setSaved({
         inputKey, fhr: res.fhr, valid_time: res.valid_time, cycle_label: res.cycle_label,
@@ -737,7 +676,6 @@ export function WxDispatchView({
       });
       if (preview) {
         setInboxSearch("");
-        void refreshInbox();
       }
     } catch (e) {
       setFailedPreview({ key: inputKey, message: extractErrorMessage(e) });
@@ -750,32 +688,13 @@ export function WxDispatchView({
     setSimBusyPreset(preset);
     setSimErr(null);
     try {
-      const res = await api.simulateHfPeer({ preset });
+      const res = await store.save(api.simulateHfPeer({ preset }));
       setSimToast({ packet: res.packet });
       setInboxSearch("");
-      void refreshInbox();
     } catch (e) {
       setSimErr(extractErrorMessage(e));
     } finally {
       setSimBusyPreset(null);
-    }
-  };
-
-  const handleDeletePacket = async (pktId: string) => {
-    if (!deletionAllowed(pktId, activeHfRxId, confirmId, !!busyDeleteId)) return;
-    setConfirmId(null);
-    setBusyDeleteId(pktId);
-    setInboxErr(null);
-    try {
-      const res = await api.deleteHfRxPacket(pktId);
-      setPackets(res.packets || []);
-      if (simToast?.packet.id === pktId) setSimToast(null);
-      if (saved?.packet?.id === pktId) setSaved(null);
-      void refreshInbox();
-    } catch (e) {
-      setInboxErr(extractErrorMessage(e));
-    } finally {
-      setBusyDeleteId(null);
     }
   };
 
@@ -786,7 +705,6 @@ export function WxDispatchView({
     [catalog, category, search]
   );
 
-  const activeHfRxId = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta.packet_id : null;
 
   const boxRects = useMemo(() => getSvgRectsForBox(activeBox), [activeBox]);
   const qthX = lonToX(location.lon);
@@ -801,7 +719,7 @@ export function WxDispatchView({
   const neLabelX = clamp(primaryRect.x + primaryRect.w - 2, 68, MAP_W - 3);
   const neLabelY = clamp(primaryRect.y - 3, 9, MAP_H - 12);
 
-  const visiblePackets = packets.filter(pkt => packetMatches(pkt, inboxSearch));
+
 
   return (
     <div className="wxd-grid">
@@ -953,7 +871,7 @@ export function WxDispatchView({
               </div>
             )}
 
-            {simToast && (
+            {simToast && packets.some(p => p.id === simToast.packet.id) && (
               <div className="wxd-toast-bar">
                 <span className="wxd-toast-info" title={`${simToast.packet.station_name} · CRC ${simToast.packet.crc32_hex}`}>
                   <CheckCircle2
@@ -1322,23 +1240,9 @@ export function WxDispatchView({
                   </svg>}
                 </div>
 
-                <div className="wxd-est-box">
-                  <div className="wxd-section"><strong>GRIB reply</strong><span>Estimated airtime</span></div>
-                  {estimate ? <>
-                    <div className="wxd-est-top">
-                      <strong>{fmtBytes(estimate.est_grib_bytes)}</strong>
-                      <span>{estimate.ny}×{estimate.nx} · {hours.length} times · {fields.length} fields</span>
-                    </div>
-                    <div className="wxd-modem-grid">
-                      {([["4.07 kbps", estimate.grib_tx_time_s_4kbps], ["2.4 kbps", estimate.grib_tx_time_s_2400bps],
-                        ["1.2 kbps", estimate.grib_tx_time_s_1200bps]] as const).map(([rate, seconds]) =>
-                        <div className="wxd-modem-cell" key={rate}>
-                          <span className="wxd-modem-lbl">{rate}</span>
-                          <span className="wxd-modem-val">{fmtAirtime(seconds)}</span>
-                        </div>)}
-                    </div>
-                  </> : <span>{estLoading ? "Estimating…" : parsedBox.error ? "Check area bounds" : "Estimate unavailable"}</span>}
-                </div>
+                <AirtimePlanner estimate={estimate} loading={estLoading} area={parsedBox.box} resolution={resDeg}
+                  hours={hours} fields={fields} wireBytes={gribResult?.v2_binary.wire_bytes}
+                  onApply={(resolution, leads) => { setResDeg(resolution); setHours(leads); }} />
               </div>
             </div>
             <section className="wxd-local">
@@ -1396,7 +1300,7 @@ export function WxDispatchView({
                         onClick={() => void handleLocal(gribResult)}>
                         Save to inbox
                       </button>
-                    ) : <button
+                    ) : !packets.some(p => p.id === gribResult.packet?.id) ? <span>No longer in inbox</span> : <button
                       type="button"
                       className="btn-primary wxd-chip"
                       onClick={() => gribResult.packet && onLoadHfRxPacket(gribResult.packet.id)}
@@ -1541,145 +1445,23 @@ export function WxDispatchView({
       <div className="wxd-col">
         <div className="wxd-nav">
           <button aria-pressed={!importOpen} onClick={() => setImportOpen(false)}>Inbox · {packets.length}</button>
-          <button aria-pressed={importOpen} onClick={() => { setConfirmId(null); setImportOpen(true); }}>Import WX2</button>
+          <button aria-pressed={importOpen} onClick={() => setImportOpen(true)}>Import WX2</button>
         </div>
         <section className="panel wxd-panel-grow" style={{ display: importOpen ? "flex" : "none" }}>
           <div className="panel-head">Import WX2 · Local verification</div>
-          <div className="panel-body"><WxImport open={onLoadHfRxPacket} saved={() => {
-            setInboxSearch("");
-            void refreshInbox();
-          }} /></div>
+          <div className="panel-body"><WxImport open={onLoadHfRxPacket} saved={() => setInboxSearch("")} /></div>
         </section>
-        {!importOpen && <>
-        <section className="panel wxd-panel-grow">
+        {!importOpen && <section className="panel wxd-panel-grow">
           <div className="panel-head">
-            <span className="wxd-head-group">
-              <Radio size={12} color="var(--ok)" />
-              <span className="wxd-head-title">WX2 packets</span>
-            </span>
-            <span className="wxd-head-actions">
-              <button className="bracket-btn wxd-chip" aria-label="Refresh inbox" disabled={inboxLoading}
-                onClick={() => void refreshInbox()}><RefreshCw size={11} className={inboxLoading ? "spin" : ""}/></button>
-              <button
-                type="button"
-                className="bracket-btn wxd-chip"
-                onClick={onOpenOffline}
-                style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
-                title="Open Off-Grid Field Toolkit"
-              >
-                <HardDrive size={9} />
-                <span>[OFF-GRID]</span>
-              </button>
-            </span>
-          </div>
-
-          <div className="wxd-cat-bar">
-            <input type="search" className="input-field wxd-cat-search" aria-label="Search packet inbox"
-              placeholder="Callsign, grid, source or CRC" value={inboxSearch}
-              onChange={e => { setConfirmId(null); setInboxSearch(e.target.value); }} />
+            <span>WX2 inbox</span>
+            <button className="bracket-btn wxd-chip" onClick={onOpenOffline}>
+              <HardDrive size={10} /> Field toolkit
+            </button>
           </div>
           <div className="panel-body tight">
-            {inboxErr && (
-              <div className="wxd-inline-err" style={{ marginBottom: 6 }}>
-                <ShieldAlert size={11} style={{ flexShrink: 0, marginTop: 1 }} />
-                <span>{inboxErr}</span>
-              </div>
-            )}
-
-            {inboxLoading && packets.length === 0 ? (
-              <div className="wxd-empty">Loading HF-RX inbox...</div>
-            ) : packets.length === 0 ? (
-              <div className="wxd-empty">
-                No packets stored. Run a GRIB request, simulate a remote peer, or import a{" "}
-                <code>.wx2</code> frame.
-              </div>
-            ) : !visiblePackets.length ? (
-              <div className="wxd-empty">No matching packets. <button className="chrome-btn" onClick={() => setInboxSearch("")}>Clear search</button></div>
-            ) : (
-              <div className="wxd-inbox-list">
-                {visiblePackets.map((pkt) => {
-                  const isActive = Boolean(activeHfRxId) && activeHfRxId === pkt.id;
-                  const s = pkt.summary;
-                  const baroInhg =
-                    s?.baro_hpa != null ? s.baro_hpa / 33.8638866667 : null;
-                  return (
-                    <div
-                      key={pkt.id}
-                      className={`wxd-pkt-card ${isActive ? "active" : ""}`}
-                    >
-                      <div className="wxd-pkt-row">
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
-                          <span className="wxd-pkt-call">{packetLabel(pkt)} · {pkt.from_callsign}</span>
-                          {pkt.qth?.grid && (
-                            <span className="pill info wxd-mini-pill">{pkt.qth.grid}</span>
-                          )}
-                          {s?.has_marine && (
-                            <span className="pill marine-pill-chip wxd-mini-pill">
-                              <Waves size={8} />
-                              <span>MARINE</span>
-                            </span>
-                          )}
-                          {isActive && (
-                            <span className="pill warn wxd-mini-pill">ACTIVE</span>
-                          )}
-                        </span>
-                        <span className="wxd-pkt-wire" title={pkt.received_at}>
-                          {fmtUtcAge(pkt.received_at, nowMs)}
-                        </span>
-                      </div>
-
-                      <div className="wxd-pkt-station" title={pkt.station_name}>
-                        {pkt.station_name}
-                      </div>
-
-                      <div className="wxd-pkt-wx">
-                        <strong>{fmtTemp(s?.temp_f, s?.temp_c, units)}</strong>
-                        <span style={{ color: "var(--border)" }}>·</span>
-                        <span>{fmtBaro(s?.baro_hpa, baroInhg, units)}</span>
-                        <span style={{ color: "var(--border)" }}>·</span>
-                        <span>{formatPacketWind(pkt, units)}</span>
-                      </div>
-
-                      <div className="wxd-pkt-wire">
-                        {pkt.wire_bytes} B · CRC {pkt.crc32_hex}
-                      </div>
-
-                      <div className="wxd-pkt-actions">
-                        <button
-                          type="button"
-                          className="btn-primary wxd-pkt-load"
-                          onClick={() => onLoadHfRxPacket(pkt.id)}
-                          title={`Load ${pkt.from_callsign} packet into Weather Station`}
-                        >
-                          <Radio size={9} />
-                          <span>Open in Weather</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-ghost wxd-pkt-del"
-                          onClick={() => setConfirmId(confirmId === pkt.id ? null : pkt.id)}
-                          disabled={isActive || !!busyDeleteId}
-                          title={isActive ? "Leave packet view before deleting" : "Delete stored packet"}
-                          aria-label={"Delete packet " + pkt.crc32_hex + " received " + pkt.received_at}
-                          aria-expanded={confirmId === pkt.id}
-                        >
-                          <Trash2 size={11} />
-                        </button>
-                      </div>
-                      {confirmId === pkt.id && !isActive && <div className="wxd-confirm">
-                        Delete {pkt.from_callsign} · {pkt.crc32_hex}?
-                        <button className="chrome-btn" onClick={() => setConfirmId(null)}>Cancel</button>
-                        <button className="chrome-btn" onClick={() => void handleDeletePacket(pkt.id)}>Delete</button>
-                      </div>}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <PacketInbox search={inboxSearch} setSearch={setInboxSearch} />
           </div>
-        </section>
-
-        </>}
+        </section>}
       </div>
     </div>
   );

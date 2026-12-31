@@ -1,3 +1,4 @@
+import { useInbox } from "../inboxContext";
 import { useRef, useState } from "react";
 import { Upload, ShieldCheck } from "lucide-react";
 import { extractErrorMessage } from "../dispatch";
@@ -38,6 +39,7 @@ interface Props {
 }
 
 export function WxImport({ saved, open }: Props) {
+  const { store, packets } = useInbox();
   const [sender, setSender] = useState("");
   const [wire, setWire] = useState("");
   const [filename, setFilename] = useState("");
@@ -88,9 +90,9 @@ export function WxImport({ saved, open }: Props) {
         setPreview(decoded);
         return;
       }
-      const result = await api.ingestWxPacket({
+      const result = await store.save(api.ingestWxPacket({
         origin: "import", wire_b64: clean, from_callsign: sender.trim().toUpperCase() || undefined,
-      });
+      }));
       reset();
       setSender("");
       setPacket(result.packet.id);
@@ -125,7 +127,7 @@ export function WxImport({ saved, open }: Props) {
       CRC OK · {preview.crc32_hex} · {preview.wire_bytes} B · {preview.qth.grid}
     </div>}
     {error && <div className="wxd-inline-err" role="alert">{error}</div>}
-    {packet && <div className="wxd-inline-ok" role="status">Saved
+    {packet && packets.some(p => p.id === packet) && <div className="wxd-inline-ok" role="status">Saved
       <button type="button" className="chrome-btn" onClick={() => open(packet)}>Open in Weather</button>
     </div>}
     <div className="wxd-tx-row">

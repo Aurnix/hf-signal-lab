@@ -12,8 +12,13 @@ import asyncio
 import json
 import math
 import time
+import zlib
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zipfile import BadZipFile
+
+import numpy as np
 
 from . import gfs_global, hrrr_conus
 
@@ -180,48 +185,37 @@ def _dir_bytes_and_count(path: Path, *, recursive: bool = False) -> tuple[int, i
     return total, count
 
 
-def _parse_fhr_from_filename(name: str, prefix: str) -> int | None:
-    if not (name.startswith(prefix) and name.endswith(".npz")) or "_f" not in name:
-        return None
-    stem = name[:-4]
-    _, suffix = stem.rsplit("_f", 1)
-    if not suffix.isdigit():
-        return None
-    return int(suffix)
+def _disk_inventory(cache_dir: Path, model: str, hours: tuple[int, ...]) -> tuple[str | None, list[int]]:
+    """Inventory the newest run on disk. RAM entries may not survive a restart.
 
-
-def _scan_gfs_cached_fhrs() -> list[int]:
-    """Union RAM/active-cycle GFS forecast hours with any valid GFS `.npz` files on disk."""
-    found = set(gfs_global.get_cached_fhrs())
-    cache_dir = gfs_global.GFS_CACHE_DIR
-    if cache_dir.exists() and cache_dir.is_dir():
+    Read only the small NPZ metadata fields. This checks the run and lead but
+    does not decompress the weather arrays or establish their freshness.
+    """
+    width = 3 if model == "gfs" else 2
+    runs: dict[str, set[int]] = {}
+    try:
+        paths = list(cache_dir.glob(f"{model}_*.npz"))
+    except OSError:
+        return None, []
+    for path in paths:
         try:
-            for entry in cache_dir.iterdir():
-                if not entry.is_file() or entry.name.startswith("."):
+            with np.load(path, allow_pickle=False) as archive:
+                if not {"prmsl", "tmp2m", "u10", "v10", "fetched_at"}.issubset(archive.files):
                     continue
-                fhr = _parse_fhr_from_filename(entry.name, "gfs_")
-                if fhr is not None and fhr in gfs_global.AVAILABLE_FHRS:
-                    found.add(fhr)
-        except OSError:
-            pass
-    return sorted(h for h in found if h in gfs_global.AVAILABLE_FHRS)
-
-
-def _scan_hrrr_cached_fhrs() -> list[int]:
-    """Union RAM/active-cycle HRRR forecast hours with any valid HRRR `.npz` files on disk."""
-    found = set(hrrr_conus.get_cached_fhrs())
-    cache_dir = hrrr_conus.HRRR_CACHE_DIR
-    if cache_dir.exists() and cache_dir.is_dir():
-        try:
-            for entry in cache_dir.iterdir():
-                if not entry.is_file() or entry.name.startswith("."):
-                    continue
-                fhr = _parse_fhr_from_filename(entry.name, "hrrr_")
-                if fhr is not None and fhr in hrrr_conus.AVAILABLE_FHRS:
-                    found.add(fhr)
-        except OSError:
-            pass
-    return sorted(h for h in found if h in hrrr_conus.AVAILABLE_FHRS)
+                ymd = str(archive["cycle_ymd"].item())
+                cyc = int(archive["cycle_hour"].item())
+                fhr = int(archive["fhr"].item())
+            if fhr not in hours or path.name != f"{model}_{ymd}_{cyc:02d}z_f{fhr:0{width}d}.npz":
+                continue
+            if len(ymd) != 8 or (model == "gfs" and cyc % 6):
+                continue
+            run = datetime.strptime(ymd, "%Y%m%d").replace(hour=cyc)
+            runs.setdefault(run.strftime("%Y-%m-%dT%H:00:00Z"), set()).add(fhr)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, EOFError, BadZipFile, zlib.error, RuntimeError):
+            # A download may have been interrupted, replaced or evicted.
+            continue
+    newest = max(runs, default=None)
+    return (newest, sorted(runs[newest])) if newest else (None, [])
 
 
 def _read_hf_rx_store(path: Path) -> tuple[int, int]:
@@ -255,8 +249,8 @@ def get_offline_readiness() -> dict[str, Any]:
     hf_rx_packets, hf_rx_bytes = _read_hf_rx_store(HF_RX_STORE_PATH)
     winlink_bytes, winlink_products = _dir_bytes_and_count(WINLINK_CACHE_DIR, recursive=True)
 
-    gfs_fhrs = _scan_gfs_cached_fhrs()
-    hrrr_fhrs = _scan_hrrr_cached_fhrs()
+    gfs_cycle, gfs_fhrs = _disk_inventory(gfs_global.GFS_CACHE_DIR, "gfs", gfs_global.AVAILABLE_FHRS)
+    hrrr_cycle, hrrr_fhrs = _disk_inventory(hrrr_conus.HRRR_CACHE_DIR, "hrrr", hrrr_conus.AVAILABLE_FHRS)
 
     gfs_mb = round(gfs_bytes / _MB, 2)
     hrrr_mb = round(hrrr_bytes / _MB, 2)
@@ -264,22 +258,25 @@ def get_offline_readiness() -> dict[str, Any]:
 
     gfs_target = max(1, len(gfs_global.AVAILABLE_FHRS))
     gfs_pts = (len(gfs_fhrs) / gfs_target) * 60.0
-    hrrr_pts = min(len(hrrr_fhrs), len(_HRRR_PRESTAGE_FHRS)) * 10.0
+    hrrr_staged = len(set(hrrr_fhrs).intersection(_HRRR_PRESTAGE_FHRS))
+    hrrr_pts = hrrr_staged * 10.0
     rx_pts = 10.0 if hf_rx_packets > 0 else 0.0
     wl_pts = 10.0 if winlink_products > 0 else 0.0
     ready_score = int(round(max(0.0, min(100.0, gfs_pts + hrrr_pts + rx_pts + wl_pts))))
 
     if total_mb == 0.0 and not gfs_fhrs and not hrrr_fhrs and hf_rx_packets == 0 and winlink_products == 0:
-        summary = "No offline caches staged yet (0% ready)"
+        summary = "No offline caches staged yet (0% coverage)"
     else:
         summary = (
             f"GFS {len(gfs_fhrs)}/{gfs_target} fhr ({gfs_mb:.1f} MB) · "
-            f"HRRR {len(hrrr_fhrs)}/{len(_HRRR_PRESTAGE_FHRS)} fhr ({hrrr_mb:.1f} MB) · "
+            f"HRRR {hrrr_staged}/{len(_HRRR_PRESTAGE_FHRS)} target hours ({hrrr_mb:.1f} MB) · "
             f"HF RX {hf_rx_packets} pkt · Winlink {winlink_products} prod · "
-            f"{ready_score}% ready"
+            f"{ready_score}% cache coverage"
         )
 
     return {
+        "gfs_cycle_utc": gfs_cycle,
+        "hrrr_cycle_utc": hrrr_cycle,
         "gfs_cached_fhrs": gfs_fhrs,
         "gfs_cache_mb": gfs_mb,
         "hrrr_cached_fhrs": hrrr_fhrs,
@@ -314,47 +311,42 @@ async def prestage_for_offgrid(
             norm_fhrs.append(h)
 
     sem = asyncio.Semaphore(3)
-    gfs_ok: list[int] = []
-    gfs_failed: list[int] = []
 
-    async def _fetch_gfs(h: int) -> None:
+    async def _fetch(provider: Any, h: int) -> int | None:
         async with sem:
             try:
-                res = await gfs_global.ensure_global_gfs(client, fhr=h)
-                if res is not None:
-                    gfs_ok.append(h)
-                else:
-                    gfs_failed.append(h)
+                res = await provider(client, fhr=h)
+                return h if res is not None and res.get("fhr") == h else None
             except Exception:
-                gfs_failed.append(h)
+                return None
 
-    if norm_fhrs:
-        await asyncio.gather(*(_fetch_gfs(h) for h in norm_fhrs))
+    in_conus = hrrr_conus.is_conus_viewport(lat_f - 0.1, lat_f + 0.1, lon_f - 0.1, lon_f + 0.1)
+    regional = _HRRR_PRESTAGE_FHRS if in_conus else ()
+    gfs_results = await asyncio.gather(*(_fetch(gfs_global.ensure_global_gfs, h) for h in norm_fhrs))
+    hrrr_results = [await _fetch(hrrr_conus.ensure_hrrr_conus, h) for h in regional]
 
-    hrrr_ok: list[int] = []
-    if hrrr_conus.is_conus_viewport(lat_f - 0.1, lat_f + 0.1, lon_f - 0.1, lon_f + 0.1):
-        for h in _HRRR_PRESTAGE_FHRS:
-            try:
-                res = await hrrr_conus.ensure_hrrr_conus(client, fhr=h)
-                if res is not None:
-                    hrrr_ok.append(h)
-            except Exception:
-                continue
-
-    if not norm_fhrs:
+    # A provider can serve an older fallback or retain a frame only in RAM
+    # after a failed disk write. Count only leads staged in the inventoried run.
+    readiness = get_offline_readiness()
+    gfs_ok = sorted(set(readiness["gfs_cached_fhrs"]).intersection(gfs_results))
+    hrrr_ok = sorted(set(readiness["hrrr_cached_fhrs"]).intersection(hrrr_results))
+    gfs_failed = sorted(set(norm_fhrs).difference(gfs_ok))
+    hrrr_failed = sorted(set(regional).difference(hrrr_ok))
+    if not norm_fhrs and not regional:
         status = "noop"
-    elif gfs_ok and not gfs_failed:
+    elif not gfs_failed and not hrrr_failed:
         status = "ok"
-    elif gfs_ok and gfs_failed:
+    elif gfs_ok or hrrr_ok:
         status = "partial"
     else:
         status = "failed"
 
     return {
         "status": status,
-        "gfs_ok": sorted(gfs_ok),
-        "gfs_failed": sorted(gfs_failed),
-        "hrrr_ok": sorted(hrrr_ok),
-        "readiness": get_offline_readiness(),
+        "gfs_ok": gfs_ok,
+        "gfs_failed": gfs_failed,
+        "hrrr_ok": hrrr_ok,
+        "hrrr_failed": hrrr_failed,
+        "readiness": readiness,
         "elapsed_s": round(time.monotonic() - t0, 2),
     }

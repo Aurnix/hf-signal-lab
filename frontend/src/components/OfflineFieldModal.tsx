@@ -1,18 +1,18 @@
+import { useInbox } from "../inboxContext";
+import { formatUtc } from "../inbox";
+import { PacketInbox } from "./PacketInbox";
+import { WxImport } from "./WxImport";
 import { packetLabel } from "../feeds";
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  Download,
   HardDrive,
   Radio,
   RefreshCw,
   RotateCcw,
-  ShieldAlert,
   ShieldCheck,
-  Trash2,
   Upload,
-  Waves,
   WifiOff,
   X,
 } from "lucide-react";
@@ -27,7 +27,6 @@ import type {
 export interface OfflineFieldModalProps {
   dashboard: DashboardPayload | null;
   activeLocation: SavedLocation;
-  onLoadHfRxDashboard: (dash: DashboardPayload) => void;
   onExitHfRx: () => void;
   onClose: () => void;
 }
@@ -49,13 +48,13 @@ interface PrestageStatus {
   gfsOk: number[];
   gfsFailed: number[];
   hrrrOk: number[];
+  hrrrFailed?: number[];
   summary: string;
   elapsedS?: number;
 }
 
 interface SimResult {
   packet: HfRxPacketRecord;
-  dashboard: DashboardPayload;
 }
 
 function extractErrorMessage(err: unknown): string {
@@ -88,84 +87,9 @@ function formatUtcAge(iso: string | null | undefined, nowMs: number): string {
   return `${days}d ago`;
 }
 
-function sanitizeFilenamePart(val: string | null | undefined, fallback: string): string {
-  const cleaned = (val || "")
-    .trim()
-    .replace(/[^A-Za-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return cleaned || fallback;
-}
-
-function exportWx2File(pkt: HfRxPacketRecord): void {
-  const call = sanitizeFilenamePart(pkt.from_callsign, "HFRX");
-  const grid = sanitizeFilenamePart(pkt.qth?.grid, "GRID");
-  const filename = `${call}_${grid}.wx2`;
-  const blob = new Blob([pkt.wire_b64 || ""], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
-
-async function readWx2FileToBase64(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  let printableAscii = true;
-  for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i];
-    if (b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126)) continue;
-    printableAscii = false;
-    break;
-  }
-  if (printableAscii) {
-    const text = new TextDecoder("ascii").decode(bytes).replace(/\s+/g, "");
-    if (text.length >= 16 && /^[A-Za-z0-9+/=_-]+$/.test(text)) {
-      return text;
-    }
-  }
-  return bytesToBase64(bytes);
-}
-
-function formatPacketSummary(pkt: HfRxPacketRecord): string {
-  const s = pkt.summary;
-  if (!s) return "No obs summary decoded";
-  const parts: string[] = [];
-  if (s.temp_f != null || s.temp_c != null) {
-    const tF = s.temp_f != null ? `${Math.round(s.temp_f)}°F` : null;
-    const tC = s.temp_c != null ? `${s.temp_c.toFixed(1)}°C` : null;
-    parts.push(tF && tC ? `${tF} (${tC})` : tF || tC || "");
-  }
-  if (s.wind_kt != null) {
-    const dir = s.wind_dir_card ? `${s.wind_dir_card} ` : "";
-    parts.push(`${dir}${Math.round(s.wind_kt)} kt`);
-  }
-  if (s.baro_hpa != null) {
-    parts.push(`${s.baro_hpa.toFixed(1)} hPa`);
-  }
-  if (s.condition) {
-    parts.push(s.condition);
-  }
-  return parts.filter(Boolean).join(" · ") || "Telemetry frame ready";
-}
-
 export function OfflineFieldModal({
   dashboard,
   activeLocation,
-  onLoadHfRxDashboard,
   onExitHfRx,
   onClose,
 }: OfflineFieldModalProps) {
@@ -178,37 +102,21 @@ export function OfflineFieldModal({
   const [prestaging, setPrestaging] = useState(false);
   const [prestageStatus, setPrestageStatus] = useState<PrestageStatus | null>(null);
 
-  const [packets, setPackets] = useState<HfRxPacketRecord[]>(
-    dashboard?.hf_rx_packets ?? []
-  );
-  const [packetsLoading, setPacketsLoading] = useState(false);
-  const [packetsErr, setPacketsErr] = useState<string | null>(null);
-  const [busyPacketId, setBusyPacketId] = useState<string | null>(null);
-
-  const [fromCallsign, setFromCallsign] = useState("");
-  const [wireB64, setWireB64] = useState("");
-  const [uploadedName, setUploadedName] = useState<string | null>(null);
-  const [ingesting, setIngesting] = useState(false);
-  const [ingestErr, setIngestErr] = useState<string | null>(null);
-
+  const { store, packets, open } = useInbox();
+  const dialog = useRef<HTMLDialogElement>(null);
   const [simBusyPreset, setSimBusyPreset] = useState<string | null>(null);
   const [simErr, setSimErr] = useState<string | null>(null);
   const [simResult, setSimResult] = useState<SimResult | null>(null);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onCloseRef.current();
-      }
+  React.useLayoutEffect(() => {
+    const el = dialog.current;
+    const opener = document.activeElement;
+    el?.showModal();
+    return () => {
+      el?.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   useEffect(() => {
@@ -232,20 +140,7 @@ export function OfflineFieldModal({
         if (!cancelled) setReadinessLoading(false);
       });
 
-    setPacketsLoading(true);
-    setPacketsErr(null);
-    api
-      .listHfRxPackets()
-      .then((res) => {
-        if (!cancelled) setPackets(res.packets || []);
-      })
-      .catch((e) => {
-        if (!cancelled) setPacketsErr(extractErrorMessage(e));
-      })
-      .finally(() => {
-        if (!cancelled) setPacketsLoading(false);
-      });
-
+    void store.refresh();
     return () => {
       cancelled = true;
     };
@@ -276,6 +171,7 @@ export function OfflineFieldModal({
         gfs_ok: number[];
         gfs_failed: number[];
         hrrr_ok: number[];
+        hrrr_failed?: number[];
         readiness: OfflineReadiness;
         elapsed_s?: number;
       };
@@ -292,6 +188,7 @@ export function OfflineFieldModal({
         gfsOk: res.gfs_ok || [],
         gfsFailed: res.gfs_failed || [],
         hrrrOk: res.hrrr_ok || [],
+        hrrrFailed: res.hrrr_failed,
         summary: res.readiness.summary,
         elapsedS: res.elapsed_s,
       });
@@ -309,103 +206,13 @@ export function OfflineFieldModal({
     }
   };
 
-  const handleLoadPacket = async (pktId: string) => {
-    setBusyPacketId(pktId);
-    setPacketsErr(null);
-    try {
-      const dash = await api.hfRxDashboard(pktId);
-      onLoadHfRxDashboard(dash);
-      onClose();
-    } catch (e) {
-      setPacketsErr(extractErrorMessage(e));
-    } finally {
-      setBusyPacketId(null);
-    }
-  };
-
-  const handleDeletePacket = async (pktId: string) => {
-    setBusyPacketId(pktId);
-    setPacketsErr(null);
-    try {
-      const res = await api.deleteHfRxPacket(pktId);
-      setPackets(res.packets || []);
-      if (simResult?.packet.id === pktId) setSimResult(null);
-      api
-        .offlineReadiness()
-        .then((next) => setReadiness(next))
-        .catch(() => {
-          // keep prior readiness if refresh fails
-        });
-    } catch (e) {
-      setPacketsErr(extractErrorMessage(e));
-    } finally {
-      setBusyPacketId(null);
-    }
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setIngestErr(null);
-    try {
-      const b64 = await readWx2FileToBase64(file);
-      setWireB64(b64);
-      setUploadedName(file.name);
-      if (!fromCallsign.trim()) {
-        const stem = file.name.replace(/\.[^.]+$/, "");
-        const guess = stem.split("_")[0]?.toUpperCase().replace(/[^A-Z0-9/-]/g, "");
-        if (guess && guess.length >= 3 && guess.length <= 16) {
-          setFromCallsign(guess);
-        }
-      }
-    } catch (err) {
-      setIngestErr(`Failed to read .wx2 file: ${extractErrorMessage(err)}`);
-    } finally {
-      e.target.value = "";
-    }
-  };
-
-  const handleIngest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = wireB64.replace(/\s+/g, "");
-    if (!cleaned) {
-      setIngestErr("Paste a wx_grid_v2 Base64 frame or upload a .wx2 file first.");
-      return;
-    }
-    setIngesting(true);
-    setIngestErr(null);
-    try {
-      const res = await api.ingestWxPacket({
-        wire_b64: cleaned,
-        from_callsign: fromCallsign.trim().toUpperCase() || undefined,
-      });
-      if (res.dashboard.hf_rx_packets) {
-        setPackets(res.dashboard.hf_rx_packets);
-      }
-      if (res.dashboard.offline_readiness) {
-        setReadiness(res.dashboard.offline_readiness);
-      }
-      onLoadHfRxDashboard(res.dashboard);
-      onClose();
-    } catch (err) {
-      setIngestErr(extractErrorMessage(err));
-    } finally {
-      setIngesting(false);
-    }
-  };
-
   const handleSimulatePeer = async (preset: string) => {
     setSimBusyPreset(preset);
     setSimErr(null);
     setSimResult(null);
     try {
-      const res = await api.simulateHfPeer({ preset });
-      setSimResult({ packet: res.packet, dashboard: res.dashboard });
-      if (res.dashboard.hf_rx_packets) {
-        setPackets(res.dashboard.hf_rx_packets);
-      } else {
-        setPackets((prev) => [res.packet, ...prev.filter((p) => p.id !== res.packet.id)]);
-      }
+      const res = await store.save(api.simulateHfPeer({ preset }));
+      setSimResult({ packet: res.packet });
       if (res.dashboard.offline_readiness) {
         setReadiness(res.dashboard.offline_readiness);
       } else {
@@ -433,18 +240,16 @@ export function OfflineFieldModal({
   ).sort((a, b) => a - b);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <dialog ref={dialog} className="modal-backdrop field-dialog" onClick={onClose} onCancel={onClose}
+      aria-label="Off-Grid Field Toolkit and WX2 inbox">
       <div
         className="modal-card wide"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Off-Grid Field Toolkit and HF-RX Manager"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="panel-head">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <HardDrive size={13} color="var(--accent)" />
-            <span>OFF-GRID FIELD TOOLKIT &amp; HF-RX PACKET MANAGER</span>
+            <span>OFF-GRID FIELD TOOLKIT &amp; WX2 INBOX</span>
             {hfRxMeta && (
               <span className="pill hfrx-pill-tag">{packetLabel(hfRxMeta)} · {hfRxMeta.from_callsign}</span>
             )}
@@ -471,7 +276,7 @@ export function OfflineFieldModal({
                 <span className="pill">{hfRxMeta.wire_bytes} B</span>
                 <span className="pill">CRC {hfRxMeta.crc32_hex}</span>
                 <span className="hfrx-banner-age" title={hfRxMeta.received_at}>
-                  RX {formatUtcAge(hfRxMeta.received_at, nowMs)}
+                  Saved {formatUtcAge(hfRxMeta.received_at, nowMs)}
                 </span>
               </div>
               <div className="hfrx-banner-actions">
@@ -484,7 +289,7 @@ export function OfflineFieldModal({
                   }}
                 >
                   <RotateCcw size={11} />
-                  <span>[RETURN TO LIVE INTERNET]</span>
+                  <span>Return to live · {activeLocation.grid}</span>
                 </button>
               </div>
             </div>
@@ -495,10 +300,10 @@ export function OfflineFieldModal({
             <div className="offline-section-head">
               <div className="offline-section-title">
                 <ShieldCheck size={12} color={readyPct >= 60 ? "var(--ok)" : "var(--accent)"} />
-                <span>1 · OFF-GRID READINESS &amp; 1-CLICK PRE-STAGE</span>
+                <span>1 · Cache inventory &amp; offline staging</span>
               </div>
               <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <span className={`pill ${readyTone}`}>{readyPct}% READY</span>
+                <span className={`pill ${readyTone}`}>{readyPct}% cached</span>
                 <button
                   type="button"
                   className="bracket-btn"
@@ -511,16 +316,21 @@ export function OfflineFieldModal({
               </div>
             </div>
 
-            <div className="readiness-bar-track" aria-label={`Off-grid readiness ${readyPct}%`}>
+            <div className="readiness-bar-track" aria-label={`Cache inventory ${readyPct}%`}>
               <div
                 className={`readiness-bar-fill ${readyTone}`}
                 style={{ width: `${readyPct}%` }}
               />
             </div>
 
+            <div className="offline-hint">
+              On disk · Check run times before relying on cached weather.
+              {readiness?.gfs_cycle_utc && <> GFS {formatUtc(Date.parse(readiness.gfs_cycle_utc))}</>}
+              {readiness?.hrrr_cycle_utc && <> · HRRR {formatUtc(Date.parse(readiness.hrrr_cycle_utc))}</>}
+            </div>
             <div className="readiness-meta-row">
               <span className="readiness-summary-text">
-                {readiness?.summary ||
+                {readiness?.summary?.replace("% ready", "% coverage") ||
                   (readinessLoading
                     ? "Scanning local disk caches..."
                     : "No cache metrics loaded yet")}
@@ -588,7 +398,7 @@ export function OfflineFieldModal({
                 <div className="readiness-stat-pair">
                   <span className="readiness-stat-lbl">HF-RX PACKETS</span>
                   <strong className="readiness-stat-num">
-                    {readiness?.hf_rx_packets ?? packets.length}
+                    {packets.length}
                   </strong>
                 </div>
               </div>
@@ -653,6 +463,9 @@ export function OfflineFieldModal({
                       </strong>
                     </>
                   )}
+                  {!!prestageStatus.hrrrFailed?.length && (
+                    <strong> · HRRR not staged {prestageStatus.hrrrFailed.map(h => "+" + h + "h").join(", ")}</strong>
+                  )}
                   {prestageStatus.hrrrOk.length > 0 && (
                     <>
                       {" "}
@@ -673,110 +486,14 @@ export function OfflineFieldModal({
             <div className="offline-section-head">
               <div className="offline-section-title">
                 <Radio size={12} color="var(--accent)" />
-                <span>2 · STORED HF-RX RECEIVED WEATHER PACKETS INBOX</span>
+                <span>2 · WX2 inbox</span>
               </div>
               <span className="pill">
                 {packets.length} {packets.length === 1 ? "PACKET" : "PACKETS"}
               </span>
             </div>
 
-            {packetsErr && (
-              <div className="crc-error-box">
-                <ShieldAlert size={12} />
-                <span>{packetsErr}</span>
-              </div>
-            )}
-
-            {packetsLoading && packets.length === 0 ? (
-              <div className="offline-empty">Loading stored HF-RX packets...</div>
-            ) : packets.length === 0 ? (
-              <div className="offline-empty">
-                No HF-RX packets stored yet. Import a <code>.wx2</code> frame or trigger a
-                simulated remote peer broadcast below.
-              </div>
-            ) : (
-              <div className="hfrx-inbox-list">
-                {packets.map((pkt) => {
-                  const isActive =
-                    Boolean(hfRxMeta) && hfRxMeta?.packet_id === pkt.id;
-                  const isBusy = busyPacketId === pkt.id;
-                  return (
-                    <div
-                      key={pkt.id}
-                      className={`hfrx-pkt-card ${isActive ? "active" : ""}`}
-                    >
-                      <div className="hfrx-pkt-top">
-                        <div className="hfrx-pkt-id-group">
-                          <strong className="hfrx-pkt-call">{packetLabel(pkt)} · {pkt.from_callsign}</strong>
-                          <span className="hfrx-pkt-station">{pkt.station_name}</span>
-                          <span className="pill info">{pkt.qth?.grid || "—"}</span>
-                          {pkt.summary?.has_marine && (
-                            <span className="pill marine-pill-chip">
-                              <Waves size={10} />
-                              <span>MARINE</span>
-                            </span>
-                          )}
-                          {isActive && (
-                            <span className="pill hfrx-pill-tag">LOADED</span>
-                          )}
-                        </div>
-                        <span
-                          className="hfrx-pkt-age"
-                          title={`Received UTC: ${pkt.received_at}`}
-                        >
-                          {formatUtcAge(pkt.received_at, nowMs)}
-                        </span>
-                      </div>
-
-                      <div className="hfrx-pkt-summary">
-                        <span>{formatPacketSummary(pkt)}</span>
-                        <span className="hfrx-pkt-wire">
-                          <span>{pkt.wire_bytes} B</span>
-                          <span className="tele-meta-sep">·</span>
-                          <span>CRC {pkt.crc32_hex}</span>
-                        </span>
-                      </div>
-
-                      <div className="hfrx-pkt-actions">
-                        <button
-                          type="button"
-                          className="btn-primary hfrx-act-btn"
-                          onClick={() => handleLoadPacket(pkt.id)}
-                          disabled={isBusy}
-                        >
-                          {isBusy ? (
-                            <RefreshCw size={11} className="spin" />
-                          ) : (
-                            <Radio size={11} />
-                          )}
-                          <span>[LOAD INTO WEATHER STATION]</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-ghost hfrx-act-btn"
-                          onClick={() => exportWx2File(pkt)}
-                          disabled={isBusy}
-                          title={`Export ${pkt.from_callsign}_${pkt.qth?.grid || "GRID"}.wx2`}
-                        >
-                          <Download size={11} />
-                          <span>[EXPORT .WX2]</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-ghost hfrx-act-btn danger"
-                          onClick={() => handleDeletePacket(pkt.id)}
-                          disabled={isBusy}
-                          title="Delete stored packet"
-                        >
-                          <Trash2 size={11} />
-                          <span>[DEL]</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <PacketInbox />
           </section>
 
           {/* Section 3: Import / Paste External wx_grid_v2 + Simulate Remote Peer RX */}
@@ -784,98 +501,10 @@ export function OfflineFieldModal({
             <div className="offline-section-head">
               <div className="offline-section-title">
                 <Upload size={12} color="var(--accent)" />
-                <span>3 · IMPORT EXTERNAL WX_GRID_V2 PACKET &amp; REMOTE PEER RX</span>
+                <span>3 · Import WX2 or simulate reception</span>
               </div>
-              {uploadedName && <span className="pill ok">FILE: {uploadedName}</span>}
             </div>
-
-            <form className="wx2-import-form" onSubmit={handleIngest}>
-              <div className="wx2-import-row">
-                <label className="wx2-field">
-                  <span className="wx2-field-label">SENDER CALLSIGN</span>
-                  <input
-                    type="text"
-                    className="input-field"
-                    placeholder="e.g. W1AW-10"
-                    value={fromCallsign}
-                    onChange={(e) => setFromCallsign(e.target.value)}
-                    maxLength={24}
-                  />
-                </label>
-
-                <div className="wx2-field upload-col">
-                  <span className="wx2-field-label">LOAD .WX2 FILE</span>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".wx2,.txt,.bin"
-                    onChange={handleFileChange}
-                    style={{ display: "none" }}
-                  />
-                  <button
-                    type="button"
-                    className="btn-ghost wx2-upload-btn"
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    <Upload size={12} />
-                    <span>Choose .wx2</span>
-                  </button>
-                </div>
-              </div>
-
-              <label className="wx2-field">
-                <span className="wx2-field-label">
-                  WX_GRID_V2 BASE64 FRAME (TEXT OR UPLOADED BINARY)
-                </span>
-                <textarea
-                  className="input-field wx2-b64-area"
-                  placeholder="Paste Base64 wx_grid_v2 wire frame here..."
-                  value={wireB64}
-                  onChange={(e) => {
-                    setWireB64(e.target.value);
-                    if (ingestErr) setIngestErr(null);
-                  }}
-                  rows={3}
-                  spellCheck={false}
-                />
-              </label>
-
-              {ingestErr && (
-                <div className="crc-error-box" role="alert">
-                  <ShieldAlert size={13} />
-                  <span>{ingestErr}</span>
-                </div>
-              )}
-
-              <div className="wx2-submit-row">
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  disabled={ingesting}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-                >
-                  {ingesting ? (
-                    <RefreshCw size={12} className="spin" />
-                  ) : (
-                    <ShieldCheck size={12} />
-                  )}
-                  <span>{ingesting ? "VERIFYING CRC..." : "[VERIFY CRC & LOAD]"}</span>
-                </button>
-                {wireB64 && (
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    onClick={() => {
-                      setWireB64("");
-                      setUploadedName(null);
-                      setIngestErr(null);
-                    }}
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </form>
+            <WxImport open={open} saved={() => void refreshReadiness()} />
 
             <div className="peer-sim-block">
               <div className="peer-sim-label">SIMULATE REMOTE PEER RX (REAL LOCAL-GFS WX_GRID_V2)</div>
@@ -908,7 +537,7 @@ export function OfflineFieldModal({
                 </div>
               )}
 
-              {simResult && (
+              {simResult && packets.some(p => p.id === simResult.packet.id) && (
                 <div className="prestage-status ok peer-sim-ok">
                   <div className="prestage-status-head">
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
@@ -922,10 +551,7 @@ export function OfflineFieldModal({
                     <button
                       type="button"
                       className="btn-primary hfrx-act-btn"
-                      onClick={() => {
-                        onLoadHfRxDashboard(simResult.dashboard);
-                        onClose();
-                      }}
+                      onClick={() => open(simResult.packet.id)}
                     >
                       <Radio size={11} />
                       <span>[LOAD {simResult.packet.from_callsign}]</span>
@@ -937,6 +563,6 @@ export function OfflineFieldModal({
           </section>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

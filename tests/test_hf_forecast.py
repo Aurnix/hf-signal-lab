@@ -82,3 +82,37 @@ def test_calm_zero_degree_slot_counts_as_data():
     )
     assert len(hours) == 4 and len(grid) == 1
     assert hours[-1]["temp_c"] == hours[-1]["wind_kt"] == hours[-1]["precip_prob"] == 0
+
+def test_inbox_ids_distinguish_sources_with_identical_payloads(tmp_path, monkeypatch):
+    monkeypatch.setattr(rx, "HF_RX_STORE_PATH", tmp_path / "inbox.json")
+    frame = encode_wx_grid_v2({
+        "fetched_at": BASE.isoformat(),
+        "location": {"name": "Test", "lat": 36.62, "lon": -121.92, "grid": "CM96bo"},
+        "current": CURRENT,
+    }, {}, None)
+    client = TestClient(app)
+    try:
+        def archive(origin):
+            response = client.post("/api/wx-bundle/ingest", json={
+                "wire_b64": frame["wire_b64"], "from_callsign": "TEST", "origin": origin,
+            })
+            assert response.status_code == 200, response.text
+            return response.json()["packet"]
+
+        first = archive("import")
+        second = archive("local_weather")
+        assert first["crc32_hex"] == second["crc32_hex"]
+        assert first["id"] != second["id"]
+        assert archive("import")["id"] == first["id"]
+        before = client.get("/api/hf-rx").json()
+        assert [p["id"] for p in before["packets"]] == [first["id"], second["id"]]
+        assert before["packets"][0]["qth"]["timestamp"] == int(BASE.timestamp())
+        removed = client.delete("/api/hf-rx/" + first["id"])
+        assert removed.status_code == 200
+        after = client.get("/api/hf-rx").json()
+        assert [p["id"] for p in after["packets"]] == [second["id"]]
+        assert [p["packet_id"] for p in after["pins"]] == [second["id"]]
+        assert client.get("/api/hf-rx/" + first["id"] + "/dashboard").status_code == 404
+        assert client.get("/api/hf-rx/" + second["id"] + "/dashboard").status_code == 200
+    finally:
+        client.close()

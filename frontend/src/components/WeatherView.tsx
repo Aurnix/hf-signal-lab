@@ -1,14 +1,15 @@
+import { useInbox } from "../inboxContext";
+import { PacketInbox } from "./PacketInbox";
 import { chartTime, matchesPoint, modelRun, frameHours } from "../mapForecast";
 import { Divider, WeatherLayout, type Desk } from "./WeatherLayout";
 import { useWorkspaceState } from "../workspace";
-import { alertStatus, feedSummary, marineSafety, packetLabel } from "../feeds";
+import { alertStatus, feedSummary, marineSafety } from "../feeds";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Compass, FileText, Plus, Radio, Search, Tv, Waves, X } from "lucide-react";
 import { fmtBaro, fmtFreqMHz, fmtTemp, fmtVis, fmtWind } from "../api";
 import type {
   AppConfig,
   DashboardPayload,
-  HfRxPacketRecord,
   HFStation,
   MapLayerFlags,
   MarineBuoy,
@@ -114,18 +115,6 @@ function formatSst(
   if (sstC != null) return `${sstC.toFixed(1)}°C`;
   if (sstF != null) return `${(((sstF - 32) * 5) / 9).toFixed(1)}°C`;
   return "—";
-}
-
-function formatPacketTemp(pkt: HfRxPacketRecord, units: UnitSystem): string {
-  const tc = pkt.summary?.temp_c;
-  const tf = pkt.summary?.temp_f ?? (tc != null ? (tc * 9) / 5 + 32 : null);
-  return fmtTemp(tf, tc, units);
-}
-
-function formatPacketBaro(pkt: HfRxPacketRecord, units: UnitSystem): string {
-  const hpa = pkt.summary?.baro_hpa;
-  const inhg = hpa != null ? hpa * 0.02953 : null;
-  return fmtBaro(hpa, inhg, units);
 }
 
 function formatBuoyDistance(buoy: MarineBuoy, units: UnitSystem): string {
@@ -431,7 +420,7 @@ export const WeatherView: React.FC<Props> = ({
   const bundle = dashboard?.wx_bundle;
   const marine = useMemo(() => dashboard?.marine
     ? { ...dashboard.marine, safety: marineSafety(dashboard, nowMs) } : null, [dashboard, nowMs]);
-  const hfRxPackets = useMemo(() => dashboard?.hf_rx_packets ?? [], [dashboard?.hf_rx_packets]);
+  const { packets: hfRxPackets } = useInbox();
   const activeHfRxPacketId = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta.packet_id : null;
   const liveSyn = activeSynoptic ?? (activeFhr === 0 ? dashboard?.synoptic ?? null : null);
 
@@ -451,12 +440,8 @@ export const WeatherView: React.FC<Props> = ({
     hfRxPackets.length,
   ]);
 
-  const showFilter =
-    (leftTab === "locations"
-      ? config.locations.length
-      : leftTab === "stations"
-      ? stations.length
-      : hfRxPackets.length) > 5;
+  const showFilter = leftTab !== "hfrx" && (!!listFilter ||
+    (leftTab === "locations" ? config.locations.length : stations.length) > 5);
 
   const filteredLocations = useMemo(() => {
     const q = listFilter.trim().toLowerCase();
@@ -481,17 +466,7 @@ export const WeatherView: React.FC<Props> = ({
     );
   }, [stations, listFilter]);
 
-  const filteredHfRxPackets = useMemo(() => {
-    const q = listFilter.trim().toLowerCase();
-    if (!q) return hfRxPackets;
-    return hfRxPackets.filter(
-      (p) =>
-        p.from_callsign.toLowerCase().includes(q) ||
-        p.station_name.toLowerCase().includes(q) ||
-        (p.qth?.grid || "").toLowerCase().includes(q) ||
-        (p.crc32_hex || "").toLowerCase().includes(q)
-    );
-  }, [hfRxPackets, listFilter]);
+
 
   const coreBands = useMemo(
     () =>
@@ -668,7 +643,7 @@ export const WeatherView: React.FC<Props> = ({
               </button>
               <button
                 className={`bracket-btn ${leftTab === "hfrx" ? "active" : ""}`}
-                title="HF-RX packets"
+                title="WX2 inbox · Saved and imported packets"
                 aria-pressed={leftTab === "hfrx"}
                 onClick={() => setLeftTab("hfrx")}
                 style={{
@@ -679,7 +654,7 @@ export const WeatherView: React.FC<Props> = ({
                   gap: 3,
                 }}
               >
-                <span>HF-RX</span>
+                <span>WX2</span>
                 {hfRxPackets.length > 0 && (
                   <span
                     style={{
@@ -932,97 +907,7 @@ export const WeatherView: React.FC<Props> = ({
                     No stations match “{listFilter}”.
                   </div>
                 )
-              ) : filteredHfRxPackets.length > 0 ? (
-                filteredHfRxPackets.map((pkt) => {
-                  const isActive = activeHfRxPacketId === pkt.id;
-                  const tempStr = formatPacketTemp(pkt, units);
-                  const baroStr = formatPacketBaro(pkt, units);
-                  return (
-                    <div
-                      key={pkt.id}
-                      className={`list-row ${isActive ? "active" : ""}`}
-                      onClick={() => onLoadHfRxPacket?.(pkt.id)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          onLoadHfRxPacket?.(pkt.id);
-                        }
-                      }}
-                      title={`${pkt.from_callsign} · ${pkt.station_name} (${pkt.qth?.grid || "—"}) · CRC ${pkt.crc32_hex} — click to load into Weather Station`}
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div
-                          className="list-title"
-                          style={{ display: "flex", alignItems: "center", gap: 5 }}
-                        >
-                          <span
-                            aria-hidden="true"
-                            style={{
-                              width: 6,
-                              height: 6,
-                              borderRadius: "50%",
-                              flexShrink: 0,
-                              background: isActive ? "var(--warn)" : "var(--accent)",
-                              boxShadow: isActive ? "0 0 6px var(--warn)" : "none",
-                            }}
-                          />
-                          <span
-                            style={{
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {packetLabel(pkt)} · {pkt.from_callsign} · {pkt.station_name || pkt.qth?.icao || "HF-RX"}
-                          </span>
-                        </div>
-                        <div className="list-sub" style={{ paddingLeft: 11 }}>
-                          {pkt.qth?.grid || "—"} · {tempStr} · {baroStr}
-                        </div>
-                        <div className="list-sub" style={{ paddingLeft: 11 }}>
-                          {pkt.wire_bytes} B · CRC {pkt.crc32_hex}
-                        </div>
-                      </div>
-                      <span
-                        className={`pill ${isActive ? "warn" : "info"}`}
-                        style={{ flexShrink: 0 }}
-                      >
-                        {isActive ? "ACTIVE" : "LOAD"}
-                      </span>
-                    </div>
-                  );
-                })
-              ) : (
-                <div
-                  style={{
-                    color: "var(--text-dim)",
-                    fontSize: 10,
-                    padding: "10px 6px",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "flex-start",
-                    gap: 8,
-                  }}
-                >
-                  <span>
-                    {listFilter
-                      ? `No HF-RX packets match “${listFilter}”.`
-                      : "No off-grid HF-RX packets stored yet."}
-                  </span>
-                  {!listFilter && (
-                    <button
-                      type="button"
-                      className="bracket-btn ok-active"
-                      onClick={() => onOpenOffline?.()}
-                      style={{ fontSize: 10, padding: "3px 8px" }}
-                    >
-                      Import
-                    </button>
-                  )}
-                </div>
-              )}
+              ) : <PacketInbox compact />}
             </div>
             {showListFade && <div className="list-scroll-fade" aria-hidden="true" />}
           </div>

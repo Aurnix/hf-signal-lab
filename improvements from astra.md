@@ -13,7 +13,7 @@ The first implementation pass covers provider health, packet handling, WX Dispat
 
 **Next review**
 
-Review the B3 and [operator workspace checks](#operator-workspaces) below. Prioritize native WebView2 scaling, regional model transitions and packet isolation. Extend the health model to the remaining products.
+Start with the [field workflow checks](#field-workflows), then the [operator workspace checks](#operator-workspaces). Prioritize native WebView2 scaling, regional model transitions and packet isolation. Extend the health model to the remaining products.
 
 The tasks below are a suggested sequence. Each row is a unit of review. Check the actual branch before starting a row. An item marked **planned** describes desired behavior, not current behavior. Existing tests and source take precedence over stale handoff claims. New paths and API fields are proposals unless explicitly identified as existing.
 
@@ -503,7 +503,37 @@ The production build, 26 frontend tests, 49 backend tests and 12 temporary serve
 
 **Follow-up ideas from the reviews**
 
-1. **One inbox across workspaces.** Centralize record identity, refresh and mutation events across Weather, Dispatch, the field modal and Comms. Test two records with identical CRCs, deletion during refresh, and a pending import that finishes after navigation. A new record should appear once and never hijack the current view.
-2. **Airtime budget.** Let the operator set a time ceiling for a selected link rate. Compare query reply estimates against it. Offer explicit alternatives using fewer hours, a coarser grid or a smaller area. Keep the original settings available and show which fields each alternative retains.
+1. **One inbox across workspaces · implemented below.** Centralize record identity, refresh and mutation events across Weather, Dispatch, the field modal and Comms. Test two records with identical CRCs, deletion during refresh, and a pending import that finishes after navigation. A new record should appear once and never hijack the current view.
+2. **Airtime budget · implemented below with area held fixed.** Let the operator set a time ceiling for a selected link rate. Compare query reply estimates against it. Offer explicit alternatives using fewer hours, a coarser grid or a smaller area. Keep the original settings available and show which fields each alternative retains.
 3. **Session review.** Add an opt-in local export of selected frames and a read-only replay mode. Preserve peer, source, UTC, direction and integrity flags. Preview included fields, allow removal of positions and payloads, and label simulated frames in both the export and replay. Replay must never enqueue an action.
 4. **Regression harness.** Run deterministic browser fixtures for slow bulletin A followed by fast B, an invalid replacement file, an expired cached bulletin, a model cycle change before save, and a remote packet viewed while composing a Home beacon. Assert both visible status and that no unintended store mutation or workspace jump occurs.
+
+<a id="field-workflows"></a>
+### Airtime, shared inbox, seven-day symbols and field usability · 31 December 2026
+
+**How to exercise the changes**
+
+1. Open Dispatch → Request builder. Start with a 0.5° grid, 0/12/24/48 hours, PRMSL, WIND and TMP. Set the payload rate and seconds available. The session defaults to 2400 bps and 120 seconds. If over budget, expand Fit to limit. Compare the retained times and resolution, apply an alternative and restore the original. The planner never changes the area or fields. With no viable option it suggests revising the request. It never sends anything.
+2. Use Preview WX2 to compare a single local frame against the expected GRIB reply. The frame size comes from the encoder. Reply size is a provider estimate. Both time calculations assume payload bits divided by nominal rate. Allow extra time for setup, framing, retransmission and changing link conditions.
+3. Inspect the same archive through Weather → Directory → WX2, Comms → WX2 inbox, Dispatch → Inbox and the Off-grid field toolkit. Search by callsign, station, grid, ICAO, CRC or source and filter by provenance. Each view has its own filter. Weather uses compact shortcuts. The larger panels offer export and confirmed deletion. The active or opening packet cannot be deleted from the panels.
+4. Open a simulated record. Compare its packet time to its save time. Confirm the active source and Home grid. Return to live requires a fresh Home surface result. If that check fails the selected packet remains visible with a persistent retry message. The field dialog uses native modal focus and restores focus on close. Dispatch and the field dialog use the same verification and save form.
+5. In Weather, select 7DAY. Original SVG symbols and plain names sit beside the temperature ranges. Select a day or press Enter on a focused row to expand precipitation, snow, gusts, sunrise, sunset and UV. Today follows the station calendar. Missing weather codes do not imply clear skies.
+6. Check the field toolkit after restarting the Python server. Cache inventory uses the newest inventoried disk cycle for each model. RAM-only frames and hours belonging only to other cycles do not count. Staging reports HRRR failures as well as GFS failures. This is an inventory check, not a guarantee of freshness, usable coverage at a point or full array integrity.
+
+**Integration notes and tests**
+
+The application owns one packet store. Writes from the route planner, simulator, local weather, GFS encoder and imports update the same records and reconcile against the list endpoint. Requests are ordered to ignore superseded refreshes. Record identity is the server ID. Map pins follow the shared list even if the current viewport has its own forecast response. Search and estimates stay local. The store refreshes at startup, on window focus, on explicit refresh and after writes. It does not stream changes between processes.
+
+Passed 58 backend tests and 38 frontend tests, plus a production TypeScript/Vite build and 12 temporary render checks. The known Vite chunk-size and TestClient deprecation warnings remain. Tests used temporary packet storage for ingestion, source identity, same-CRC records, deletion, pin removal and reload. Delayed list responses, pending saves after a view closes, missing timestamps and stale-list retention are covered separately.
+
+Local browser checks included 1180×740 and 1560×940. At 1200 bps and 120 seconds, a 31,801-byte estimated reply exceeded the 18,000-byte allowance. Keeping 0.5° and selecting 0h and +48h produced a 15,900-byte estimate (106 seconds). Restore recovered all four times. Also checked a local WX2 preview, inbox filters, active deletion lock, a simulated record opened from Comms, return to Home, day expansion by mouse and keyboard, and Escape focus restoration. The running server used the previous inventory handler. The updated Python inventory function was checked independently against the local NPZ cache. Native scaled WebView2 and RF throughput remain unverified.
+
+**Next reviews by operator perspective**
+
+| Operator | Problem to try next | Acceptance check |
+|---|---|---|
+| First-time user | Explain the difference between the packet's source, the station being viewed and the Home beacon. | Ask a new user to name all three and return to Home without opening settings. |
+| Low-bandwidth user | Add an optional measured throughput profile or configurable reserve to the nominal payload estimate. | Show the profile and assumptions. Keep original and adjusted estimates visible and never change fields automatically. |
+| Offline field operator | Add retry for missing leads and a per-run coverage list. | Interrupt one model download. Offer to fetch only the missing leads, identify hours from previous runs and keep usable data visible. |
+| Keyboard and low-vision user | Check all six themes at 125%, 150% and 200% scaling. | Tab between seven forecast days, inspect a packet and return to the opener. Verify wind, UV and provenance without color alone. |
+| Watch operator | Add read-only replay and an optional, redacted session export. | Replayed frames are unmistakable and cannot trigger a message, a save or a radio command. |

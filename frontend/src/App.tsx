@@ -1,3 +1,5 @@
+import { createInbox, formatUtc, packetTime } from "./inbox";
+import { InboxContext } from "./inboxContext";
 import { useWeatherLayout } from "./components/WeatherLayout";
 import { WorkspaceProvider } from "./workspace";
 import { effectiveState, feedRows, feedSummary, packetLabel } from "./feeds";
@@ -71,18 +73,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
-function formatUtcShort(iso: string | undefined): string {
-  if (!iso) return "—";
-  const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed)) return iso;
-  const d = new Date(parsed);
-  const mon = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  const hh = String(d.getUTCHours()).padStart(2, "0");
-  const mm = String(d.getUTCMinutes()).padStart(2, "0");
-  return `${d.getUTCFullYear()}-${mon}-${day} ${hh}:${mm}Z`;
-}
-
 export default function App() {
   const desk = useWeatherLayout();
   const [stagedRequest, setStagedRequest] = useState<StagedRequest | null>(null);
@@ -96,6 +86,15 @@ export default function App() {
   const [contacts, setContacts] = useState<CommsContact[]>([]);
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const activeHfRxId = dashboard?.hf_rx_meta?.packet_id ?? null;
+  const [inbox] = useState(() => createInbox(api));
+  const inboxState = React.useSyncExternalStore(inbox.subscribe, inbox.getSnapshot, inbox.getSnapshot);
+  const [returnFailed, setReturnFailed] = useState(false);
+  useEffect(() => {
+    const refresh = () => { void inbox.refresh(); };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [inbox]);
   const [syncFailed, setSyncFailed] = useState(false);
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
@@ -163,6 +162,18 @@ export default function App() {
   }, []);
 
   const dashboardReqIdRef = useRef(0);
+  const pendingPacket = useRef<number | null>(null);
+  React.useLayoutEffect(() => () => {
+    // A packet requested by a workspace or modal must not steal focus after it closes.
+    if (pendingPacket.current !== null) {
+      if (dashboardReqIdRef.current === pendingPacket.current) {
+        dashboardReqIdRef.current++;
+        setLoading(false);
+      }
+      pendingPacket.current = null;
+      inbox.setOpening("");
+    }
+  }, [mode, showOffline, inbox]);
   const dashboardAbortRef = useRef<AbortController | null>(null);
   const locSelectReqIdRef = useRef(0);
   const modelReqIdRef = useRef(0);
@@ -197,10 +208,12 @@ export default function App() {
         if (reqId !== dashboardReqIdRef.current) return;
         const label = feedSummary(data);
         if (opts?.requireLive && (data.hf_rx_meta?.active || effectiveState(data.weather.health?.surface) !== "fresh")) {
+          setReturnFailed(true);
           pushToast("Internet surface data unavailable. Keeping the selected packet.", "warn");
           return;
         }
         setSyncFailed(false);
+        setReturnFailed(false);
         setDashboard(data);
         setError(null);
         if (opts?.notify) {
@@ -209,6 +222,7 @@ export default function App() {
         }
       } catch (e) {
         if (reqId !== dashboardReqIdRef.current || isAbortError(e)) return;
+        if (opts?.requireLive) setReturnFailed(true);
         setSyncFailed(true);
         setError(String(e));
         if (opts?.notify) {
@@ -228,6 +242,7 @@ export default function App() {
       dashboardReqIdRef.current++;
       dashboardAbortRef.current?.abort();
       setLoading(false);
+      setReturnFailed(false);
       setDashboard(dash);
       setSyncFailed(false);
       setMode("weather");
@@ -241,12 +256,18 @@ export default function App() {
 
   const handleLoadHfRxPacket = useCallback(
     async (packetId: string) => {
+      if (inbox.getSnapshot().deleting === packetId) return;
       const reqId = ++dashboardReqIdRef.current;
+      pendingPacket.current = reqId;
+      inbox.setOpening(packetId);
       dashboardAbortRef.current?.abort();
       setLoading(true);
       try {
         const dash = await api.hfRxDashboard(packetId);
         if (reqId !== dashboardReqIdRef.current) return;
+        if (!dash.hf_rx_meta?.active || dash.hf_rx_meta.packet_id !== packetId) {
+          throw new Error("Unexpected packet returned. Refresh the inbox.");
+        }
         handleLoadHfRxDashboard(dash);
       } catch (e) {
         if (reqId !== dashboardReqIdRef.current) return;
@@ -255,9 +276,15 @@ export default function App() {
           `HF-RX load failed: ${e instanceof Error ? e.message : String(e)}`,
           "err"
         );
+        void inbox.refresh();
+      } finally {
+        if (pendingPacket.current === reqId) {
+          pendingPacket.current = null;
+          inbox.setOpening("");
+        }
       }
     },
-    [handleLoadHfRxDashboard, pushToast]
+    [handleLoadHfRxDashboard, pushToast, inbox]
   );
 
   const handleExitHfRx = useCallback(() => {
@@ -273,7 +300,7 @@ export default function App() {
     ) => {
       const callsign = configRef.current?.callsign || "N0CALL";
       try {
-        const res = await api.winlinkGribRequest({
+        const res = await inbox.save(api.winlinkGribRequest({
           lat_min: bounds.lat_min,
           lat_max: bounds.lat_max,
           lon_min: bounds.lon_min,
@@ -282,33 +309,8 @@ export default function App() {
           from_callsign: callsign,
           station_name: label || "Passage Route",
           ingest: true,
-        });
-        setDashboard((prev) => {
-          const nextPackets = res.dashboard?.hf_rx_packets;
-          if (nextPackets) {
-            if (!prev) return res.dashboard ?? null;
-            return {
-              ...prev,
-              hf_rx_packets: nextPackets,
-              offline_readiness: res.dashboard?.offline_readiness ?? prev.offline_readiness,
-              synoptic:
-                prev.synoptic && res.dashboard?.synoptic?.hf_rx_pins
-                  ? { ...prev.synoptic, hf_rx_pins: res.dashboard.synoptic.hf_rx_pins }
-                  : prev.synoptic,
-            };
-          }
-          if (res.packet && prev) {
-            const existing = prev.hf_rx_packets ?? [];
-            return {
-              ...prev,
-              hf_rx_packets: [
-                res.packet,
-                ...existing.filter((p) => p.id !== res.packet!.id),
-              ],
-            };
-          }
-          return prev;
-        });
+        }));
+        if (!res.packet) throw new Error("The inbox did not confirm the save.");
         const wireBytes =
           res.packet?.wire_bytes ??
           res.v2_binary?.wire_bytes ??
@@ -323,7 +325,7 @@ export default function App() {
         );
       }
     },
-    [pushToast]
+    [pushToast, inbox]
   );
 
   useEffect(() => {
@@ -666,6 +668,7 @@ export default function App() {
   const summary = feedSummary(dashboard, syncFailed, clock);
   const refresh = () => activeHfRxId ? setShowOffline(true) : void loadDashboard(activeLocation.id, { notify: true });
   return (
+    <InboxContext.Provider value={{ store: inbox, active: activeHfRxId, open: handleLoadHfRxPacket, units: config.units }}>
     <div className="app-shell">
       <HeaderBar
         mode={mode}
@@ -767,7 +770,7 @@ export default function App() {
               </strong>
             </span>
             <span style={{ color: "var(--text-dim)", whiteSpace: "nowrap" }}>
-              Saved {formatUtcShort(dashboard.hf_rx_meta.received_at)}
+              {packetTime(inboxState.packets.find(p => p.id === activeHfRxId))} · Saved {formatUtc(Date.parse(dashboard.hf_rx_meta.received_at))}
             </span>
           </div>
           <div
@@ -778,6 +781,7 @@ export default function App() {
               flexShrink: 0,
             }}
           >
+            {returnFailed && <strong style={{ color: "var(--warn)" }}>Still viewing packet · Home data unavailable</strong>}
             <button
               type="button"
               className="bracket-btn"
@@ -790,12 +794,13 @@ export default function App() {
                 background: "transparent",
               }}
             >
-              [SWITCH PACKET]
+              Switch packet
             </button>
             <button
               type="button"
               className="bracket-btn"
               onClick={handleExitHfRx}
+              disabled={loading}
               style={{
                 fontSize: 9.5,
                 padding: "2px 7px",
@@ -804,7 +809,7 @@ export default function App() {
                 background: "var(--ok-bg)",
               }}
             >
-              [RETURN TO LIVE INTERNET]
+              {loading ? "Checking…" : returnFailed ? "Retry live" : "Return to live"} · {activeLocation.grid}
             </button>
           </div>
         </div>
@@ -1014,7 +1019,6 @@ export default function App() {
         <OfflineFieldModal
           dashboard={dashboard}
           activeLocation={activeLocation}
-          onLoadHfRxDashboard={handleLoadHfRxDashboard}
           onExitHfRx={handleExitHfRx}
           onClose={() => setShowOffline(false)}
         />
@@ -1073,5 +1077,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </InboxContext.Provider>
   );
 }

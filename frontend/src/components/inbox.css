@@ -1,0 +1,44 @@
+.wx-inbox { color: var(--text-soft); font: 11px/1.35 var(--font-mono); container: inbox / inline-size; min-width: 0; }
+.wx-inbox p { padding: 7px 4px; margin: 0; }
+.wx-inbox .wx-issue, .wx-record b, .wx-confirm { color: var(--warn); }
+.wx-filters, .wx-actions, .wx-record header { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.wx-filters { position: sticky; top: 0; z-index: 1; padding: 3px 0 7px; background: var(--panel); }
+.wx-filters input { flex: 1 1 156px; min-width: 0; height: 25px; font-size: 11px; padding: 4px 6px; }
+.wx-filters span, .wx-record header b { margin-left: auto; }
+.wx-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 6px; }
+.wx-record { padding: 8px; display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--border);
+  background: var(--bg); border-radius: var(--radius); min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.wx-record[data-active=true] { border-color: var(--warn); }
+.wx-record header, .wx-conditions { color: var(--text-value); }
+.wx-record header strong { font-size: 12px; }
+.wx-record header span { background: var(--panel-alt); color: var(--accent); border-radius: 3px; font-size: 10px; padding: 1px 4px; }
+.wx-record header [data-origin=simulation] { color: var(--warn); }
+.wx-valid { color: var(--text-value); }
+.wx-actions { margin-top: auto; padding-top: 4px; }
+.wx-inbox .chrome-btn { font-size: 11px; min-height: 24px; padding: 3px 6px; justify-content: center; }
+.wx-actions button:first-child { flex: 1; }
+.wx-confirm button { margin: 6px 5px 0 0; }
+.wx-confirm button:last-child { color: var(--err); }
+@container inbox (max-width: 310px) {
+  .wx-filters input { flex-basis: 100%; }
+  .wx-record { gap: 2px; padding: 6px; font-size: 10.5px; }
+  .wx-station { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+.wx-inbox.compact .wx-record { padding: 5px; }
+.wx-inbox.compact .wx-filters { padding-block: 1px 4px; flex-wrap: nowrap; gap: 3px; }
+.wx-inbox.compact .wx-filters input { flex: 1; font-size: 10px; padding-inline: 4px; }
+.wx-inbox.compact .wx-filters select { max-width: 82px; font-size: 10px; padding: 2px; }
+.wx-inbox.compact .wx-filters span { display: none; }
+.wx-inbox.compact .wx-open {
+  color: inherit; text-align: left; font: 10px/1.22 var(--font-mono); gap: 1px; cursor: pointer;
+}
+.wx-open strong, .wx-open span:last-child { color: var(--accent); }
+.wx-open:hover, .wx-open:focus-visible { border-color: var(--accent); background: var(--sel-bg); }
+
+dialog.field-dialog { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; border: 0; color: var(--text); }
+dialog.field-dialog:not([open]) { display: none; }
+dialog.field-dialog::backdrop { background: transparent; }
+.field-dialog .wx-inbox { max-height: min(325px, 38vh); overflow-y: auto; }
+.field-dialog .wx-filters { background: var(--bg); padding: 6px; }
+.field-dialog .wxd-import-form { font-size: 11px; }
+.comms-stream > .wx-inbox { width: 100%; }
