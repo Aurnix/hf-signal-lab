@@ -31,7 +31,7 @@ dialog.fb-panel {
 
 .fb-transfer { display:flex; gap:4px; margin-top:12px; }
 .fb-transfer button[aria-pressed=true] { color:var(--accent); background:var(--sel-bg); border-color:var(--accent); }
-.fb-preset { grid-column:2/-1; align-self:center; display:grid; gap:3px; color:var(--text-soft); font-size:12px; }
+.fb-preset { grid-column:3/-1; align-self:center; display:grid; gap:3px; color:var(--text-soft); font-size:12px; }
 .fb-panel .fb-options { display:grid; grid-template-columns:1fr 1.45fr 1.35fr 1.2fr; gap:10px; margin:12px 0; }
 .fb-panel .fb-mcs { display:flex; align-items:center; gap:12px; margin-block:8px; flex-wrap:wrap; }
 .fb-panel .fb-mcs p { flex:1 1 240px; margin:0; }
@@ -46,6 +46,12 @@ dialog.fb-panel {
 .fb-breakdown span:last-child { margin-left:auto; }
 .fb-panel .fb-delta { color:var(--text-value); background:var(--sel-bg); padding:7px; border-left:2px solid var(--accent); }
 .fb-panel .fb-note { color:var(--warn); }
+.fb-fit { font-size:12px; font-variant-numeric:tabular-nums; padding:10px 12px; background:var(--bg); border-radius:6px; }
+.fb-fit .fb-line { margin:0; gap:2px 10px; }
+.fb-fit .fb-line:last-child { color:var(--text-soft); }
+.fb-blocks { display:grid; grid-template-columns:repeat(19, minmax(0,1fr)); gap:3px; margin:7px 0; }
+.fb-blocks i { height:11px; border-radius:2px; border:1px solid var(--border); background:var(--panel); }
+.fb-blocks i[data-used=true] { background:var(--accent); border-color:var(--accent); }
 .fb-panel details { padding:9px; margin-top:8px; border:1px solid var(--border); border-radius:6px; }
 .fb-panel details summary { color:var(--accent); font-weight:600; cursor:pointer; }
 .fb-table { max-height:200px; overflow:auto; margin-top:8px; }
@@ -54,6 +60,7 @@ dialog.fb-panel {
 .fb-table th { position:sticky; top:0; background:var(--panel); }
 .fb-table tr[data-selected=true] { background:var(--sel-bg); }
 @media(max-width:680px) {
+  .fb-preset { grid-column:1/-1; }
   .fb-panel .fb-options { grid-template-columns:1fr 1fr; }
   .fb-panel header { flex-wrap:wrap; }
 }

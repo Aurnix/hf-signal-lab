@@ -30,6 +30,10 @@ For the native WebView2 window run `.\launch.bat`. For a local server use `.\lau
 
 ## Fireball session timing
 
+To try a short transfer, open **Dispatch → Fireball → Direct packet**, choose **Variable burst**, then **Try short example → Compare with Full slots**. Fireball sends the same synthetic WX2 twice on a simulated channel. It shortens the final data slot from 19 blocks to as few as four, saving 50 ms per block. Nearly full packets may save nothing. The example stays out of the airtime planner.
+
+The final-slot meter predicts the spare bytes and the next smaller packet size that saves airtime. At +20 dB, for example, 935 bytes use 18 blocks and 936 bytes use all 19. Each measured result records the actual blocks sent across attempts. A compatible Fireball build must support `loopback --packet --variable-burst --json` for the new mode. Older Direct installations can use Full slots.
+
 Open **Dispatch → Fireball** to pin a WX2 packet and test it on a simulated 2.4 kHz channel. **Auto** estimates a burst size from the packet length and SNR. A longer burst reduces acknowledgement traffic but padding can cost more on short messages. Choose **Raw bytes** for previously compressed files. At +20 dB you can try **Fixed MCS 10** to compare against Fireball’s physical-layer benchmark. Adaptive remains the default.
 
 **Connected → Compare controls** runs Standard and Fast on the same pinned bytes with the same settings. Fast requires a Fireball build that supports `loopback --fast-control --json`. Stock v0.2 supports the Standard run and may show an estimated breakdown when the older timing model matches.

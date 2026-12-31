@@ -29,6 +29,11 @@ export interface Trial {
   packet_mode?: boolean;
   packet_acked?: boolean;
   packet_attempts?: number;
+  variable_burst?: boolean;
+  packet_block_history?: number[];
+  packet_full_blocks?: number;
+  packet_saved_s?: number;
+  synthetic?: boolean;
   bursts: number;
   controls: number;
   mcs: number[];
@@ -57,13 +62,14 @@ export function labelFrame(encoded: string) {
 }
 
 export function toSample(t: Trial) {
+  if (t.synthetic) return null;
   if (!Number.isSafeInteger(t.app_bytes) || t.app_bytes <= 0 || !Number.isFinite(t.seconds) || t.seconds <= 0) return null;
   return { bytes: String(t.app_bytes), elapsed: String(t.seconds), active: true,
     source: (t.crc ? "WX2 loopback · " + t.crc : "Imported loopback · " + t.source) + " · " + t.snr_db + " dB" +
       (t.burst ? " · burst " + t.burst + " · " + controlLabel(t) + " · " + codecLabel(t) + " · " + mcsLabel(t) : "") };
 }
 
-export async function fireballRequest<T>(action: "status" | "loopback", body: object, signal: AbortSignal): Promise<T> {
+export async function fireballRequest<T>(action: "status" | "loopback" | "example", body: object, signal: AbortSignal): Promise<T> {
   const response = await fetch("/api/fireball/" + action, {
     method: "POST", signal, cache: "no-store",
     headers: { "Content-Type": "application/json", "X-Signal-Lab": "fireball" },
@@ -121,7 +127,7 @@ export function burstTiming(t: Trial) {
 }
 
 export function controlLabel(t: Trial) {
-  if (t.packet_mode) return "Direct packet";
+  if (t.packet_mode) return t.variable_burst ? "Direct · Variable" : "Direct · Full slots";
   if (!t.fast_control) return "Standard";
   return t.fast_controls ? "Fast" : "Fallback";
 }
@@ -143,6 +149,27 @@ export function packetPlan(bytes: number, snr: number) {
   return {mcs, slots, capacity, fits: bytes > 0 && bytes <= capacity};
 }
 
+// Predict the next size boundary before starting the modem. The result panel
+// uses independently verified CLI timings, including any additional attempts.
+export function finalSlotFit(bytes: number, snr: number) {
+  if (!Number.isInteger(bytes) || !packetPresets[snr]) return null;
+  const {fits, capacity, slots, mcs} = packetPlan(bytes, snr);
+  if (!fits) return null;
+  const prefix = (slots - 1) * packetPresets[snr][1];
+  const bitsPerSymbol = {4: 1.2, 6: 2.16, 7: 2.72, 10: 5}[mcs];
+  const limit = (n: number) => prefix + Math.floor(Math.round(84 * n * bitsPerSymbol) / 8) - 10;
+  let blocks = 4;
+  while (blocks < 19 && limit(blocks) < bytes) blocks++;
+  // At the four-block floor, reaching the preceding slot removes all four.
+  const previous = blocks === 4 ? prefix : limit(blocks - 1);
+  return {
+    blocks,
+    spare: Math.min(capacity, limit(blocks)) - bytes,
+    previous,
+    stepMs: previous === 0 ? 0 : blocks === 4 ? 200 : 50,
+  };
+}
+
 export function codecLabel(t: Trial) {
   if (t.use_l4 == null) return "L4 unconfirmed";
   return t.use_l4 ? "L4" : t.requested_l4 ? "Raw fallback" : "Raw";
@@ -158,7 +185,15 @@ export function suggestedBurst(bytes: number, snr: number, l4: boolean, fast: bo
 }
 
 export function sameFrame(a: Trial, b: Trial) {
-  return !!a.packet && a.packet === b.packet && a.snr_db === b.snr_db;
+  return !!a.packet && a.packet === b.packet && a.snr_db === b.snr_db && !!a.synthetic === !!b.synthetic;
+}
+
+type LabMode = "Standard" | "Fast" | "Direct" | "Variable";
+
+export function trialModes(direct: boolean, variable: boolean, fast: boolean, compare: boolean): LabMode[] {
+  if (!direct) return compare ? ["Standard", "Fast"] : [fast ? "Fast" : "Standard"];
+  if (variable) return compare ? ["Direct", "Variable"] : ["Variable"];
+  return compare ? ["Fast", "Direct"] : ["Direct"];
 }
 
 export function standardFor(fast: Trial, runs: Trial[]) {
@@ -169,14 +204,22 @@ export function standardFor(fast: Trial, runs: Trial[]) {
 }
 
 export function fastFor(direct: Trial, runs: Trial[]) {
-  if (!direct.packet_mode || !direct.packet_acked || direct.use_l4 !== false || !direct.fixed_mcs) return undefined;
+  if (!direct.packet_mode || !direct.packet_acked || direct.variable_burst || direct.use_l4 !== false || !direct.fixed_mcs) return undefined;
   return runs.find(t => sameFrame(direct, t) && !t.packet_mode && t.fast_control && t.fast_controls &&
     t.burst === direct.burst && t.fixed_mcs === direct.fixed_mcs && t.requested_l4 === false &&
     t.use_l4 === false && t.wire_bytes === direct.wire_bytes && t.data_s != null);
 }
 
+export function fullFor(variable: Trial, runs: Trial[]) {
+  if (!variable.variable_burst || !variable.packet_acked || !variable.packet_mode ||
+      variable.use_l4 !== false || !variable.fixed_mcs) return undefined;
+  return runs.find(t => sameFrame(variable,t) && t.packet_mode && t.packet_acked && !t.variable_burst &&
+    t.burst === variable.burst && t.fixed_mcs === variable.fixed_mcs && t.use_l4 === false &&
+    t.wire_bytes === variable.wire_bytes && t.data_s != null && (!t.at || !variable.at || t.at <= variable.at));
+}
+
 export function trialsCsv(runs: Trial[]) {
-  const heading = "utc,crc32,snr_db,burst,control_requested,fast_controls,codec,app_bytes,wire_bytes,session_s,session_app_bps,session_wire_bps,timing_source,data_s,control_s,turnaround_s,data_only_wire_bps,tx_data_bursts,tx_controls,rx_controls,transfer,packet_acked,packet_attempts,local_elapsed_s,mcs_path,mcs_setting";
+  const heading = "utc,crc32,snr_db,burst,control_requested,fast_controls,codec,app_bytes,wire_bytes,session_s,session_app_bps,session_wire_bps,timing_source,data_s,control_s,turnaround_s,data_only_wire_bps,tx_data_bursts,tx_controls,rx_controls,transfer,packet_acked,packet_attempts,variable_burst,packet_block_history,packet_full_blocks,packet_saved_s,synthetic,local_elapsed_s,mcs_path,mcs_setting";
   // Only fixed labels and validated numeric/hex fields. Omit packet contents and filenames.
   return [heading, ...runs.filter(t => t.packet).map(t => {
     const timing = burstTiming(t);
@@ -185,6 +228,8 @@ export function trialsCsv(runs: Trial[]) {
       t.data_s != null ? "modem" : timing ? "estimated" : "unknown",
       timing?.data, timing?.controls, timing?.turns, timing ? 8*t.wire_bytes/timing.data : undefined,
       t.bursts, t.controls, t.rx_controls, t.packet_mode ? "direct" : "connected", t.packet_acked, t.packet_attempts,
+      t.packet_mode ? !!t.variable_burst : undefined, t.packet_block_history?.join(" "), t.packet_full_blocks,
+      t.packet_saved_s, !!t.synthetic,
       t.elapsed_s?.toFixed(3), t.mcs.join(" "), mcsLabel(t)].join(",");
   })].join("\r\n") + "\r\n";
 }

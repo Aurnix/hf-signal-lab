@@ -17,7 +17,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from .wx_bundle import decode_wx_grid_v2
+from .wx_bundle import decode_wx_grid_v2, encode_wx_grid_v2
 
 
 def _local(request: Request, response: Response) -> None:
@@ -96,6 +96,13 @@ async def modem_status() -> dict:
         raise HTTPException(502, "Expected a Fireball v0.2 greeting and STATUS reply.") from exc
 
 
+@router.post("/example")
+def short_example() -> dict:
+    """Make a repeatable synthetic WX2 without reading any live observations."""
+    weather = {"fetched_at": 946684800, "current": {"condition_abbr": "DEMO"}}
+    return {"wire_b64": encode_wx_grid_v2(weather, {})["wire_b64"]}
+
+
 # Fixed 2.4 kHz presets for the offline packet comparison. Slot capacity is
 # Fireball's LDPC k_bits // 8 less 6 PHY bytes and the 4-byte data header.
 PACKET_PRESETS = {5: (4, 229), 10: (6, 420), 15: (7, 532), 20: (10, 987)}
@@ -108,11 +115,14 @@ class Trial(BaseModel):
     snr_db: Literal[5, 10, 15, 20] = 10
     fixed_mcs: Literal[4, 6, 7, 10] | None = None
     packet_mode: StrictBool = False
+    variable_burst: StrictBool = False
     fast_control: StrictBool = False
     use_l4: StrictBool = True
 
 
 def check_trial(trial: Trial, size: int) -> Trial:
+    if trial.variable_burst and not trial.packet_mode:
+        raise HTTPException(422, "Variable burst is available for Direct packets only.")
     mcs, slot = PACKET_PRESETS[trial.snr_db]
     if trial.fixed_mcs is not None and trial.fixed_mcs != mcs:
         raise HTTPException(422, f"The fixed preset at +{trial.snr_db} dB is MCS {mcs}.")
@@ -159,11 +169,44 @@ def parse_pass(text: str, payload_size: int, snr: int) -> dict:
                 bursts=int(size[4]), controls=int(size[5]), raw_bps=raw_bps, effective_bps=effective_bps)
 
 
+def packet_blocks(data: dict, trial: Trial, size: int, attempts: int, seconds: float) -> dict:
+    """Verify full and variable final slots, including full-length retries."""
+    keys = ("variable_burst", "packet_block_history", "packet_full_blocks", "packet_saved_s")
+    if not trial.variable_burst and not any(k in data for k in keys):
+        return {}  # Older Direct CLI has no block telemetry.
+    blocks = data.get("packet_block_history")
+    if (data.get("variable_burst") is not trial.variable_burst or not isinstance(blocks, list)
+            or len(blocks) != attempts):
+        raise ValueError("invalid block history")
+    # There is no rate change on retries in Skywave. Each full slot has 19
+    # blocks, with 84 data symbols per block and 10 bytes of framing.
+    prefix = (trial.burst - 1) * 19
+    _, slot = PACKET_PRESETS[trial.snr_db]
+    remaining = size - (trial.burst - 1) * slot
+    rate = {5: 1.20, 10: 2.16, 15: 2.72, 20: 5.00}[trial.snr_db]
+    if not 0 < remaining <= slot:
+        raise ValueError("payload does not fit final slot")
+    tail = next(n for n in range(4, 20) if round(n * 84 * rate) // 8 - 10 >= remaining)
+    for index, n in enumerate(blocks):
+        # An optional last compatibility retry uses full slots.
+        expected = tail if trial.variable_burst and index < 2 else 19
+        if type(n) is not int or n != prefix + expected:
+            raise ValueError("invalid slot length")
+    full = _number(data, "packet_full_blocks", 19, 5 * 19 * attempts)
+    saved = _number(data, "packet_saved_s", 0, .75 * attempts, False)
+    if (full != trial.burst * 19 * attempts or
+            not math.isclose(saved, (full - sum(blocks)) * .05, abs_tol=1e-6) or
+            not math.isclose(seconds, attempts * 13/120 + sum(blocks) * .05, abs_tol=1e-5)):
+        raise ValueError("inconsistent block airtime")
+    return dict(packet_block_history=blocks, packet_full_blocks=full, packet_saved_s=saved)
+
+
 def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
     """Only forward verified counters from a matching, complete simulated run."""
     data = json.loads(text)
     if (not isinstance(data, dict) or data.get("pass") is not True or data.get("channel") != "awgn"
             or data.get("packet_mode", False) is not trial.packet_mode
+            or data.get("variable_burst", False) is not trial.variable_burst
             or data.get("fast_control") is not trial.fast_control or type(data.get("use_l4")) is not bool
             or (not trial.use_l4 and data["use_l4"])):
         raise ValueError("trial mode mismatch")
@@ -182,7 +225,7 @@ def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
     if not trial.fast_control and out["fast_controls"]:
         raise ValueError("unexpected fast control")
     if trial.packet_mode:
-        attempts = _number(data, "packet_attempts", 1, 16384)
+        attempts = _number(data, "packet_attempts", 1, 3)
         if (data.get("packet_acked") is not True or data.get("disconnect_acked") is not False
                 or out["fast_controls"] != attempts + 1 or out["rx_controls"] != 1
                 or out["bursts"] != attempts or out["controls"] != attempts or len(path) != attempts):
@@ -192,6 +235,8 @@ def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
         raise ValueError("unverified session close")
     for k in ("seconds", "data_s", "control_s", "turnaround_s"):
         out[k] = _number(data, k, 0, 86400, False)
+    if trial.packet_mode:
+        out.update(packet_blocks(data, trial, payload_size, out["packet_attempts"], out["data_s"]))
     if (not out["data_s"] or not out["control_s"]
             or not math.isclose(out["seconds"], out["data_s"] + out["control_s"] + out["turnaround_s"], abs_tol=1e-5)):
         raise ValueError("airtime mismatch")
@@ -210,6 +255,8 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
                 "--snr", str(trial.snr_db), "--bw", "2400"]
         if trial.packet_mode:
             args.append("--packet")
+            if trial.variable_burst:
+                args.append("--variable-burst")
         else:
             args.extend(["--burst", str(trial.burst)])
         if not trial.use_l4:
@@ -230,6 +277,8 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
         # v0.2 reports an argument error before starting the trial. Never
         # repeat a timed-out, malformed or unsuccessful round trip.
         argument_error = result.returncode == 2 and b"unrecognized arguments:" in result.stderr
+        if argument_error and trial.variable_burst:
+            raise HTTPException(422, "Variable burst needs Fireball with --packet --variable-burst --json. Try Full slots.")
         if argument_error and trial.packet_mode:
             raise HTTPException(422, "Direct packet needs a Fireball CLI with loopback --packet and --json.")
         if argument_error and trial.fast_control:
@@ -250,7 +299,7 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
         data = parse_json_trial(text, len(frame), trial)
     if trial.fixed_mcs is not None and any(m != trial.fixed_mcs for m in data["mcs"]):
         raise HTTPException(502, "The recorded MCS path differs from the fixed setting. Try adaptive mode.")
-    return dict(data, fixed_mcs=trial.fixed_mcs, packet_mode=trial.packet_mode)
+    return dict(data, fixed_mcs=trial.fixed_mcs, packet_mode=trial.packet_mode, variable_burst=trial.variable_burst)
 
 
 @router.post("/loopback")

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Activity, Download, Pin, X } from "lucide-react";
-import { burstTiming, codecLabel, controlLabel, fastFor, fireballRequest, importTrial, labelFrame, mcsLabel,
-  packetPlan, standardFor, suggestedBurst, toSample, trialsCsv, type ModemStatus, type Trial } from "../fireball";
+import { burstTiming, codecLabel, controlLabel, fastFor, fireballRequest, fullFor, importTrial, labelFrame, mcsLabel,
+  finalSlotFit, packetPlan, standardFor, suggestedBurst, toSample, trialModes, trialsCsv, type ModemStatus, type Trial } from "../fireball";
 import { useWorkspaceState } from "../workspace";
 import { showTopic } from "../manual";
 import "./fireball.css";
@@ -12,6 +12,26 @@ interface Props {
   source: string;
   apply?: (sample: Sample) => void;
   hasSample?: boolean;
+}
+
+function BurstPreview({ bytes, snr }: { bytes: number; snr: number }) {
+  const fit = finalSlotFit(bytes, snr);
+  if (!fit) return null;
+  return <div className="fb-fit">
+    <div className="fb-line">
+      <strong>Final slot · {fit.blocks} of 19 blocks</strong>
+      <span>{fit.blocks === 19 ? "Full slot required" : (19 - fit.blocks) * 50 + " ms shorter than a full slot"}</span>
+    </div>
+    <div className="fb-blocks" aria-hidden="true">
+      {Array.from({length: 19}, (_, i) => <i key={i} data-used={i < fit.blocks} />)}
+    </div>
+    <div className="fb-line">
+      <span>{fit.spare} B spare at this airtime</span>
+      <span>{fit.previous
+        ? `At ${fit.previous} B (${bytes - fit.previous} B less), save another ${fit.stepMs} ms`
+        : "Minimum length · 4 blocks"}</span>
+    </div>
+  </div>;
 }
 
 function Status({ data }: { data: ModemStatus }) {
@@ -49,7 +69,8 @@ function exportRuns(trials: Trial[]) {
 
 function Result({ trial: t, trials }: {trial: Trial; trials: Trial[]}) {
   const timing = burstTiming(t);
-  const baseline = t.packet_mode ? fastFor(t, trials) : standardFor(t, trials);
+  const baseline = t.variable_burst ? fullFor(t, trials) : t.packet_mode ? fastFor(t, trials) : standardFor(t, trials);
+  const comparison = t.variable_burst ? "Full slots → Variable" : t.packet_mode ? "Fast connected → Direct" : "Standard → Fast";
   const saved = baseline ? baseline.seconds - t.seconds : 0;
   return <>
     <strong>{t.crc ? t.source + " · " + t.crc + " · " + controlLabel(t) + " · " + codecLabel(t)
@@ -61,8 +82,9 @@ function Result({ trial: t, trials }: {trial: Trial; trials: Trial[]}) {
       <div><dt>Data only · wire</dt><dd>{timing ? (t.data_s == null ? "≈ " : "") + rate(t.wire_bytes * 8 / timing.data) : "—"}</dd></div>
     </dl>
     {baseline && <p className="fb-delta">
-      {t.packet_mode ? "Fast connected → Direct" : "Standard → Fast"} · {secs(baseline.seconds)} → {secs(t.seconds)} · {secs(Math.abs(saved))} {saved >= 0 ? "saved" : "longer"}
-      {" · "}{saved >= 0 ? "+" : ""}{(100 * (baseline.seconds / t.seconds - 1)).toFixed(1)}% app rate
+      {comparison} · {secs(baseline.seconds)} → {secs(t.seconds)} · {Math.abs(saved) < .005 ? "same airtime" :
+        secs(Math.abs(saved)) + (saved > 0 ? " saved" : " longer")}
+      {Math.abs(saved) >= .005 && <>{" · "}{saved > 0 ? "+" : ""}{(100 * (baseline.seconds / t.seconds - 1)).toFixed(1)}% app rate</>}
     </p>}
     {timing && <>
       <div className="fb-timing" aria-hidden="true">
@@ -78,14 +100,22 @@ function Result({ trial: t, trials }: {trial: Trial; trials: Trial[]}) {
       </div>
     </>}
     {t.packet_acked && <p>Receipt verified · {t.packet_attempts} {t.packet_attempts === 1 ? "attempt" : "attempts"}</p>}
+    {t.packet_block_history && <p>
+      Data blocks · {t.packet_block_history.join(" + ")} of {t.packet_full_blocks} at 50 ms each.
+      {t.variable_burst && (t.packet_saved_s
+        ? " Shortening saved " + secs(t.packet_saved_s) + " of data time across these attempts."
+        : " The last slot needs all 19 blocks. Try the short example to see a difference.")}
+      {t.variable_burst && t.packet_block_history.length > 1 &&
+        " Retries can use a full slot. The comparison includes all attempts."}
+    </p>}
     <p>Wire {rate(t.raw_bps)} · MCS {t.mcs.join(" → ")} · {t.bursts} data {t.bursts === 1 ? "burst" : "bursts"} · {t.controls} TX controls
       {t.rx_controls != null && " · " + t.rx_controls + " RX controls · " + t.fast_controls + " fast in total"}</p>
     {t.fast_control && !t.fast_controls && <p className="fb-note">Fast control requested. The modem used only standard control frames.</p>}
     {t.requested_l4 && !t.use_l4 && <p className="fb-note">{t.use_l4 === false
       ? "L4 unavailable. Fireball used raw bytes." : "The older CLI cannot confirm whether L4 weights were loaded."}</p>}
-    {t.elapsed_s != null && <p>Local run {secs(t.elapsed_s)} including modem startup, coding and simulation. The planner uses simulated airtime.</p>}
+    {t.elapsed_s != null && <p>Local run {secs(t.elapsed_s)} including modem startup, coding and simulation.</p>}
     <p>Data-only rate includes padding and retries. {t.packet_mode
-      ? "Packet rate includes the header, turnaround and receipt. Use this sample only for similar direct packets."
+      ? "Packet rate includes the header, turnaround and receipt."
       : "Session rate includes connection and disconnect."}</p>
   </>;
 }
@@ -100,6 +130,8 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
   const [busy, setBusy] = useState(false);
   const [burst, setBurst] = useWorkspaceState("fireball.burst", 0);
   const [direct, setDirect] = useWorkspaceState("fireball.direct", false);
+  const [variable, setVariable] = useWorkspaceState("fireball.variable", false);
+  const [example, setExample] = useWorkspaceState("fireball.example", "");
   const [fast, setFast] = useWorkspaceState("fireball.fast", false);
   const [l4, setL4] = useWorkspaceState("fireball.l4", false);
   const [progress, setProgress] = useState("");
@@ -113,8 +145,8 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
   const statusRequest = useRef<AbortController | null>(null);
   const benchRequest = useRef<AbortController | null>(null);
   const file = useRef<HTMLInputElement>(null);
-  const chosen = pinned?.wire ?? frame;
-  const origin = pinned?.source ?? source;
+  const chosen = example || (pinned?.wire ?? frame);
+  const origin = example ? "Simulated example" : pinned?.source ?? source;
   let info: ReturnType<typeof labelFrame> | null = null;
   try { if (chosen) info = labelFrame(chosen); } catch { /* unsupported frame */ }
   const sample = result && toSample(result);
@@ -147,9 +179,8 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
     const size = direct ? plan.slots : burst || auto;
     const mcs = direct ? plan.mcs : fixedMcs;
     const useL4 = !direct && l4;
-    const modes = direct ? (compare ? ["Fast", "Direct"] : ["Direct"])
-      : compare ? ["Standard", "Fast"] : [fast ? "Fast" : "Standard"];
-    setPinned({wire:chosen, source:origin});
+    const modes = trialModes(direct, variable, fast, compare);
+    if (!example) setPinned({wire:chosen, source:origin});
     const request = new AbortController();
     benchRequest.current = request;
     setBusy(true);
@@ -157,26 +188,45 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
     setBenchError("");
     try {
       for (const [i, mode] of modes.entries()) {
-        const packet = mode === "Direct";
+        const packet = mode === "Direct" || mode === "Variable";
+        const variableBurst = mode === "Variable";
         const fastControl = mode !== "Standard";
         setProgress((compare ? (i + 1) + "/2 · " : "") + mode + " · burst " + size);
         const started = performance.now();
         const data = await fireballRequest<Trial>("loopback", {
           wire_b64: chosen, snr_db: snr, burst: size, fast_control: fastControl, use_l4: useL4,
-          fixed_mcs: mcs, packet_mode: packet
+          fixed_mcs: mcs, packet_mode: packet, variable_burst: variableBurst
         }, request.signal);
         if (request.signal.aborted) return;
         if (data.app_bytes !== info.bytes || data.snr_db !== snr || !toSample(data)) throw Error("Unexpected trial response.");
         if (data.burst !== size || data.fast_control !== fastControl || data.requested_l4 !== useL4 ||
-            data.fixed_mcs !== mcs || data.packet_mode !== packet || (packet && !data.packet_acked))
+            data.fixed_mcs !== mcs || data.packet_mode !== packet || (packet && !data.packet_acked) ||
+            !!data.variable_burst !== variableBurst || (variableBurst && !data.packet_block_history?.length))
           throw Error("Trial options do not match. Restart the updated Skywave backend.");
         const trial = { ...data, elapsed_s: (performance.now() - started) / 1000,
-          crc: info.crc, source: origin, packet: chosen, at:new Date().toISOString() };
+          crc: info.crc, source: origin, packet: chosen, synthetic: !!example, at:new Date().toISOString() };
         setResult(trial);
         setTrials(old => [trial, ...old].slice(0, 20));
         if (direct && !packet && !data.fast_controls)
           throw Error("The connected trial fell back to standard controls. Run Direct separately or try a higher SNR.");
       }
+    } catch (e) {
+      if (!request.signal.aborted) setBenchError((e as Error).message);
+    } finally { setBusy(false); setProgress(""); }
+  }
+
+  async function toggleExample() {
+    setBenchError("");
+    setResult(null);
+    if (example) { setExample(""); return; }
+    const request = new AbortController();
+    benchRequest.current = request;
+    setBusy(true);
+    setProgress("Loading short example");
+    try {
+      const data = await fireballRequest<{wire_b64:string}>("example", {}, request.signal);
+      labelFrame(data.wire_b64);
+      if (!request.signal.aborted) setExample(data.wire_b64);
     } catch (e) {
       if (!request.signal.aborted) setBenchError((e as Error).message);
     } finally { setBusy(false); setProgress(""); }
@@ -191,6 +241,7 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
       if (f.size > 4096) throw Error("Select a WX2 file up to 4 KiB.");
       const encoded = btoa(String.fromCharCode(...new Uint8Array(await f.arrayBuffer())));
       labelFrame(encoded);
+      setExample("");
       setPinned({wire:encoded, source:"Selected file"});
       setResult(null);
     } catch (e) {
@@ -211,18 +262,20 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
       <section>
         <div className="fb-line"><h3>WX2 · 2.4 kHz AWGN</h3><strong>Simulated channel · No RF</strong></div>
         <div className="fb-line fb-source">
-          <span>{pinned && <Pin size={13}/>} {info ? (pinned ? "Pinned · " : "") + origin + " · " + info.bytes + " B · CRC " + info.crc
+          <span>{pinned && !example && <Pin size={13}/>} {info ? (pinned && !example ? "Pinned · " : "") + origin + " · " + info.bytes + " B · CRC " + info.crc
             : "Open a saved packet or choose a WX2 file"}</span>
           <input type="file" hidden ref={file} accept=".wx2,.wx2z,.bin" onChange={e => void load(e.currentTarget)} />
           <button type="button" className="chrome-btn" disabled={busy} onClick={() => file.current?.click()}>Choose WX2</button>
-          {pinned && <button type="button" className="chrome-btn" disabled={busy} onClick={() => {
+          {direct && <button type="button" className="chrome-btn" disabled={busy} onClick={() => void toggleExample()}>
+            {example ? (pinned || frame ? "Restore packet" : "Clear example") : "Try short example"}</button>}
+          {pinned && !example && <button type="button" className="chrome-btn" disabled={busy} onClick={() => {
             setPinned(null); setBenchError(""); setResult(null);
           }}>{frame ? "Use latest" : "Release packet"}</button>}
         </div>
-        {pinned && frame !== pinned.wire && <p className="fb-note">This trial uses the pinned bytes. Changes to the dashboard or selection stay separate.</p>}
+        {pinned && !example && frame !== pinned.wire && <p className="fb-note">This trial uses the pinned bytes. Changes to the dashboard or selection stay separate.</p>}
         <div className="fb-transfer" role="group" aria-label="Transfer mode">
           <button type="button" className="chrome-btn" disabled={busy} aria-pressed={!direct}
-            onClick={() => { setDirect(false); setBenchError(""); }}>Connected</button>
+            onClick={() => { setDirect(false); setExample(""); setBenchError(""); }}>Connected</button>
           <button type="button" className="chrome-btn" disabled={busy} aria-pressed={direct}
             onClick={() => { setDirect(true); setBenchError(""); }}>Direct packet</button>
         </div>
@@ -231,11 +284,16 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
             onChange={e => { setSnr(Number(e.target.value)); setFixed(false); }}>
             {[5,10,15,20].map(v => <option key={v} value={v}>+{v} dB</option>)}
           </select></label>
-          {direct ? <div className="fb-preset">
+          {direct ? <>
+          <label>Burst length<select className="chrome-select" value={variable ? "variable" : "full"} disabled={busy}
+            onChange={e => setVariable(e.target.value === "variable")}>
+            <option value="full">Full slots</option><option value="variable">Variable burst</option>
+          </select></label>
+          <div className="fb-preset">
             <strong>Fixed MCS {plan.mcs} · Raw bytes · Fast controls</strong>
             <span>{plan.fits && (plan.slots + (plan.slots === 1 ? " subframe · " : " subframes · "))}
               {plan.capacity} B max per packet</span>
-          </div> : <>
+          </div></> : <>
           <label>Subframes per burst<select className="chrome-select" value={burst} disabled={busy}
             onChange={e => setBurst(Number(e.target.value))}>
             <option value={0}>Auto{info ? " · " + auto : ""}</option>
@@ -259,20 +317,24 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
           <p>Fireball’s 7.21 kbps benchmark uses fixed MCS 10 with 991 B per full subframe. Framing leaves 987 B for wire data. Session time also includes setup, ACKs and disconnect.</p>
         </div>}
         {!direct && burst === 0 && <p>Auto estimates a burst size from bytes and SNR. Padding uses airtime. Retries and rate adaptation can change the best choice.</p>}
-        {direct && <p>Direct sends the header and data in one turn, then checks the receipt. It skips connection setup, rate negotiation and disconnect.</p>}
+        {direct && variable && info && <BurstPreview bytes={info.bytes} snr={snr}/>}
+        {direct && !variable && <p>Direct sends the header and data in one turn, then checks the receipt. It skips connection setup, rate negotiation and disconnect.</p>}
         {direct && info && !plan.fits && <p role="alert">This packet needs {plan.slots} subframes. Direct fits five. Choose Connected or increase SNR.</p>}
         <div className="fb-line fb-buttons">
           <button type="button" className="btn-primary" disabled={!canRun} onClick={() => void run(false)}>{direct ? "Run Direct" : "Run loopback"}</button>
-          <button type="button" className="chrome-btn" disabled={!canRun} onClick={() => void run(true)}>{direct ? "Compare with Fast connected" : "Compare controls"}</button>
+          <button type="button" className="chrome-btn" disabled={!canRun} onClick={() => void run(true)}>
+            {!direct ? "Compare controls" : variable ? "Compare with Full slots" : "Compare with Fast connected"}</button>
         </div>
-        <p>{direct ? "Compare runs Fast connected then Direct with identical bytes, SNR, MCS and burst size. Requires Fireball with --packet."
+        <p>{direct && variable ? "Compare sends the same Direct packet twice, first with full slots and then with a variable burst. Requires --variable-burst."
+          : direct ? "Compare runs Fast connected then Direct with identical bytes, SNR, MCS and burst size. Requires Fireball with --packet."
           : "WX2 is already compressed. Raw skips a second compression pass. Compare checks the same packet with Standard then Fast. Fast requires the updated CLI."}</p>
         {busy && <p role="status">{progress} · Keep this workspace open. Allow up to 150 seconds per trial.</p>}
         {benchError && <p role="alert">{benchError}</p>}
-        {result && sample && <div className="fb-result" role="status">
+        {result && <div className="fb-result" role="status">
           <Result trial={result} trials={trials} />
           {result.packet && result.packet !== chosen && <p className="fb-note">This result is for a different packet.</p>}
-          {apply ? <button className="chrome-btn" disabled={busy} onClick={() => { apply(sample); dialog.current?.close(); }}>
+          {result.synthetic ? <p className="fb-note">Simulated example · excluded from airtime planning.</p> :
+            apply && sample ? <button className="chrome-btn" disabled={busy} onClick={() => { apply(sample); dialog.current?.close(); }}>
             {hasSample ? "Replace planner sample" : "Use trial in planner"}</button> :
             <p>Use Dispatch → Fireball to apply this sample to your airtime plan.</p>}
           <button type="button" className="chrome-btn" disabled={busy} onClick={() => setResult(null)}>Dismiss result</button>
@@ -287,7 +349,7 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
         <div className="fb-table">
           <table><thead><tr><th>CRC</th><th>SNR</th><th>Burst</th><th>Mode</th><th>Codec</th><th>Transfer</th><th>Air</th><th>App rate</th></tr></thead>
             <tbody>{trials.map(t => <tr key={t.at} data-selected={result === t}>
-              <td><button disabled={busy} className="chrome-btn" title={t.at} onClick={() => setResult(t)}>{t.crc}</button></td>
+              <td><button disabled={busy} className="chrome-btn" title={t.at} onClick={() => setResult(t)}>{t.synthetic && "Demo · "}{t.crc}</button></td>
               <td>{t.snr_db} dB</td><td>{t.burst}</td><td>{mcsLabel(t)}</td><td>{codecLabel(t)}</td><td>{controlLabel(t)}</td>
               <td>{secs(t.seconds)}</td><td>{rate(t.effective_bps)}</td>
             </tr>)}</tbody>

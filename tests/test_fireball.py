@@ -266,3 +266,76 @@ def test_direct_and_fast_connected_use_matching_slots(snr, mcs, slot):
     assert fb.check_trial(direct, slot*5).burst == 5
     with pytest.raises(fb.HTTPException):
         fb.check_trial(direct, slot*5+1)
+
+
+def block_report(size, blocks, variable=True):
+    attempts = len(blocks)
+    full = 19 * attempts
+    data_s = attempts * 13/120 + sum(blocks)*.05
+    seconds = data_s + 1.23
+    return {**packet_report(size), "packet_attempts":attempts, "bursts":attempts, "controls":attempts,
+            "mcs":[10]*attempts, "fast_controls":attempts+1, "data_s":data_s, "seconds":seconds,
+            "control_s":.68, "turnaround_s":.55, "effective_bps":8*size/seconds, "raw_bps":8*size/seconds,
+            "packet_full_blocks":full, "packet_saved_s":(full-sum(blocks))*.05,
+            "packet_block_history":blocks, "variable_burst":variable}
+
+
+def test_variable_blocks_include_retries_and_verify_savings_and_data_time():
+    trial = fb.Trial(wire_b64="A"*32, snr_db=20, fixed_mcs=10, burst=1, use_l4=False,
+                     fast_control=True, packet_mode=True, variable_burst=True)
+    good = block_report(52,[4,4,19])
+    result = fb.parse_json_trial(json.dumps(good),52,trial)
+    assert result["packet_saved_s"] == 1.5 and result["packet_full_blocks"] == 57
+    for bad in ({"packet_block_history":[4,4]}, {"packet_block_history":[4,4,4]},
+                {"packet_block_history":[5,4,19]}, {"packet_full_blocks":19}, {"packet_saved_s":.75},
+                {"variable_burst":False}, {"data_s":good["data_s"]+.1,"control_s":.58}):
+        with pytest.raises(ValueError):
+            fb.parse_json_trial(json.dumps({**good,**bad}),52,trial)
+    assert fb.parse_json_trial(json.dumps(block_report(938,[19])),938,trial)["packet_saved_s"] == 0
+    for blocks in ([3],[4.0],[True],[5],[20]):
+        with pytest.raises(ValueError):
+            fb.parse_json_trial(json.dumps(block_report(52,blocks)),52,trial)
+    with pytest.raises(ValueError):
+        fb.parse_json_trial(json.dumps(packet_report(52)),52,trial)
+    fixed = trial.model_copy(update={"variable_burst":False})
+    assert fb.parse_json_trial(json.dumps(block_report(52,[19],False)),52,fixed)["packet_saved_s"] == 0
+    with pytest.raises(ValueError):
+        fb.parse_json_trial(json.dumps(block_report(52,[4],False)),52,fixed)
+    # Full first slot, then four blocks in the final slot.
+    two = trial.model_copy(update={"burst":2})
+    assert fb.packet_blocks({"variable_burst":True, "packet_block_history":[23],
+                             "packet_full_blocks":38, "packet_saved_s":.75},
+                            two, 987+52, 1, 13/120 + 23*.05)["packet_saved_s"] == .75
+
+
+def test_example_and_variable_cli_never_downgrade(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    monkeypatch.setenv("HF_FIREBALL_PYTHON", sys.executable)
+    api = client()
+    example = api.post("/api/fireball/example").json()
+    assert example == api.post("/api/fireball/example").json()
+    assert client(host="192.168.1.2").post("/api/fireball/example").status_code == 403
+    raw = fb.validated_frame(example["wire_b64"])
+    assert 0 < len(raw) < 100
+    endpoint = "/api/fireball/loopback"
+    params = dict(**example, snr_db=20, fixed_mcs=10, fast_control=True, use_l4=False,
+                  packet_mode=True, variable_burst=True)
+    calls = []
+
+    def runner(args, **opts):
+        assert "--packet" in args and "--variable-burst" in args and "--json" in args
+        assert Path(args[-1]).read_bytes() == raw
+        calls.append(args)
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(block_report(len(raw),[4])).encode())
+        return SimpleNamespace(returncode=2, stderr=b"error: unrecognized arguments: --variable-burst")
+
+    monkeypatch.setattr(fb.subprocess,"run",runner)
+    assert api.post(endpoint,json={**params, "packet_mode":False}).status_code == 422
+    assert api.post(endpoint,json={**params, "variable_burst":1}).status_code == 422
+    result = api.post(endpoint,json=params).json()
+    assert result["variable_burst"] and result["packet_saved_s"] == .75
+    error = api.post(endpoint,json=params)
+    assert error.status_code == 422 and "--variable-burst" in error.json()["detail"]
+    assert len(calls) == 2

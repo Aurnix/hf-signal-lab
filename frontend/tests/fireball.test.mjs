@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { burstTiming, codecLabel, controlLabel, fastFor, importTrial, labelFrame, packetPlan, standardFor,
-  suggestedBurst, toSample, trialsCsv } from "../src/fireball.ts";
+import { burstTiming, codecLabel, controlLabel, fastFor, fullFor, importTrial, labelFrame, packetPlan, standardFor,
+  finalSlotFit, suggestedBurst, toSample, trialModes, trialsCsv } from "../src/fireball.ts";
 import { airtimeBudget } from "../src/airtime.ts";
+
+test("variable preview covers minimum, last-block and next-slot boundaries", () => {
+  assert.deepEqual(finalSlotFit(190,20), {blocks:4, spare:10, previous:0, stepMs:0});
+  assert.deepEqual(finalSlotFit(938,20), {blocks:19, spare:49, previous:935, stepMs:50});
+  assert.deepEqual(finalSlotFit(988,20), {blocks:4, spare:199, previous:987, stepMs:200});
+  assert.deepEqual(finalSlotFit(938,10), {blocks:5, spare:5, previous:920, stepMs:50});
+  assert.equal(finalSlotFit(4096,20).spare, 0);
+  assert.equal(finalSlotFit(4097,20), null);
+  assert.equal(finalSlotFit(1146,5), null);
+  assert.equal(finalSlotFit(0,15), null);
+});
 
 test("loopback sample uses the report payload, not the larger L4 wire frame", () => {
   const measured = toSample({ app_bytes: 190, wire_bytes: 196, seconds: 10.41, crc:"16008F37", snr_db:10 });
@@ -62,7 +73,28 @@ test("Direct compares only with matching raw, fast connected runs and exports re
     assert.equal(fastFor(direct,[{...connected,...change}]), undefined);
   }
   assert.match(trialsCsv([direct]), /,direct,true,1,/);
-  assert.match(toSample(direct).source, /Direct packet · Raw · Fixed MCS 10/);
+  assert.match(toSample(direct).source, /Direct · Full slots · Raw · Fixed MCS 10/);
+});
+
+test("variable burst comparison uses full Direct as the baseline and keeps demo results out of planning", () => {
+  assert.deepEqual(trialModes(true, true, false, true), ["Direct","Variable"]);
+  assert.deepEqual(trialModes(true, true, false, false), ["Variable"]);
+  assert.deepEqual(trialModes(true, false, true, true), ["Fast","Direct"]);
+  assert.deepEqual(trialModes(false, true, true, true), ["Standard","Fast"]);
+  assert.deepEqual(trialModes(false, true, true, false), ["Fast"]);
+  const full = {...fast, packet_mode:true, packet_acked:true, fixed_mcs:10, burst:1, mcs:[10],
+    app_bytes:52, wire_bytes:52, packet_attempts:1, synthetic:true};
+  const variable = {...full, variable_burst:true, packet_block_history:[4], packet_full_blocks:19, packet_saved_s:0.75};
+  assert.equal(fullFor(variable,[variable,full]),full);
+  assert.equal(fastFor(variable,[{...full,packet_mode:false}]),undefined);
+  assert.equal(toSample(variable),null);
+  assert.equal(toSample(full),null);
+  assert.match(toSample({...variable,synthetic:false}).source,/Direct · Variable · Raw/);
+  assert.match(trialsCsv([variable]),/,direct,true,1,true,4,19,0\.75,true,/);
+  for (const change of [{packet:"other"}, {snr_db:5}, {fixed_mcs:null}, {burst:2}, {use_l4:true},
+    {packet_acked:false}, {packet_mode:false}, {variable_burst:true}, {synthetic:false}, {at:"2030-01-01"}]) {
+    assert.equal(fullFor(variable,[{...full,...change}]),undefined);
+  }
 });
 
 test("modem counters supersede estimates and the planner keeps full session time", () => {
