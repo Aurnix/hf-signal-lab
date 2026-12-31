@@ -1,0 +1,436 @@
+# improvements from astra
+
+**HF-AI Signal Lab · Implementation brief for the next agent**  
+Baseline [b3f6dc8](https://github.com/Aurnix/hf-signal-lab/tree/b3f6dc8305103105c41577ab187a74a2d5ca627f) · 31 December 2026 · Target Windows WebView2 and the local browser build
+
+## Start here
+
+Keep the instrument-panel character, the linked map and meteogram, the OpenX6X00 themes and the compact weather packet. The priorities are to tell the operator what the workstation knows, keep their work intact as they move between views, and give the map room when they need it.
+
+**Suggested first assignment after the accompanying forecast patch**
+
+> Read this file, HANDOFF.md and the actual branch diff. Run the baseline tests in a disposable profile. Complete A1 and A2 as one reviewable change, including the disconnected, partial and recovery cases. Keep WX2 wire compatibility, existing themes and the working marine and HF packet views. Update the status table with tests run and residual limitations. Do not start a visual rewrite or radio transport work in that change.
+
+The tasks below are a suggested sequence. Each row is a unit of review. Check the actual branch before starting a row. An item marked **planned** describes desired behavior, not current behavior. Existing tests and source take precedence over stale handoff claims. New paths and API fields are proposals unless explicitly identified as existing.
+
+| ID | Scope | Depends on | Status at handoff |
+|---|---|---|---|
+| [A0](#a0) | Bound reconstructed forecasts, explain absent and partial coverage | Existing codec | First patch on this branch. Field-level gaps remain in A2 |
+| [A1](#a1) | Provider health, timestamps and outage tests | Baseline | Planned |
+| [A2](#a2) | Missing values through charts, alerts, bulletins, radio preview and exports | A1 | Planned |
+| [A3](#a3) | Operator and viewed locations, packet selection and recovery | A1 | Planned |
+| [A4](#a4) | Separate Saildocs export from local packet production | A0 | Planned |
+| [B1](#b1) | Workspace lifetime and persistence | A3 | Planned |
+| [B2](#b2) | Responsive shell, layout presets, typography and key handling | B1 | Planned |
+| [B3](#b3) | Map layers, forecast time and source inspection | B2, A1 | Planned |
+| [B4](#b4) | First run, documentation, offline installation and CI | Start now, finish after B2 | Planned |
+| [C1](#c1) | Station history and event recorder | A1–A3 | Planned |
+| [C2](#c2) | Barograph, verification and historical replay | C1 | Planned |
+| [C3](#c3) | Expedition packs and route decisions | A3, A4, B3 | Planned |
+| [C4](#c4) | Path-specific propagation planning | A1, B3 | Planned |
+| [D1](#d1) | Rig and real spectrum, receive-first integration | B1, A1 | Planned |
+| [D2](#d2) | Decoders, packet transport, optional transmit workflow | D1, A4 | Planned |
+| [D3](#d3) | Advanced meteorology and device parity | B3, C1 | Planned |
+
+## Reproduce before changing anything
+
+Use a clean working tree, a disposable configuration directory and deterministic input. The current providers derive paths from Path.home() at import time. Set the test profile **before** Python starts. Run the following from the project root in a fresh PowerShell session. The profile override is process-local. Close that shell when done.
+
+```powershell
+git rev-parse HEAD
+git status --short
+# New checkout only, if the environment and frontend packages are missing
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm.cmd ci --prefix frontend
+npm.cmd run build --prefix frontend
+
+$profileRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("signal-lab-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $profileRoot | Out-Null
+$env:USERPROFILE = $profileRoot
+$env:HOME = $profileRoot
+.\.venv\Scripts\python.exe -c "from pathlib import Path; print(Path.home())"
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe app.py --server-only --port 8765
+```
+
+In a second shell, use `npm.cmd run dev --prefix frontend` for Vite on 5173. The existing proxy sends /api and /ws to port 8765. For desktop verification stop the separate server and launch `app.py` without flags from the isolated shell. The native target starts at 1560 × 940 and permits 1180 × 740. Build the frontend again before judging the desktop distribution.
+
+Baseline had 22 passing backend tests and a passing TypeScript check. The original review exercised FastAPI in process and server-rendered the four React workspaces with fixture responses. Browser navigation was unavailable. Recheck actual pixels, keyboard input, WebGL, resizing, pointer capture and WebView2 on a host that supports them. The visual targets below still need comparison against screenshots.
+
+### Evidence to preserve as regression fixtures
+
+| Exercise | Baseline observation | Expected behavior |
+|---|---|---|
+| Empty caches, providers unavailable, one valid frame for a different location | HTTP 200, no hourly points, null visibility, Clear Sky, VFR, 0 kt, LIVE NOMINAL, no active NWS advisories | Weather unavailable, advisory status unknown, offer the remote packet with its location |
+| SWPC unreachable without cache | SFI 140, Kp 2, C1.2, model-derived band ratings | Unknown indices and no confident derived ratings |
+| Import a frame with only 11 °C and 17 kt | 49 hourly rows repeating the observation | Current observation remains, zero future samples |
+| Frame with +06 and +24 slots | Last value held to +48 | End at +24, distinguish received slots and interpolation |
+| Load test frame from NMC-WX while local QTH is State College | Remote banner and local all-clear coexist | Label home separately and scope weather, alerts and charts to the viewed location |
+| Select several hours and WAVES in Dispatch, use local action | Request passes first hour to a fixed local GFS encoder | Separate multihour request text from local single-hour output |
+| Enter route, switch to Dispatch, return | View-local route state can be destroyed on unmount | Same waypoints, speed and viewport return |
+
+Use public test fixtures or fabricated data marked **fixture**. Keep personal settings, actual station logs and provider credentials out of snapshots. Tests must not depend on the weather outside or a connected transceiver.
+
+## A · Establish what can be trusted
+
+<a id="a0"></a>
+
+### A0 · Bound received forecast coverage
+
+**Entry points** — `backend/providers/hf_rx_store.py`, `backend/providers/wx_bundle.py`, `frontend/src/components/MeteogramPanel.tsx`, `tests/test_backend.py`.
+
+1. Preserve the original bytes, reported CRC, packet timestamp and raw decoded slots. Apply normalization only when building the display series. Keep current observations in weather.current even if no forecast exists.
+2. Read explicit offsets, sort them and handle repeated hours deterministically. A +00 slot alone is a snapshot. Do not extend coverage based on array position or a malformed label. Limit this product to 48 hours. Do not move a +72h measurement to +48h.
+3. With valid future slots, include the base hour and final received endpoint. Interpolate between adjacent anchors only. Use shortest-angle interpolation for wind direction. Never extend a constant tail beyond the last valid slot.
+4. Show packet-specific empty text, actual coverage and the distinction between a received slot and the hourly curve. A pinned final hour must exist on the selected chart. Keep marine snapshot display independent.
+5. Exercise 0, 6, 24 and 48 hours, skipped slots, malformed or repeated labels, and a full encode → ingest → dashboard round trip. Confirm existing valid frames still decode and that the surface card survives empty forecasts.
+
+**Follow-up in A2** — Review each field independently. A temperature forecast does not imply a pressure forecast. Treat old surface-only fields and missing values separately from this horizon fix. Audit the X6100 sparkline and any consumers that assume a fixed point count.
+
+<a id="a1"></a>
+
+### A1 · Make feed health part of the API
+
+**Trace** — `backend/main.py` dashboard, `backend/providers/weather.py` get_station_weather and fetch helpers, `space_weather.py`, `marine.py`, `synoptic.py`, `gfs_global.py`, `hrrr_conus.py`, `pws.py`, `frontend/src/types.ts`, `App.tsx`, `components/HeaderBar.tsx`.
+
+The dashboard currently falls back to a packet when the station result is an exception. The station aggregator can swallow provider failures, normalize empty dictionaries and stamp the result with a fresh time. A successful HTTP response alone cannot qualify the observations.
+
+**Proposed additive response fragment**
+
+```json
+{
+  "source_mode": "internet",
+  "health": {
+    "surface": {
+      "state": "stale",
+      "origin": "METAR",
+      "requested_at": "2026-12-31T05:25:00Z",
+      "received_at": "2026-12-31T04:55:00Z",
+      "observed_at": "2026-12-31T04:50:00Z",
+      "valid_at": null,
+      "expires_at": "2026-12-31T05:20:00Z",
+      "reason": "provider_timeout"
+    },
+    "alerts": {
+      "state": "unavailable",
+      "origin": "NWS",
+      "requested_at": "2026-12-31T05:25:00Z",
+      "received_at": null,
+      "observed_at": null,
+      "valid_at": null,
+      "expires_at": null,
+      "reason": "provider_timeout"
+    }
+  }
+}
+```
+
+Use a small shared Python type and a matching TypeScript union. Keep source mode (internet, HF packet, replay, simulation) separate from product state (fresh, stale, unavailable, unsupported). Loading belongs to the request. A refresh can run while useful stale data remains visible.
+
+- Give surface observations, forecast, aviation, alerts, AQI, PWS, solar indices, X-ray, solar wind, marine, tides and map grids separate health records where they can fail independently. Use per-field origin when PWS overrides only some observations. Leave unsupported inland products out of degraded counts.
+- Have provider adapters return the payload and timing metadata together. Cache the pair. Distinguish a validated empty result from a timeout, HTTP error, malformed body, empty upstream record or missing station. In particular, the existing NWS helper returns an empty list on several failure paths. Resolve that ambiguity before the aggregator.
+- Use UTC internally. Store observation time, model initialization, forecast valid time and local retrieval time distinctly. Validate naive provider times against the documented provider timezone. Do not relabel a cached observation on retry. Permit ordinary clock skew, flag impossible future observation times and keep legitimate future forecast times.
+- Define expiry policy in one table, reusing existing cache periods as a starting point. Document each choice by product cadence and test one second before, at and after expiry with a frozen clock. For a stale sample whose original age is unknown, display age unknown. Never call it fresh.
+- Maintain cache isolation by station, location, model, product and time as applicable. A cached reading at QTH A cannot satisfy QTH B. Keep partial successes if another provider fails. Bound slow tasks and prevent periodic refreshes from overtaking user selection.
+- In the header, show one compact summary such as **STALE · METAR 35m** or **PARTIAL · 2 unavailable**. Clicking it opens a source table with product, origin, age, valid UTC, last attempt, reason and retry. Use stable error codes plus operator-friendly text. Never display raw request URLs containing credentials.
+- A failed refresh must keep its failure state after the toast disappears. Derive the header, footer, decode queue, Comms inbox, preview and status colors from one selector. A dismissed error removes the message only. Changing the theme must not reset health.
+
+**Test plan** — Use httpx.MockTransport or monkeypatch existing provider boundaries, including background warm-up. Freeze UTC, isolate all caches, and simulate 200 with data, 200 empty, 429, timeout, malformed payload and recovery independently. Test initial failure, warm-cache failure, no matching packet, matching packet, one failed product, all providers failed and an old response arriving after a later success. Verify both raw JSON and rendered status text.
+
+<a id="a2"></a>
+
+### A2 · Keep unknown values unknown through every layer
+
+1. Audit `or 0`, `?? 0`, `finiteOr`, default sky codes, assumed unlimited ceiling, guessed pressure and synthesized SWPC values. Keep numerical zero when explicitly supplied. Null and empty are distinct from calm wind, zero precipitation and Kp 0.
+2. Change affected Python values and TypeScript fields together. Normalize non-finite values before JSON. Add shared formatters for missing readings, precision, units and compact age. Eliminate strings like NoneF, null%, NaN and undefined from the UI and generated messages.
+3. Compute flight category only with sufficient inputs and preserve an explicit upstream category. Keep unavailable ceiling separate from reported unlimited ceiling. Unavailable alerts read **Alert feed unavailable**. A validated fresh empty result may read **No active alerts**. A packet with no alert content reads **No alerts included in packet**. Keep expired alerts in history only.
+4. Remove synthetic SWPC defaults from real-data paths. Keep simulations behind an explicit mode. Gate MUF, derived band ratings, barometric warnings, marine recommendations and summary badges on their documented required inputs. Surface each withheld calculation's missing inputs. If limits or essential fields are unknown, display **Insufficient data**.
+5. Audit the meteogram series builder, map contours, tooltip calculations, pinned deltas and 800 × 480 companion. Missing points break lines and areas. Do not fill them with 1013 hPa, a nominal temperature or zero. Compute wind, rain totals, extrema, troughs and exposure hours only over covered spans. Suppress totals or label partial coverage. Use sparse points or a short text summary when a chart has one usable sample.
+6. In received data, infer only fields bracketed by valid anchors of that field. Do not project the base observation's humidity, pressure, visibility or dewpoint across 48 hours. Suppress unsupported tabs or explain which fields the packet carries. Use **Base 02:00Z** for the reference marker on an old packet.
+7. Check `wx_bundle.py` encode, decode, build_wx_bundle and generate_wx_bulletins, plus the HF reconstruction and X6100 preview. Reuse defined missing sentinels where unambiguous. Add a golden-frame test for the existing WX2 version and flags. If the format cannot express unknown versus unlimited, withhold the ambiguous assertion and document the limitation. Any binary change belongs in a versioned compatibility proposal.
+8. Test the pair **real zero vs absent** for wind, precipitation, Kp, pressure tendency and visibility. Assert no synthetic readings appear in decoded packets, bulletins or simulated transmissions. Include an old packet with fresh reception time.
+
+**Exit check for A1–A2** — Start with a blank profile and all providers failing. The operator sees an actionable explanation, the recorded time of any retained measurement and a way to choose another source. No status, chart, packet or bulletin claims favorable conditions from missing data.
+
+<a id="a3"></a>
+
+### A3 · Separate home station, displayed weather and radio peer
+
+**Existing paths** — `App.tsx` loadDashboard, handleLoadHfRxDashboard, handleExitHfRx and handleSelectLocation, `HeaderBar.tsx`, `WeatherView.tsx`, `SynopticMap.tsx`, `SpaceWeatherView.tsx`, `WxDispatchView.tsx`, `CommsView.tsx`, `Modals.tsx`, `OfflineFieldModal.tsx`, `backend/main.py` dashboard and `hf_rx_store.py`.
+
+Use three explicit identities. **Home** is the operator's selected QTH. **Viewing** is the location owned by the committed dashboard. **Peer** is the sender, gateway or selected contact. Use the frame's coordinates for geographic positioning.
+
+| Consumer | Identity | Example |
+|---|---|---|
+| Station settings, default outbound origin, local station list | Home | State College · FN10bt |
+| Observation card, alerts, map center, weather time, chart, marine inspector, packet preview | Viewing | Pt. Reyes packet · CM96bo |
+| DX origin and path calculations | Home by default, selectable explicitly | FROM FN10bt |
+| Received station and packet metadata | Peer plus original frame QTH | NMC-WX · received 05:25Z |
+| Propagation matrix and weather position | Match the data being shown | Label remote estimates with the viewed grid |
+| GRIB composer | Explicit Home, Viewed area or Route choice | Changing a packet never overwrites a draft |
+
+**State transitions**
+
+1. Track the committed payload, requested selection and pending request token separately. Keep the prior dashboard labeled with its actual location during a pending switch. Cancel old fetches and ignore late successes and errors. Change visible values and location together on success. On failure show a retry for the requested location.
+2. Make the response authoritative for active packet ID, including backend-selected fallback. Current App logic clears the ID on live success but does not always set it for an automatic packet response. Share one commit function across bootstrap, refresh, inbox load, simulator and ingest.
+3. Prevent the five-minute refresh, R shortcut and model picker from silently replacing a pinned HF packet. Offer **Check internet** without changing the view. Only show **Live feeds restored** after successful validation for the requested QTH. Retain packet mode when the user tries to return and the provider is still down.
+4. In the backend, replace newest-packet-only fallback with a ranked candidate list. Exclude corrupt, deleted, unsupported and simulated packets from automatic recovery. Prefer exact grid or sufficiently close point observations, then a grid covering the viewed area for spatial products, then compatible valid time, then recency. A grid covering a QTH does not make a remote point observation local. Handle bounds crossing ±180°. Surface the ranking rationale.
+5. When no suitable packet exists, show the last verified observation for that QTH with age or an unavailable state. Offer **Choose remote packet** with the remote grid and source time. Keep stale or unrelated packets manually accessible. A local GFS slice and a simulated peer require persisted origin metadata separate from over-the-air RX.
+6. If the active packet is removed, keep the last displayed frame labeled as removed until another source succeeds or clear to an explicit empty state. Refresh inbox counts, map pins and readiness in one operation. Add a separate delete confirmation or undo where appropriate.
+
+**Verification** — Hold A's request, select B, complete B, then complete A. Repeat with a remote packet and a failed return to live. Verify every location-bearing element including the marine inspection title, map tooltip, alerts, X6100, local time, QTH pill and footer. Simulate refresh while HF is pinned. Verify selecting a received packet never changes saved home coordinates.
+
+<a id="a4"></a>
+
+### A4 · Make WX Dispatch describe exactly what it does
+
+Trace `frontend/src/components/WxDispatchView.tsx` handleTxGribRequest and displayCmd through `frontend/src/api.ts`, `backend/main.py` winlink_grib_request and `backend/providers/winlink_catalog.py` fulfill_grib_request. The current button mentions TX, reception and loading. The local operation slices GFS at one forecast hour, ingests the frame and offers a second Load button. The estimated query accepts a broader set of fields, hours and resolution.
+
+| Action | Visible inputs | Result |
+|---|---|---|
+| Copy Saildocs request | Bounds, supported resolution, hours, fields | Clipboard text with destination shown separately. No send or RX record |
+| Build local WX2 | Bounds, one supported GFS forecast hour, actual available fields | Local preview with run, valid time, actual grid, bytes and CRC |
+| Save to inbox | Verified local preview | One record labeled Local GFS, no fabricated frequency or SNR |
+| Load in Weather | Chosen saved frame | Atomic transition per A3 |
+| Send via connected transport | Future D2 only | Explicit recipient, mode and confirmation, then real transport events |
+
+- Keep query and local preview state separate. A multi-hour request must never silently become a promise of a multi-hour local packet. Describe fixed 13 × 17 sampling separately from native GFS resolution. Show requested vs effective time if model availability changes.
+- Derive previews from canonical normalized inputs. Invalidate prior estimates and disable Copy for invalid bounds. Ignore old estimates that finish after newer edits. Check empty hours, duplicates, fractional degrees, ±180° crossing, extreme latitudes and unsupported combinations. Verify external service syntax against then-current documentation before enabling export for a product.
+- Display **estimated** query size and airtime separately from **encoded** bytes. Estimate using the active transport and explicitly state throughput and overhead assumptions. Provide the generated text for manual inspection. Never treat an estimate, clipboard copy or CRC as delivery.
+- Preserve current clients during transition with an additive origin field and compatibility adapter. Use a shared inbox model across Dispatch, the HF-RX rail, Comms and the field modal. Never infer provenance solely from callsign.
+- Test the full local path against a small deterministic GFS fixture. Spy on the adapter boundary and assert zero calls to radio, mail or external messaging during preview, copy and save. Simulate double-click, timeout, provider error, duplicate ingest and cancel.
+
+## B · Give the operator control of the screen
+
+<a id="b1"></a>
+
+### B1 · Keep work across workspace changes
+
+The App conditionally mounts each view. Local state in SynopticMap, CommsView and WxDispatchView is lost when those components unmount. Avoid keeping four full dashboards and WebGL canvases alive just to preserve a text box.
+
+1. Start with a typed React reducer or equivalent store above the conditional tree. Define a small state slice per workspace. Keep network clients, AbortControllers, MapLibre instances, observers, DOM refs and animation handles in the mounted component. Derive visible data from a stable source ID.
+2. Persist values according to the table. Use existing config for cross-session preferences and a namespaced version for per-device geometry. Do not copy entire dashboard payloads into browser storage. Bound in-memory logs. Remove duplicate copies of the inbox list.
+3. On restore, validate finite values and enum names, clamp dimensions to the viewport and verify referenced station/packet IDs still exist. Migrate known older versions. Fall back to defaults if malformed. Honor the existing hf_waterfall_compact setting once when migrating.
+4. Debounce durable writes. Flush completed geometry adjustments on pointer release and keyboard commit. Keep drafts in memory by default. Offer explicit local saving for sensitive drafts and route plans. Never restore a pending send or transmit state on startup.
+
+| State | Switching tabs | Restart |
+|---|---|---|
+| Map camera, active layers, chart tab, scrub hour | Restore | Restore safe preferences. Revalidate time against the current run |
+| Route waypoints, vessel speed, departure, last calculated result | Restore. Mark obsolete results after edits | Explicit saved routes only |
+| Comms draft and selected contact | Restore per contact | Opt-in drafts only |
+| Dispatch text, bounds, hours, chosen product | Restore | Optional saved templates |
+| Layout, widths, scale, waterfall mode | Restore independently by preset | Persist on device |
+| Live link, keying, simulation timeline, in-flight requests | Reconcile with service | Disconnected until verified |
+
+**Verification** — Compose a draft for peer A, change to B, start a route, edit a Saildocs box and move through all four tabs ten times. Confirm drafts stay with the intended peer, camera and waypoints persist, no extra requests accumulate and only one visible waterfall loop runs. Restart with missing IDs, invalid geometry and a legacy preference.
+
+<a id="b2"></a>
+
+### B2 · Responsive shell and accessibility
+
+**Design target** — At a glance the operator should be able to identify the viewed area, data source, age, current risk and radio mode. The workstation should remain dense enough for experienced operators.
+
+**Files** — `frontend/src/styles.css`, `App.tsx`, `components/HeaderBar.tsx`, `WeatherView.tsx`, `WaterfallStrip.tsx` and each view's local layout rules. Check the minimum native window in `app.py`. Existing CSS reduces some controls to 9px or less at narrow widths. The default waterfall consumes 114px, compact 32px.
+
+| Preset | Left | Center | Right | Waterfall |
+|---|---|---|---|---|
+| Standard | QTH / stations / inbox | Map above meteogram | Surface, alerts, context cards | Compact if simulated |
+| Meteorologist | Collapsed rail | Expanded map with adjustable chart | Weather inspector | Hidden |
+| Radio Ops | HF directory and receive controls | Selected map or decoder | Signal, queue and link | Expanded |
+| Expedition | Waypoints and ETA | Offline map and route | Coverage, hazards and readiness | Compact |
+
+**Proposed geometry. Tune after measuring with real fonts.**
+
+- Use CSS variables for rail width, map/chart split, density and waterfall height. Start near 255px left, 290px right, 8px gaps and 60/40 map-to-chart split at 1560px. Reserve a useful center width near 680px. At narrower widths collapse the least relevant rail before shrinking labels. At 1180 × 740 keep the map, active source, clock, alert access and workspace navigation reachable together.
+- At 1366 × 768 and below default the simulated waterfall to compact. If the center would fall below its budget, collapse the left rail to icons, then render the right inspector as an overlay. At browser widths below the native minimum provide a single working pane with dismissible overlays or a usable minimum-width scroll container. Never clip essential actions under body overflow.
+- Keep a user's preferred widths separate from temporary effective widths. Restore preferred widths when space returns. Support drag with pointer capture, keyboard arrow adjustments, Home/End limits, double-click reset and **Reset layout**. On size changes call MapLibre resize and recompute canvas backing dimensions using device pixel ratio. Avoid repeated layout reads in animation loops.
+- Put workspace navigation, viewed QTH, source/age, UTC and alerts on the primary row. Keep VFO, mode, filter and connection in the radio strip. Group PWS, units, theme import/export, X6100 preview and diagnostics in a settings menu. Keep existing shortcuts discoverable. Put processor and memory diagnostics behind a status detail affordance.
+- Use theme variables for the selection, warning, critical, stale, packet and simulation states. Pair colors with text or shapes. Keep monospaced tabular figures for frequency and readings. Use a readable text face for bulletins. Try 12–13px controls at normal scale, a 14px reading option and 100/115/130% UI scaling. Allow wrapping or overflow affordances before shrinking text. Bundle licensed fonts and required notices locally or use installed fallbacks. Remove startup dependence on Google Fonts.
+- Full map mode should leave one persistent source line, valid UTC, layer access, legend and a clear way back. Escape closes the topmost dialog, then map focus, then pinning. Do not steal Escape from a text editor. Bind a discoverable unused shortcut after checking existing key handlers.
+- Consolidate keyboard priority. SynopticMap currently uses a capture-phase listener for arrows and Space. Skip buttons, tablists, sliders, comboboxes, editable fields, dialogs, modifier chords and already-handled events. Space on a focused button activates that button. Arrow keys on a splitter resize it. Forecast shortcuts operate only in the map context. Support visible focus, proper tab selection, dialog focus return and reduced motion.
+
+**Acceptance walkthrough**
+
+| Viewport or input | Check |
+|---|---|
+| 1920 × 1080, 1560 × 940 | Both rails usable, no wasted blank gutters, map and chart resize cleanly |
+| 1366 × 768, 1280 × 800 | Compact controls remain readable, route drawer and forecast scrubber coexist |
+| 1180 × 740, 125% OS scaling | No clipped SYNC, off-grid return, modal close or alert access. Record actual CSS viewport |
+| 1024 × 768 browser, 130% UI setting | Overlay controls reachable by keyboard with no invisible focus targets |
+| 800 × 480 device preview | Device canvas remains exactly 800 × 480 internally. Scale the outer preview to fit |
+| All six shipped themes, custom theme, reduced motion | Check alert severity, packet source, disabled state, tooltip, legend and keyboard focus |
+
+Capture before/after screenshots with the same data, time, scale and theme. Include a long place name, long callsign, multiple warnings, marine card, offline banner and no-data state. Inspect high-DPI map labels after repeated resizing.
+
+<a id="b3"></a>
+
+### B3 · Map and forecast workflow
+
+- Extract the layer controls and legend first. Group radar and satellite under Imagery, pressure/fronts/wind under Analysis, station markers and buoys under Observations, grayline and packet pins under Radio. Keep route, time and current source visible. Retain quick toggles for favorite layers.
+- Add named presets such as Surface, Aviation, Marine and HF. Preserve custom edits and show which layers are pending, stale, unavailable or locked by packet mode. An unavailable layer explains why and offers a recovery action. Toggling a layer should not reset the camera.
+- Distinguish radar animation frame time, forecast run, valid time and observation time. Use one selected UTC instant for the map, meteogram guide and point inspector. Resolve each model against actual available hours. If a nearest frame is substituted, show requested and used times. Never move a live radar image into a future forecast without labeling the age.
+- Keep inferred fronts visually distinct with a dashed symbol and explicit **Derived front** legend. Carry model, resolution, valid time, interpolation and origin in the layer inspector. Retain source attribution in offline mode.
+- Introduce a click inspector for lat/lon, Maidenhead, wind, pressure, temperature, valid time and available observations. Give distinct actions to add a waypoint, save QTH or copy coordinates. Ensure a click that adds a waypoint never also moves home.
+- Test switching model during rapid scrubbing, panning at the HRRR transition, stale tile refusal, antimeridian, high latitude, zoom to packet bounds, theme change and WebGL context restoration. Profile repeated movement and unmount for abandoned timers, map listeners and canvas allocation.
+
+<a id="b4"></a>
+
+### B4 · First run, maintenance and distribution
+
+- Offer a skippable first-run setup for callsign, station location, timezone, units and radio mode. Start in clearly marked simulation or disconnected mode. Label sample locations. Do not silently adopt the developer's callsign as the operator's. Preserve existing profiles.
+- Update README with clean install, frontend build, native/web/server modes, offline limits, packet import, reset and troubleshooting. Explain which functions are measured, modeled, simulated, receive-only or planned. Add current screenshots once verified. Check HANDOFF against actual UI and commands.
+- In launch.bat give actionable diagnostics if the interpreter or built index is missing. Keep the command-line flags and existing environment usable. Test installation into a path containing spaces on a clean Windows profile.
+- Split components along behaviors as work touches them. Suggested boundaries include forecast series and scale builders, packet provenance, layer controls, route editing, station controls, message sessions, dialog shell and X6100 panels. Avoid rewriting several thousand lines in one review.
+- Add frontend tests for selectors and empty states, then browser smoke tests with fixture API responses. Keep a pinned lockfile. CI should run Python tests, TypeScript, production build and a small smoke matrix. Track initial bundle size and lazy-load inactive workspaces where measurement warrants it. Vite currently warns about large chunks, including MapLibre. Do not suppress the warning without measurement.
+
+## C · Add capabilities that benefit from a common timeline
+
+<a id="c1"></a>
+
+### C1 · Local history and event recorder
+
+Start with point observations and model forecasts. Add packet metadata and link events once the time model is stable. Keep existing configuration and the HF inbox authoritative during rollout.
+
+**Suggested storage** — `backend/providers/history.py` using Python sqlite3, one database in the app data directory, versioned migrations, and an isolated temporary path for tests. Start a bounded writer queue from the FastAPI lifespan. Batch inserts in a worker so a slow disk does not block dashboard refresh. Drain on normal shutdown. If ingestion fails, expose a recorder warning and retain the live workstation. Report dropped records and never claim continuous coverage across a gap.
+
+| Table | Important fields | Identity / query |
+|---|---|---|
+| stations | station_key, source_id, name, lat, lon, elevation_m, timezone | Stable ID with snapshot coordinates so editing home does not relocate old observations |
+| observations | station_key, source, metric, observed_utc, available_utc, raw_value, normalized_value, unit, quality, calibration_id | Deduplicate repeat fetches of the same measurement. Preserve revisions |
+| forecast_points | station_key, model, run_utc, available_utc, valid_utc, metric, value, unit, quality | Index (station_key, metric, valid_utc, run_utc) |
+| packet_events | packet_id, origin, source_grid, generated_utc, received_utc, wire_bytes, crc, coverage_end_utc | Compare by stable packet identity and time. Include source and generation time in comparisons |
+| events | occurred_utc, available_utc, kind, station_key, source, small structured detail | Timeline for alarms, source changes, receiver and cache events |
+| calibration | id, station_key, metric, effective_utc, offset, reference, operator_note | Never rewrite raw sensor values |
+
+- Store instants consistently as UTC integers or timezone-aware strings with one representation per column. Keep quantities in documented canonical units. Convert for display only. Do not write every UI tick or every dashboard GET. Insert when a new upstream sample or revision is accepted.
+- Provide range queries with station, from/to UTC, series selections, as-of time and a point limit. Use half-open intervals, parameterized statements and bounded pagination. Return min/max envelopes when decimating long ranges so short drops remain visible. Exports should include UTC, units, quality, model run and source.
+- Default to local-only observation recording with a visible enable/disable control and documented retention. Keep message text, credentials and raw audio out of the recorder by default. Offer size reporting, export and an explicit scoped purge. Record the retention choice as a preference. Do not remove existing inbox contents when pruning history.
+- Test duplicate ingestion, station rename, amended reports, out-of-order time, concurrent readers, migration from a previous schema, disk failure, clean shutdown, interrupted writes, restart and a query spanning a daylight-saving transition. Use a seeded multi-month fixture to measure query latency, database size and chart render cost.
+
+<a id="c2"></a>
+
+### C2 · Barograph, forecast verification and replay
+
+**Deliver in three increments**
+
+1. **Barograph.** Add a Historical tab beside forecast BARO. Offer 1/3/6/12/24h tendencies, configurable chart span and raw versus smoothed traces. Display station pressure and sea-level pressure as distinct metrics with explicit units. Allow an operator-entered calibration offset with its time and reference. Never apply a correction twice. Keep raw readings available in hover details.
+2. **Verification.** Overlay forecasts from selected archived runs with subsequent observations for the same location, pressure basis and valid time. Display sample count, mean error (forecast minus observation), mean absolute error and optional RMSE by lead time. Exclude missing or incompatible samples and disclose time-matching tolerance. Compare models on a common sample set. Do not substitute a newer model run for a missed historical one.
+3. **Replay.** Implement a shared UTC cursor with pause, step, speed and Return to live. Filter by both physical time and what was available to the operator at that time. For an as-of cursor allow forecast valid times later than the cursor only if the forecast had already arrived. Show the selected historical instant persistently. Keep live ingestion running separately. Disable actions that could send, tune or acknowledge a current alarm from replay.
+
+**Calculation examples**
+
+- With 1016.2 hPa at 09:00Z and 1012.7 at 12:00Z, display −3.5 hPa/3h. If the actual baseline falls outside the agreed sampling tolerance, show insufficient history. Define minimum coverage before smoothing. Keep alarm decisions on the explicitly selected raw or validated series.
+- For equal three-hour spans of −1.0 followed by −3.5 hPa, the change in tendency is −2.5 hPa per three-hour interval. If reporting acceleration in hPa/h², divide the second difference by the squared interval in hours. Label the quantity precisely.
+- Forecasts 1010 and 1015 against observations 1012 and 1014 give mean error −0.5 hPa and MAE 1.5 hPa. A missing third observation does not change the denominator.
+- A report observed at 10:00Z and received at 10:12Z cannot appear in an as-known replay at 10:05Z. A 06Z model run received at 10:20Z is likewise unavailable at that cursor.
+- Preserve existing rapid-drop alarm behavior until covered by tests. Add station-specific thresholds, hysteresis, deduplication, acknowledge, expiry and reset. A missing or replayed sample cannot clear an active live alarm. Test crossing each threshold in both directions and restarting during an active alarm.
+
+<a id="c3"></a>
+
+### C3 · Expedition pack and passage planner
+
+Build on `offline_geo.py`, `route_weather.py`, the existing Route drawer, pre-stage workflow and WX Dispatch. Keep the underlying model's spatial and time limits visible.
+
+1. Accept GPX waypoints and routes with an import preview, point count and coordinate validation. Preserve point order, names and precision. Distinguish route points from dense track samples. Offer simplification with maximum deviation displayed before applying it. Export GPX with a round-trip test. Keep the original plan intact on import errors.
+2. Add departure UTC and local time with explicit offset, vessel speed and optional per-leg overrides. Compute cumulative elapsed time from leg distances and speed. Use true route position and departure when selecting model valid times. Resolve against model initialization and available frames, not simply elapsed hours since departure.
+3. Show on each waypoint the ETA, requested time, effective forecast time, model run and fallback age. Flag an unforecast leg as **Outside coverage**. Do not extend the final forecast to the end of a longer voyage. If only f000 is cached, mark the remaining legs unsupported or show a clearly labeled persistence scenario.
+4. Add a distance/time strip with wind direction, headwind, crosswind, waves where available, and user-defined limits. Show missing wave data as a gap. Compare proposed departure windows against the same route and model run with a per-window coverage fraction. Do not rank an unobserved window above a fully covered one simply because it has fewer recorded exceedances.
+5. Add **Prepare this route offline** with a manifest of required model runs, forecast hours, region, layers, bulletin products, sizes and expiry. Use existing caches, show missing cells, allow cancellation and resume. Verify cached items are readable before showing ready. Include forecast validity along the route, not just a global readiness percentage.
+6. Differentiate **Pack route area at one time** from a future multi-time passage forecast. App currently sends fhr 0 for a route box. Offer a list of required times, preview actual packet count and estimated cost, then generate separate compatible frames. Avoid changing WX2 in place.
+7. Add a packet comparison view for matching bounds, grid and valid time. Highlight age, pressure, temperature and wind changes. For future delta transfers specify base identity, version, recovery from missing bases and periodic complete frames before implementing. Always preserve a full-frame path.
+
+**Fixtures** — Short coastal passage, multiple legs, departure near midnight, date-line crossing, high latitude, zero or invalid speed, repeated waypoint, ETA beyond the last run, cached f000 only, interrupted pre-stage and fully disconnected restart. Verify route edits invalidate a prior computed recommendation and its manifest.
+
+<a id="c4"></a>
+
+### C4 · Path planning and propagation
+
+- In Space & Prop, allow Home → destination selection from a saved station, grid or coordinates. Use the existing Maidenhead and great-circle helpers. A callsign without a validated location should prompt for a grid. Display coordinate precision and approximate grid center when appropriate.
+- Show short- and long-path distance and initial bearing, daylight along the path and grayline windows. Handle coincident and antipodal points where a unique bearing cannot be provided. Use UTC as the shared axis. Let the user pin a destination or compare several saved paths.
+- Add a 24-hour matrix of band by UTC time with focusable cells and text equivalents. Clearly identify a heuristic estimate, calculation inputs and their ages. Do not label the current local MUF(3000) curve as an end-to-end path prediction. Keep recommendations unavailable when required inputs are absent. Provide the model and assumptions in a detail view.
+- Add optional observed spot overlays only after obtaining a suitable data source. Distinguish transmitter, receiver, band, mode, time, distance and sample count. Display lack of reports separately from evidence of poor propagation. Limit refresh rate and cache by geographic/time query. Keep saved paths useful offline.
+- Verify short/long geometry, location swap, date-line wrap, polar daylight, seasonal changes, missing solar values, zero Kp, offline cached inputs and keyboard navigation. Path planning never triggers radio tuning without a separate action.
+
+## D · Integrate hardware and richer analysis incrementally
+
+<a id="d1"></a>
+
+### D1 · Rig and spectrum
+
+Keep the existing simulation selectable and visibly distinct. Introduce a read-only provider interface, a simulated implementation and a Hamlib-backed implementation after checking the target rig's actual supported commands. Keep transport lifecycle in the backend, independent of which React view is mounted.
+
+- Add explicit disconnected, connecting, connected, stale, fault and simulation states. Publish timestamped snapshots and sequence numbers through the future rig stream. Reconnect with bounded backoff. A lost connection marks the last measurement stale. Do not silently resume animated SIM data under a real rig label.
+- Replace derived S-meter, SNR, VFO, mode, filter and PRE/ATT/ATU values only when the bridge reports them. Disable unsupported controls. Add deliberate tuning separately from passive station selection. Require confirmed rig state or readback before treating requested changes as effective. Never restore a key-down command across reconnect.
+- Provide audio input selection with a level meter, sample rate and clipping indicator. Keep device capture off until selected. Separate capture, FFT computation and rendering with bounded queues. Drop obsolete display frames before allowing the UI to lag. Label relative levels until calibrated. Keep the waterfall's frequency axis consistent with tuning and sideband.
+- Test recorded or synthesized single-tone fixtures, dual tones, silence, clipping, sample-rate mismatch, device disconnect, invalid responses, delayed state, duplicate sequences and connection recovery. Measure CPU with the waterfall expanded, compact, hidden and with the tab backgrounded. Hardware-specific behavior needs a real-device pass before being called verified.
+
+<a id="d2"></a>
+
+### D2 · Decoders, reception schedule and messaging
+
+1. Begin with file-fed, receive-only WEFAX. Track station, nominal frequency, tuning offset, start time, line rate, synchronization and slant correction. Store partial images distinctly from complete receptions. Add manual alignment and export. Verify against reference recordings the project is allowed to use.
+2. Add RTTY and NAVTEX as independent decoders with documented profiles. Retain the raw received text and parsing warnings. Link each decoded bulletin to frequency, mode, source and receive time. Use the common event recorder for the reception log.
+3. Add a UTC station schedule with source and last update. Detect conflicts between overlapping windows on one rig. A reminder may prompt the operator. Tuning or recording requires a distinct enabled action. Keep schedule estimates separate from confirmed reception.
+4. Wire the Fireball adapter behind a transport interface. Define queued, accepted by modem, sent, acknowledged, failed, cancelled and unknown outcomes. Reconcile acknowledgments by message identity. A lost acknowledgment must not cause automatic duplicate transmission. Keep simulated, estimated and measured bitrate, compression and link quality separate.
+5. For live transmit, give the operator an explicit preview of destination, mode, frequency, payload and current radio state. Never auto-send on boot, replay, retry after an ambiguous result or switching views. Use a loopback test transport for CI. No on-air operation is required to complete the earlier releases.
+
+<a id="d3"></a>
+
+### D3 · Meteorology and device parity
+
+| Product | First usable increment | Evidence before release |
+|---|---|---|
+| Model comparison | Same field, units, location and valid UTC for two models, side by side | Confirm differences on known grids, mark missing overlap, show run age |
+| Pressure change | Matched 3h and 6h field differences | Constant field returns zero, missing cells masked, no mixed pressure bases |
+| Upper air | One pressure level per release, start with 500 hPa height or 850 hPa wind and temperature | Explicit level metadata, units, orientation and below-ground handling |
+| Severe-weather diagnostics | Provider-derived CAPE, CIN and shear with definitions | Verify parcel and vertical layer, handle missing vertical profiles |
+| Soundings and sections | Select map point or transect, show time, terrain and source | No synthetic profile from surface-only data, validate reference columns |
+| X6100 parity | Golden WX2 fixtures, layout fit and theme token mapping | Desktop and device agree on units, unknown values, age, clipping and CRC result |
+
+Add upper-air fields only after the provider exposes them. The present surface snapshot cannot supply a vertical sounding. Keep expensive products optional, account for cache space and bandwidth, and make offline availability discoverable.
+
+## Release checks and reporting
+
+**Suggested delivery order**
+
+- **Beta 2** — A0–A4 with fault fixtures, truthful status and explicit local actions. Start B4 setup instructions immediately.
+- **Beta 3** — B1–B4, keyboard and layout passes, saved presets, documentation and screenshots.
+- **1.1** — C1 and C2 with retention, calibration, history and replay isolation.
+- **1.2** — D1 and receive-only D2 increments using a local fixture rig first.
+- **1.3** — C3, C4 and verified transport increments as the necessary data and hardware become available.
+- **1.4** — D3 products individually, with measured data costs and parity evidence.
+
+These are planning labels. Do not change application versions or advertise unimplemented features based on this document.
+
+**Required evidence for the affected scope of each change**
+
+- [ ] Record base commit, feature ID, why the behavior matters and relevant current branch differences.
+- [ ] Include a failing regression or reproducible before case and a passing after case. Run the existing backend suite plus the production frontend build where applicable.
+- [ ] Exercise cold start, warm cache, failure, partial data and recovery. Include true zeros and absent values.
+- [ ] Cover live, pinned HF, simulated and disconnected modes where affected. Include an unrelated packet and an old receipt.
+- [ ] Confirm original WX2 fixture bytes, CRC and previous decoder compatibility whenever touching encoding. Keep original stored packets readable.
+- [ ] For UI work, attach representative screenshots and interaction results or identify exactly which checks remain unverified. Verify keyboard-only operation and one narrow native size.
+- [ ] Confirm no accidental profile writes, auto-transmits, unrelated generated files or new external dependency on startup.
+- [ ] For persistence changes, document version migration, recovery from corrupt data and rollback. Preserve existing settings, history and inbox on rollback.
+- [ ] Summarize remaining limitations. Update this table, README and HANDOFF only to reflect delivered behavior.
+
+**Suggested implementation report**
+
+```text
+Work item and base
+Operator-visible change
+Files and interface changes
+Regression reproduced
+Tests and build results
+Manual checks and viewport sizes
+Limits and unverified behavior
+Migration and rollback
+Next smallest independent change
+```
+
+### First patch record
+
+[44830b7](https://github.com/Aurnix/hf-signal-lab/commit/44830b7803bee37ac3a594d9d85e57230a7b1042) implements the A0 horizon fix and adds 12 regression cases in tests/test_hf_forecast.py. It rejects unusable offsets and empty slots for the display, keeps the last usable duplicate, preserves UTC minutes and includes the final received hour. A frame with no usable future slots retains current conditions with an empty hourly list. The meteogram labels snapshots, shows the packet horizon and explains missing products. The model selector is hidden while viewing a packet. The wire codec and saved frame format are unchanged.
+
+Verification included 34 passing Python tests, TypeScript plus the Vite production build, and a server-rendered Weather view with snapshot, +6h, +24h and +48h fixtures. Vite warned about chunk size and the test suite emitted a TestClient deprecation warning. Native rendering, pointer interactions, live providers, actual RF and device behavior remain unverified. This patch does not correct provider health, per-field imputation, advisory status, automatic packet selection or location ownership. Continue with A1 and A2.
