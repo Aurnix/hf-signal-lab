@@ -287,21 +287,27 @@ export const SynopticMap: React.FC<Props> = ({
   const [radarHdMode, setRadarHdMode] = useState(false);
   const [viewportSynoptic, setViewportSynoptic] = useState<SynopticPayload | null>(null);
   const [mesoLoading, setMesoLoading] = useState(false);
+  const [forecastHour, setForecastHour] = useState<number>(0);
+  const [fhrPlaying, setFhrPlaying] = useState(false);
 
   const dashboardSynoptic = dashboard?.synoptic ?? null;
   const synoptic = viewportSynoptic ?? dashboardSynoptic;
+  const availableFhrs = synoptic?.available_fhrs ?? [0, 6, 12, 18, 24, 36, 48, 72];
+  const cachedFhrs = new Set(synoptic?.cached_fhrs ?? [0]);
   const radarFrames = synoptic?.rainviewer?.radar ?? [];
   const satFrames = synoptic?.rainviewer?.satellite ?? [];
   const nexradHdUrl = synoptic?.rainviewer?.nexrad_hd_tile_url || DEFAULT_NEXRAD_HD_URL;
   const isMesoActive = viewportSynoptic !== null;
+  const isForecastMode = forecastHour > 0;
 
-  const useNexradHd = layers.radar && !looping && radarHdMode;
+  // Hide live current radar/satellite when scrubbing future GFS forecast hours (fhr > 0)
+  const useNexradHd = !isForecastMode && layers.radar && !looping && radarHdMode;
   const activeSatUrl =
-    layers.sat_ir && satFrames.length > 0
+    !isForecastMode && layers.sat_ir && satFrames.length > 0
       ? satFrames[satFrames.length - 1].tile_url
       : null;
   const visibleRadarFrame =
-    layers.radar && radarFrames.length > 0
+    !isForecastMode && layers.radar && radarFrames.length > 0
       ? radarFrames[Math.min(radarIdx, radarFrames.length - 1)]
       : null;
   const activeRadarUrl = visibleRadarFrame?.tile_url ?? null;
@@ -311,8 +317,11 @@ export const SynopticMap: React.FC<Props> = ({
 
   const dashboardSynRef = useRef<SynopticPayload | null>(dashboardSynoptic);
   const vpSynRef = useRef<SynopticPayload | null>(viewportSynoptic);
+  const fhrRef = useRef<number>(forecastHour);
+  const triggerViewportFetchRef = useRef<(force?: boolean) => void>(() => {});
   dashboardSynRef.current = dashboardSynoptic;
   vpSynRef.current = viewportSynoptic;
+  fhrRef.current = forecastHour;
 
   // Allow Escape to dismiss the active map probe cleanly
   useEffect(() => {
@@ -513,7 +522,27 @@ export const SynopticMap: React.FC<Props> = ({
     };
   }, []);
 
-  // Fly smoothly and reset viewport mesoscale override when active QTH changes
+  // Forecast Scrubber Play/Pause timer (steps through NOW -> +06h -> ... -> +72h)
+  useEffect(() => {
+    if (!fhrPlaying) return;
+    const id = window.setInterval(() => {
+      if (mesoLoading) return;
+      setForecastHour((prev) => {
+        const idx = availableFhrs.indexOf(prev);
+        return availableFhrs[(idx + 1) % availableFhrs.length];
+      });
+    }, 1600);
+    return () => window.clearInterval(id);
+  }, [fhrPlaying, mesoLoading, availableFhrs]);
+
+  // Immediately re-slice viewport whenever forecastHour changes
+  useEffect(() => {
+    if (!mapReady) return;
+    if (forecastHour > 0) setLooping(false);
+    triggerViewportFetchRef.current(true);
+  }, [forecastHour, mapReady]);
+
+  // Fly smoothly and reset viewport override when active QTH changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -526,24 +555,27 @@ export const SynopticMap: React.FC<Props> = ({
     lastVpKeyRef.current = "";
     setMesoLoading(false);
     setViewportSynoptic(null);
+    setForecastHour(0);
+    setFhrPlaying(false);
     setProbe(null);
     map.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: 700 });
   }, [location.id, location.lat, location.lon, mapReady]);
 
-  // Debounced (550ms) viewport mesoscale re-gridding + zoom/NEXRAD mode tracking on moveend
+  // Viewport slicing across ALL zoom levels (z2.0 global -> z18 street) + forecast hour fhr
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
 
-    const handleMoveEnd = () => {
+    const handleMoveEnd = (force = false) => {
       const bnd = map.getBounds();
       const zoom = map.getZoom();
-      const latMin = Math.max(-78, bnd.getSouth());
-      const latMax = Math.min(78, bnd.getNorth());
+      const latMin = Math.max(-80, bnd.getSouth());
+      const latMax = Math.min(80, bnd.getNorth());
       const lonMin = bnd.getWest();
       const lonMax = bnd.getEast();
       const latSpan = Math.max(0.01, latMax - latMin);
       const lonSpan = Math.max(0.01, lonMax - lonMin);
+      const activeFhr = fhrRef.current;
 
       const zRounded = Math.round(zoom * 10) / 10;
       setZoomReadout((prev) => (prev === zRounded ? prev : zRounded));
@@ -556,14 +588,28 @@ export const SynopticMap: React.FC<Props> = ({
 
       const baseSyn = dashboardSynRef.current;
       const curSyn = vpSynRef.current ?? baseSyn;
+      const curFhr = curSyn?.forecast_hour ?? 0;
       const outsideBase = baseSyn
         ? isSignificantlyOutside(latMin, latMax, lonMin, lonMax, baseSyn.bounds)
-        : false;
+        : true;
       const outsideCur = curSyn
         ? isSignificantlyOutside(latMin, latMax, lonMin, lonMax, curSyn.bounds)
         : true;
+      const curLonSpan = curSyn ? Math.max(0.1, curSyn.bounds.lon_max - curSyn.bounds.lon_min) : 0;
+      const curLatSpan = curSyn ? Math.max(0.1, curSyn.bounds.lat_max - curSyn.bounds.lat_min) : 0;
+      // Zoomed out wider than currently loaded synoptic box (fixes z2.0-z3.5 hard rectangle cutoff!)
+      const widerThanCur = lonSpan > curLonSpan * 1.12 || latSpan > curLatSpan * 1.12;
 
-      if (zoom < 5.5 && !outsideBase) {
+      // Return to base dashboard slice only when back inside regional zoom & fhr=0 & base covers viewport
+      if (
+        !force &&
+        activeFhr === 0 &&
+        zoom >= 3.8 &&
+        zoom < 5.5 &&
+        !outsideBase &&
+        baseSyn &&
+        lonSpan <= (baseSyn.bounds.lon_max - baseSyn.bounds.lon_min) * 1.05
+      ) {
         if (vpSynRef.current) {
           abortRef.current?.abort();
           abortRef.current = null;
@@ -574,38 +620,39 @@ export const SynopticMap: React.FC<Props> = ({
         return;
       }
 
-      const shouldFetch = zoom >= 5.5 || (zoom >= 3.0 && outsideCur);
-      if (!shouldFetch) return;
-
       const step = chooseIsobarStep(latSpan, lonSpan);
       const refSpan = Math.max(latSpan, lonSpan);
-      const quant = refSpan > 16 ? 1.0 : refSpan >= 6 ? 0.5 : refSpan >= 2 ? 0.2 : 0.1;
+      const quant = refSpan > 40 ? 2.0 : refSpan > 16 ? 1.0 : refSpan >= 6 ? 0.5 : refSpan >= 2 ? 0.2 : 0.1;
       const q = (v: number) => (Math.round(v / quant) * quant).toFixed(2);
-      const key = `${q(latMin)}:${q(latMax)}:${q(lonMin)}:${q(lonMax)}:${step}`;
+      const key = `${q(latMin)}:${q(latMax)}:${q(lonMin)}:${q(lonMax)}:${step}:f${activeFhr}`;
 
-      if (key === lastVpKeyRef.current && vpSynRef.current) return;
+      if (!force && key === lastVpKeyRef.current && vpSynRef.current && curFhr === activeFhr) {
+        return;
+      }
       if (
+        !force &&
         vpSynRef.current &&
+        curFhr === activeFhr &&
         vpSynRef.current.isobar_step_hpa === step &&
-        !outsideCur
+        !outsideCur &&
+        !widerThanCur
       ) {
         // Once we already have a 1 hPa local mesoscale grid covering this viewport,
-        // zooming deeper (z10..z18) doesn't need new Open-Meteo fetches (model res is ~3-13 km).
+        // zooming deeper (z10..z18) doesn't need new fetches.
         if (step === 1 && refSpan < 2.2) return;
-        const curLatSpan = curSyn ? curSyn.bounds.lat_max - curSyn.bounds.lat_min : 999;
         if (latSpan > curLatSpan * 0.62) return;
       }
 
-      vpTimerRef.current = window.setTimeout(() => {
+      const delayMs = force ? 0 : 220;
+      const runFetch = () => {
         abortRef.current?.abort();
         const ctrl = new AbortController();
         abortRef.current = ctrl;
         setMesoLoading(true);
         api
-          .synopticViewport(latMin, latMax, lonMin, lonMax, zoom, ctrl.signal)
+          .synopticViewport(latMin, latMax, lonMin, lonMax, zoom, ctrl.signal, activeFhr)
           .then((data) => {
             if (ctrl.signal.aborted) return;
-            // Never overwrite a working mesoscale/regional grid with an empty rate-limited payload
             const hasGrid =
               (data.wind_barbs?.length ?? 0) > 0 || (data.isobars?.length ?? 0) > 0;
             if (!hasGrid) return;
@@ -621,19 +668,28 @@ export const SynopticMap: React.FC<Props> = ({
               setMesoLoading(false);
             }
           });
-      }, 240);
+      };
+
+      if (delayMs === 0) {
+        runFetch();
+      } else {
+        vpTimerRef.current = window.setTimeout(runFetch, delayMs);
+      }
     };
+
+    triggerViewportFetchRef.current = handleMoveEnd;
 
     const handleZoomLive = () => {
       const zRounded = Math.round(map.getZoom() * 10) / 10;
       setZoomReadout((prev) => (prev === zRounded ? prev : zRounded));
     };
 
-    handleMoveEnd();
-    map.on("moveend", handleMoveEnd);
+    const onMoveEnd = () => handleMoveEnd(false);
+    handleMoveEnd(false);
+    map.on("moveend", onMoveEnd);
     map.on("zoom", handleZoomLive);
     return () => {
-      map.off("moveend", handleMoveEnd);
+      map.off("moveend", onMoveEnd);
       map.off("zoom", handleZoomLive);
       if (vpTimerRef.current !== null) {
         window.clearTimeout(vpTimerRef.current);
@@ -822,42 +878,69 @@ export const SynopticMap: React.FC<Props> = ({
     const drawnBarbs: { x: number; y: number; barb: SynopticPayload["wind_barbs"][number] }[] = [];
     const drawnMetars: { x: number; y: number; metar: SynopticPayload["metar_pins"][number] }[] = [];
     const wrapThresholdX = rect.width * ANTIMERIDIAN_WRAP_RATIO;
+    const safeTop = 44;
+    const safeBottom = rect.height - 76; // clear both GFS scrubber bar and bottom telemetry strip
+
+    // Unified screen-space collision box registry (QTH > H/L > Isobar Pills > METARs > Barbs)
+    type RectBox = { x0: number; y0: number; x1: number; y1: number };
+    const placedBoxes: RectBox[] = [];
+    const hitsPlaced = (b: RectBox, pad = 3) =>
+      placedBoxes.some(
+        (p) =>
+          b.x0 - pad < p.x1 &&
+          b.x1 + pad > p.x0 &&
+          b.y0 - pad < p.y1 &&
+          b.y1 + pad > p.y0
+      );
+    const reserveBox = (b: RectBox) => {
+      placedBoxes.push(b);
+    };
+
+    // Reserve Active QTH reticle + tag FIRST so nothing ever overlaps it
+    const q = map.project([location.lon, location.lat]);
+    const qTag = `${location.grid} · ${location.icao || location.name.split(",")[0]}`;
+    ctx.font = '700 10.5px "JetBrains Mono", monospace';
+    const qTw = ctx.measureText(qTag).width + 10;
+    reserveBox({ x0: q.x - 18, y0: q.y - 18, x1: q.x + 16 + qTw, y1: q.y + 18 });
 
     if (synoptic) {
-      // 1. Solar Grayline Terminator & Night Veil
+      // 1. Solar Grayline Terminator & Night Veil tiled seamlessly across world copies (-360, 0, +360)
       if (layers.grayline && synoptic.grayline?.terminator_line?.length > 2) {
         ctx.save();
-        if (synoptic.grayline.night_polygon?.length > 2) {
-          ctx.beginPath();
-          synoptic.grayline.night_polygon.forEach(([lon, lat], idx) => {
-            const p = map.project([lon, lat]);
-            if (idx === 0) ctx.moveTo(p.x, p.y);
-            else ctx.lineTo(p.x, p.y);
-          });
-          ctx.closePath();
-          ctx.fillStyle = "rgba(4, 8, 18, 0.28)";
-          ctx.fill();
-        }
+        for (const lonOffset of [-360, 0, 360]) {
+          if (synoptic.grayline.night_polygon?.length > 2) {
+            ctx.beginPath();
+            synoptic.grayline.night_polygon.forEach(([lon, lat], idx) => {
+              const p = map.project([lon + lonOffset, lat]);
+              if (idx === 0) ctx.moveTo(p.x, p.y);
+              else ctx.lineTo(p.x, p.y);
+            });
+            ctx.closePath();
+            ctx.fillStyle = "rgba(4, 8, 18, 0.24)";
+            ctx.fill();
+          }
 
-        const termPts = synoptic.grayline.terminator_line.map(([lon, lat]) =>
-          map.project([lon, lat])
-        );
-        traceWrappedPolyline(ctx, termPts, wrapThresholdX);
-        ctx.strokeStyle = warnColor;
-        ctx.globalAlpha = 0.55;
-        ctx.lineWidth = 1.4;
-        ctx.setLineDash([5, 4]);
-        ctx.stroke();
+          const termPts = synoptic.grayline.terminator_line.map(([lon, lat]) =>
+            map.project([lon + lonOffset, lat])
+          );
+          traceWrappedPolyline(ctx, termPts, wrapThresholdX);
+          ctx.strokeStyle = warnColor;
+          ctx.globalAlpha = 0.55;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([5, 4]);
+          ctx.stroke();
+        }
         ctx.restore();
       }
 
-      // 2. Smooth Upsampled MSLP Isobars + Non-overlapping Inline Pressure Labels
+      // 2. Smooth MSLP Isobars (curves drawn first, pills placed cleanly after H/L centers)
+      const pendingIsoLabels: {
+        pts: { x: number; y: number }[];
+        hpa: number;
+        color: string;
+      }[] = [];
       if (layers.isobars && synoptic.isobars?.length) {
         ctx.save();
-        ctx.font = '700 10px "JetBrains Mono", monospace';
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const labelPts: { x: number; y: number }[] = [];
         const step = synoptic.isobar_step_hpa ?? 4;
 
         for (const iso of synoptic.isobars) {
@@ -882,29 +965,17 @@ export const SynopticMap: React.FC<Props> = ({
             const pts = line.map(([lon, lat]) => map.project([lon, lat]));
             traceWrappedPolyline(ctx, pts, wrapThresholdX);
             ctx.stroke();
-
-            const mid = pts[Math.floor(pts.length / 2)];
-            if (
-              mid.x > 30 &&
-              mid.x < rect.width - 30 &&
-              mid.y > 42 &&
-              mid.y < rect.height - 48 &&
-              !labelPts.some((lp) => Math.abs(lp.x - mid.x) < 42 && Math.abs(lp.y - mid.y) < 18)
-            ) {
-              labelPts.push({ x: mid.x, y: mid.y });
-              const label = `${iso.hpa}`;
-              const tw = ctx.measureText(label).width + 8;
-              ctx.fillStyle = "rgba(11, 14, 20, 0.84)";
-              ctx.fillRect(mid.x - tw / 2, mid.y - 7, tw, 14);
-              ctx.fillStyle = isLow ? errColor : isHigh ? accent : "#b8d0e8";
-              ctx.fillText(label, mid.x, mid.y + 0.5);
-            }
+            pendingIsoLabels.push({
+              pts,
+              hpa: iso.hpa,
+              color: isLow ? errColor : isHigh ? accent : "#b8d0e8",
+            });
           }
         }
         ctx.restore();
       }
 
-      // 3. Real Baroclinic Thermal Fronts
+      // 3. Contiguous Baroclinic Thermal Fronts
       if (layers.fronts && synoptic.fronts?.length) {
         ctx.save();
         for (const front of synoptic.fronts) {
@@ -913,7 +984,7 @@ export const SynopticMap: React.FC<Props> = ({
           const color = front.type === "cold" ? "#38bdf8" : "#f85149";
           ctx.strokeStyle = color;
           ctx.fillStyle = color;
-          ctx.lineWidth = 2.4;
+          ctx.lineWidth = 2.2;
           traceWrappedPolyline(ctx, pts, wrapThresholdX);
           ctx.stroke();
 
@@ -921,6 +992,7 @@ export const SynopticMap: React.FC<Props> = ({
             const p0 = pts[i];
             const p1 = pts[i + 1];
             if (Math.abs(p1.x - p0.x) > wrapThresholdX) continue;
+            if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 18) continue;
             const mx = (p0.x + p1.x) / 2;
             const my = (p0.y + p1.y) / 2;
             const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
@@ -929,14 +1001,14 @@ export const SynopticMap: React.FC<Props> = ({
             ctx.rotate(ang);
             if (front.type === "cold") {
               ctx.beginPath();
-              ctx.moveTo(-5, 0);
-              ctx.lineTo(5, 0);
-              ctx.lineTo(0, 8);
+              ctx.moveTo(-4.5, 0);
+              ctx.lineTo(4.5, 0);
+              ctx.lineTo(0, 7.5);
               ctx.closePath();
               ctx.fill();
             } else {
               ctx.beginPath();
-              ctx.arc(0, 0, 5.5, 0, Math.PI, true);
+              ctx.arc(0, 0, 5, 0, Math.PI, true);
               ctx.fill();
             }
             ctx.restore();
@@ -945,13 +1017,86 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.restore();
       }
 
-      // 4. Zoom-adaptive Screen-Space Decluttered WMO Wind Barbs (min 34px spacing)
+      // 4. Real H & L Pressure Centers (collision-checked against QTH & each other)
+      if (layers.isobars && synoptic.centers?.length) {
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (const c of synoptic.centers) {
+          const p = map.project([c.lon, c.lat]);
+          if (p.x < 24 || p.x > rect.width - 24 || p.y < safeTop + 14 || p.y > safeBottom - 26)
+            continue;
+          const box: RectBox = { x0: p.x - 24, y0: p.y - 20, x1: p.x + 24, y1: p.y + 32 };
+          if (hitsPlaced(box, 6)) continue;
+          reserveBox(box);
+
+          const col = c.type === "H" ? "#38bdf8" : "#f85149";
+          ctx.fillStyle = "rgba(8, 12, 18, 0.84)";
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 16, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          ctx.font = '800 17px "JetBrains Mono", monospace';
+          ctx.fillStyle = col;
+          ctx.fillText(c.type, p.x, p.y - 0.5);
+
+          const hpaTxt = `${Math.round(c.hpa)} hPa`;
+          ctx.font = '700 9.5px "JetBrains Mono", monospace';
+          const htw = ctx.measureText(hpaTxt).width + 6;
+          ctx.fillStyle = "rgba(8, 12, 18, 0.84)";
+          ctx.fillRect(p.x - htw / 2, p.y + 18, htw, 13);
+          ctx.fillStyle = "#eef4fa";
+          ctx.fillText(hpaTxt, p.x, p.y + 24.5);
+        }
+        ctx.restore();
+      }
+
+      // 5. Non-overlapping Isobar Pressure Pills (scans along each contour for a clean spot)
+      if (pendingIsoLabels.length > 0) {
+        ctx.save();
+        ctx.font = '700 9.5px "JetBrains Mono", monospace';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const candidateFracs = [0.5, 0.32, 0.68, 0.18, 0.82];
+        for (const item of pendingIsoLabels) {
+          const label = `${item.hpa}`;
+          const tw = ctx.measureText(label).width + 8;
+          for (const frac of candidateFracs) {
+            const pt = item.pts[Math.floor((item.pts.length - 1) * frac)];
+            if (!pt) continue;
+            if (pt.x < 34 || pt.x > rect.width - 34 || pt.y < safeTop + 6 || pt.y > safeBottom - 8)
+              continue;
+            const box: RectBox = {
+              x0: pt.x - tw / 2,
+              y0: pt.y - 7,
+              x1: pt.x + tw / 2,
+              y1: pt.y + 7,
+            };
+            if (hitsPlaced(box, 6)) continue;
+            reserveBox(box);
+            ctx.fillStyle = "rgba(11, 14, 20, 0.88)";
+            ctx.fillRect(box.x0, box.y0, tw, 14);
+            ctx.fillStyle = item.color;
+            ctx.fillText(label, pt.x, pt.y + 0.5);
+            break;
+          }
+        }
+        ctx.restore();
+      }
+
+      // 6. Zoom-adaptive Screen-Space Decluttered WMO Wind Barbs (kept clear of QTH & H/L badges)
       if (layers.wind_barbs && synoptic.wind_barbs?.length) {
         const minDistSq = BARB_MIN_SPACING_PX * BARB_MIN_SPACING_PX;
         for (const b of synoptic.wind_barbs) {
           const p = map.project([b.lon, b.lat]);
-          if (p.x < 12 || p.x > rect.width - 12 || p.y < 42 || p.y > rect.height - 46)
+          if (p.x < 16 || p.x > rect.width - 16 || p.y < safeTop + 6 || p.y > safeBottom - 6)
             continue;
+          // Keep wind barbs clear of QTH reticle & H/L badges
+          const barbBox: RectBox = { x0: p.x - 10, y0: p.y - 10, x1: p.x + 10, y1: p.y + 10 };
+          if (hitsPlaced(barbBox, 2)) continue;
           let collides = false;
           for (const prev of drawnBarbs) {
             const dx = p.x - prev.x;
@@ -968,58 +1113,39 @@ export const SynopticMap: React.FC<Props> = ({
               ? warnColor
               : b.speed_kt >= 12
               ? "#9cd3ff"
-              : "rgba(195, 222, 248, 0.88)";
+              : "rgba(195, 222, 248, 0.85)";
           drawWindBarb(ctx, p.x, p.y, b.speed_kt, b.dir_deg, c);
         }
       }
 
-      // 5. Real H & L Pressure Centers
-      if (layers.isobars && synoptic.centers?.length) {
-        ctx.save();
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        for (const c of synoptic.centers) {
-          const p = map.project([c.lon, c.lat]);
-          if (p.x < 10 || p.x > rect.width - 10 || p.y < 40 || p.y > rect.height - 42)
-            continue;
-          const col = c.type === "H" ? "#38bdf8" : "#f85149";
-          ctx.fillStyle = "rgba(8, 12, 18, 0.78)";
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, 17, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = col;
-          ctx.lineWidth = 1.4;
-          ctx.stroke();
-
-          ctx.font = '800 18px "JetBrains Mono", monospace';
-          ctx.fillStyle = col;
-          ctx.fillText(c.type, p.x, p.y - 1);
-
-          ctx.font = '700 10px "JetBrains Mono", monospace';
-          ctx.fillStyle = "#eef4fa";
-          ctx.fillText(`${Math.round(c.hpa)} hPa`, p.x, p.y + 24);
-        }
-        ctx.restore();
-      }
-
-      // 6. Zoom-adaptive Screen-Space Decluttered Live METAR Station Pins
-      if (layers.metar_pins && synoptic.metar_pins?.length) {
+      // 7. Screen-Space Collision-Free Live METAR Station Pins (hidden in future forecast mode)
+      if (!isForecastMode && layers.metar_pins && synoptic.metar_pins?.length) {
         ctx.save();
         ctx.font = '600 9.5px "JetBrains Mono", monospace';
         for (const m of synoptic.metar_pins) {
           const p = map.project([m.lon, m.lat]);
-          if (p.x < 14 || p.x > rect.width - 48 || p.y < 42 || p.y > rect.height - 46)
+          if (p.x < 16 || p.x > rect.width - 54 || p.y < safeTop + 4 || p.y > safeBottom - 6)
             continue;
-          if (
-            drawnMetars.some(
-              (prev) =>
-                Math.abs(prev.x - p.x) < METAR_MIN_DX_PX &&
-                Math.abs(prev.y - p.y) < METAR_MIN_DY_PX
-            )
-          ) {
-            continue;
-          }
+          const tStr =
+            units === "imperial"
+              ? m.temp_f != null
+                ? `${Math.round(m.temp_f)}°`
+                : ""
+              : m.temp_c != null
+              ? `${Math.round(m.temp_c)}°`
+              : "";
+          const label = `${m.icao} ${tStr}`.trim();
+          const tw = ctx.measureText(label).width;
+          const box: RectBox = {
+            x0: p.x - 4,
+            y0: p.y - 7,
+            x1: p.x + 8 + tw,
+            y1: p.y + 7,
+          };
+          if (hitsPlaced(box, 4)) continue;
+          reserveBox(box);
           drawnMetars.push({ x: p.x, y: p.y, metar: m });
+
           const col =
             m.flt_cat === "LIFR"
               ? "#e879f9"
@@ -1036,19 +1162,9 @@ export const SynopticMap: React.FC<Props> = ({
           ctx.lineWidth = 1;
           ctx.stroke();
 
-          const tStr =
-            units === "imperial"
-              ? m.temp_f != null
-                ? `${Math.round(m.temp_f)}°`
-                : ""
-              : m.temp_c != null
-              ? `${Math.round(m.temp_c)}°`
-              : "";
-          const label = `${m.icao} ${tStr}`;
-          const tw = ctx.measureText(label).width;
-          ctx.fillStyle = "rgba(8, 12, 18, 0.72)";
+          ctx.fillStyle = "rgba(8, 12, 18, 0.78)";
           ctx.fillRect(p.x + 4, p.y - 6, tw + 4, 12);
-          ctx.fillStyle = "rgba(220, 234, 248, 0.92)";
+          ctx.fillStyle = "rgba(220, 234, 248, 0.94)";
           ctx.fillText(label, p.x + 6, p.y + 3);
         }
         ctx.restore();
@@ -1058,7 +1174,7 @@ export const SynopticMap: React.FC<Props> = ({
     drawnBarbsRef.current = drawnBarbs;
     drawnMetarsRef.current = drawnMetars;
 
-    // 7. Click Probe Reticle (if active)
+    // 8. Click Probe Reticle (if active)
     if (probe) {
       const pp = map.project([probe.lon, probe.lat]);
       if (pp.x > -20 && pp.x < rect.width + 20 && pp.y > -20 && pp.y < rect.height + 20) {
@@ -1088,8 +1204,7 @@ export const SynopticMap: React.FC<Props> = ({
       }
     }
 
-    // 8. Active QTH Target Reticle
-    const q = map.project([location.lon, location.lat]);
+    // 9. Active QTH Target Reticle (drawn on top of all layers)
     ctx.save();
     ctx.strokeStyle = okColor;
     ctx.fillStyle = okColor;
@@ -1111,18 +1226,16 @@ export const SynopticMap: React.FC<Props> = ({
     ctx.arc(q.x, q.y, 3.5, 0, Math.PI * 2);
     ctx.fill();
 
-    const tag = `${location.grid} · ${location.icao || location.name.split(",")[0]}`;
     ctx.font = '700 10.5px "JetBrains Mono", monospace';
-    const tw = ctx.measureText(tag).width + 10;
-    ctx.fillStyle = "rgba(11, 14, 20, 0.9)";
-    ctx.fillRect(q.x + 14, q.y - 9, tw, 18);
+    ctx.fillStyle = "rgba(11, 14, 20, 0.92)";
+    ctx.fillRect(q.x + 14, q.y - 9, qTw, 18);
     ctx.strokeStyle = okColor;
     ctx.lineWidth = 1;
-    ctx.strokeRect(q.x + 14, q.y - 9, tw, 18);
+    ctx.strokeRect(q.x + 14, q.y - 9, qTw, 18);
     ctx.fillStyle = okColor;
-    ctx.fillText(tag, q.x + 19, q.y + 3.5);
+    ctx.fillText(qTag, q.x + 19, q.y + 3.5);
     ctx.restore();
-  }, [location, synoptic, layers, units, probe]);
+  }, [location, synoptic, layers, units, probe, isForecastMode]);
 
   renderOverlayRef.current = renderOverlay;
 
@@ -1255,11 +1368,19 @@ export const SynopticMap: React.FC<Props> = ({
     ZOOM_PRESETS[0]
   );
 
+  const validStamp = synoptic?.valid_time
+    ? new Date(synoptic.valid_time).toUTCString().slice(5, 22).toUpperCase() + "Z"
+    : "";
+
   const gridBadgeText = synoptic
     ? mesoLoading
-      ? "SLICING GRID..."
+      ? forecastHour > 0
+        ? `LOADING GFS +${String(forecastHour).padStart(2, "0")}h...`
+        : "SLICING GRID..."
       : synoptic.data_source === "gfs_0p25_global"
-      ? `GFS 0.25° ${synoptic.gfs_cycle_short || "LIVE"} · ${synoptic.isobar_step_hpa ?? 4} hPa`
+      ? `GFS 0.25° ${synoptic.gfs_cycle_short || "LIVE"}${
+          forecastHour > 0 ? ` +${String(forecastHour).padStart(2, "0")}h` : ""
+        } · ${synoptic.isobar_step_hpa ?? 4} hPa`
       : isMesoActive
       ? `MESO GRID · ${synoptic.grid_points ?? 143}-PT · ${synoptic.isobar_step_hpa ?? 2} hPa`
       : `HD ${synoptic.grid_points ?? 221}-PT · ${synoptic.isobar_step_hpa ?? 4} hPa`
@@ -1448,7 +1569,7 @@ export const SynopticMap: React.FC<Props> = ({
             className="map-tooltip"
             style={{
               left: 7,
-              bottom: 44,
+              bottom: 74,
               top: "auto",
               pointerEvents: "auto",
               borderColor: "var(--warn)",
@@ -1518,6 +1639,100 @@ export const SynopticMap: React.FC<Props> = ({
             )}
           </div>
         )}
+
+        {/* GFS Global Forecast Time Scrubber Bar */}
+        <div
+          style={{
+            position: "absolute",
+            left: 7,
+            right: 7,
+            bottom: 39,
+            zIndex: 10,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "3px 8px",
+            background: "color-mix(in srgb, var(--bg) 88%, transparent)",
+            border: `1px solid ${isForecastMode ? "var(--warn)" : "var(--border)"}`,
+            borderRadius: "var(--radius-btn)",
+            backdropFilter: "blur(6px)",
+            fontSize: 10,
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+            <button
+              className={`bracket-btn ${fhrPlaying ? "ok-active" : ""}`}
+              onClick={() => setFhrPlaying((p) => !p)}
+              title="Animate NOAA GFS 0.25° global synoptic forecast (NOW to +72h)"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 3,
+                padding: "1px 6px",
+                fontSize: 10,
+              }}
+            >
+              {fhrPlaying ? <Pause size={9} /> : <Play size={9} />}
+              GFS FCST
+            </button>
+            {availableFhrs.map((h) => {
+              const active = forecastHour === h;
+              const isCached = cachedFhrs.has(h);
+              return (
+                <button
+                  key={h}
+                  className={`bracket-btn ${active ? (h === 0 ? "ok-active" : "active") : ""}`}
+                  onClick={() => {
+                    setFhrPlaying(false);
+                    setForecastHour(h);
+                  }}
+                  title={
+                    h === 0
+                      ? "Current GFS 0.25° Analysis + Live Radar & METARs"
+                      : `Scrub to GFS +${h}h global forecast${isCached ? " (cached locally)" : " (downloads ~3.5 MB once)"}`
+                  }
+                  style={{
+                    padding: "1px 6px",
+                    fontSize: 10,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 3,
+                    borderColor: active && h > 0 ? "var(--warn)" : undefined,
+                    color: active && h > 0 ? "var(--warn)" : undefined,
+                  }}
+                >
+                  {h === 0 ? "NOW" : `+${String(h).padStart(2, "0")}h`}
+                  {isCached && (
+                    <span
+                      style={{
+                        width: 4,
+                        height: 4,
+                        borderRadius: "50%",
+                        background: active ? "currentColor" : "var(--ok)",
+                        opacity: 0.85,
+                      }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-soft)" }}>
+            {isForecastMode && (
+              <span style={{ color: "var(--warn)", fontWeight: 700 }}>
+                FCST MODE · LIVE RADAR/METAR PAUSED
+              </span>
+            )}
+            {validStamp && (
+              <span style={{ color: isForecastMode ? "var(--text-value)" : "var(--text-dim)" }}>
+                VALID: <strong>{validStamp}</strong>
+              </span>
+            )}
+          </div>
+        </div>
 
         {/* Bottom Floating Telemetry Strip */}
         <div className="map-overlay-bottom">

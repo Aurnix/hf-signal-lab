@@ -32,7 +32,8 @@ export const api = {
     lonMin: number,
     lonMax: number,
     zoom: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    fhr = 0
   ) => {
     const qs = new URLSearchParams({
       lat_min: latMin.toFixed(4),
@@ -40,6 +41,7 @@ export const api = {
       lon_min: lonMin.toFixed(4),
       lon_max: lonMax.toFixed(4),
       zoom: zoom.toFixed(2),
+      fhr: String(fhr),
     });
     return jsonReq<SynopticPayload>(`/api/synoptic/viewport?${qs.toString()}`, {
       signal,

@@ -528,9 +528,13 @@ def _find_pressure_centers(
     grid: list[list[float]],
     min_prominence: float = 0.35,
 ) -> list[dict[str, Any]]:
-    """Detect local High (H) and Low (L) pressure centers in the 2D MSLP grid."""
+    """Detect well-spaced High (H) and Low (L) pressure centers in the 2D MSLP grid."""
     ny, nx = len(lats), len(lons)
-    centers: list[dict[str, Any]] = []
+    lat_span = abs(lats[-1] - lats[0]) if ny > 1 else 10.0
+    lon_span = abs(lons[-1] - lons[0]) if nx > 1 else 10.0
+    min_sep = max(5.5, min(14.0, max(lat_span, lon_span) * 0.14))
+
+    candidates: list[tuple[float, dict[str, Any]]] = []
     for j in range(1, ny - 1):
         for i in range(1, nx - 1):
             val = grid[j][i]
@@ -540,29 +544,56 @@ def _find_pressure_centers(
                 for di in (-1, 0, 1)
                 if not (dj == 0 and di == 0)
             ]
-            if val > max(nbrs) + min_prominence and val >= 1014.0:
-                centers.append(
-                    {"type": "H", "lat": round(lats[j], 2), "lon": round(lons[i], 2), "hpa": round(val, 1)}
+            if val > max(nbrs) + min_prominence and val >= 1016.0:
+                strength = val - 1013.2
+                candidates.append(
+                    (
+                        strength,
+                        {"type": "H", "lat": round(lats[j], 2), "lon": round(lons[i], 2), "hpa": round(val, 1)},
+                    )
                 )
-            elif val < min(nbrs) - min_prominence and val <= 1014.0:
-                centers.append(
-                    {"type": "L", "lat": round(lats[j], 2), "lon": round(lons[i], 2), "hpa": round(val, 1)}
+            elif val < min(nbrs) - min_prominence and val <= 1010.0:
+                strength = 1013.2 - val
+                candidates.append(
+                    (
+                        strength,
+                        {"type": "L", "lat": round(lats[j], 2), "lon": round(lons[i], 2), "hpa": round(val, 1)},
+                    )
                 )
 
-    # Fallback: always highlight regional highest H and lowest L if synoptic gradient is broad
+    # Sort strongest extrema first and enforce minimum geographic separation so H/L never overlap
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    centers: list[dict[str, Any]] = []
+    for _, cand in candidates:
+        if any(
+            math.hypot(cand["lat"] - c["lat"], cand["lon"] - c["lon"]) < min_sep
+            for c in centers
+        ):
+            continue
+        centers.append(cand)
+        if len(centers) >= 6:
+            break
+
+    # Fallback: highlight dominant regional H or L if none met strict interior prominence
     if not any(c["type"] == "H" for c in centers):
         best = max(
-            ((grid[j][i], lats[j], lons[i]) for j in range(ny) for i in range(nx)),
+            ((grid[j][i], lats[j], lons[i]) for j in range(1, ny - 1) for i in range(1, nx - 1)),
             key=lambda x: x[0],
+            default=(0.0, 0.0, 0.0),
         )
-        if best[0] >= 1015.0:
+        if best[0] >= 1016.0 and not any(
+            math.hypot(best[1] - c["lat"], best[2] - c["lon"]) < min_sep * 0.7 for c in centers
+        ):
             centers.append({"type": "H", "lat": round(best[1], 2), "lon": round(best[2], 2), "hpa": round(best[0], 1)})
     if not any(c["type"] == "L" for c in centers):
         low = min(
-            ((grid[j][i], lats[j], lons[i]) for j in range(ny) for i in range(nx)),
+            ((grid[j][i], lats[j], lons[i]) for j in range(1, ny - 1) for i in range(1, nx - 1)),
             key=lambda x: x[0],
+            default=(9999.0, 0.0, 0.0),
         )
-        if low[0] <= 1013.0:
+        if low[0] <= 1010.0 and not any(
+            math.hypot(low[1] - c["lat"], low[2] - c["lon"]) < min_sep * 0.7 for c in centers
+        ):
             centers.append({"type": "L", "lat": round(low[1], 2), "lon": round(low[2], 2), "hpa": round(low[0], 1)})
 
     return centers[:6]
@@ -576,14 +607,19 @@ def _derive_baroclinic_fronts(
     v_grid: list[list[float]],
     centers: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Derive approximate cold/warm frontal boundaries along strongest real thermal advection gradients."""
+    """Derive spatially contiguous cold/warm frontal arcs along strong real thermal advection troughs."""
     ny, nx = len(lats), len(lons)
     if ny < 3 or nx < 3:
         return []
     lat_span = abs(lats[-1] - lats[0])
     lon_span = abs(lons[-1] - lons[0])
-    if max(lat_span, lon_span) < 6.0:
+    max_span = max(lat_span, lon_span)
+    # Fronts are synoptic-scale features (meaningful between 6° and 85° spans)
+    if max_span < 6.0 or max_span > 85.0:
         return []
+
+    cell_d = math.hypot(lat_span / max(1, ny - 1), lon_span / max(1, nx - 1))
+    link_radius = cell_d * 2.2
 
     cold_pts: list[tuple[float, float, float]] = []
     warm_pts: list[tuple[float, float, float]] = []
@@ -593,35 +629,81 @@ def _derive_baroclinic_fronts(
             dtdx = (temp_grid[j][i + 1] - temp_grid[j][i - 1]) / max(1e-3, abs(lons[i + 1] - lons[i - 1]))
             dtdy = (temp_grid[j + 1][i] - temp_grid[j - 1][i]) / max(1e-3, abs(lats[j + 1] - lats[j - 1]))
             grad = math.hypot(dtdx, dtdy)
-            if grad < 0.35:
+            if grad < 0.42:
                 continue
-            # Thermal advection: -V · ∇T (negative = cold advection, positive = warm advection)
             adv = -(u_grid[j][i] * dtdx + v_grid[j][i] * dtdy)
-            if adv < -2.0:
+            if adv < -2.6:
                 cold_pts.append((lons[i], lats[j], abs(adv)))
-            elif adv > 2.0:
+            elif adv > 2.6:
                 warm_pts.append((lons[i], lats[j], abs(adv)))
 
-    fronts: list[dict[str, Any]] = []
-    lows = [c for c in centers if c["type"] == "L"]
-    anchor = (lows[0]["lon"], lows[0]["lat"]) if lows else None
-
-    for ftype, pts in (("cold", cold_pts), ("warm", warm_pts)):
+    def _build_contiguous_chain(pts: list[tuple[float, float, float]]) -> list[list[float]]:
         if len(pts) < 3:
-            continue
-        pts.sort(key=lambda p: p[2], reverse=True)
-        top = pts[:6]
-        # Order southwest->northeast or west->east into a coherent frontal arc
-        top.sort(key=lambda p: (p[0] + 0.5 * p[1]))
-        coords = _dedupe_consecutive([[round(p[0], 2), round(p[1], 2)] for p in top])
-        if anchor and coords:
-            ax, ay = round(anchor[0], 2), round(anchor[1], 2)
-            if ftype == "cold" and math.hypot(coords[-1][0] - ax, coords[-1][1] - ay) < 15.0:
-                if coords[-1] != [ax, ay]:
-                    coords.append([ax, ay])
-            elif ftype == "warm" and math.hypot(coords[0][0] - ax, coords[0][1] - ay) < 15.0:
-                if coords[0] != [ax, ay]:
-                    coords.insert(0, [ax, ay])
+            return []
+        # Seed chain at the strongest baroclinic point and grow smoothly via nearest unused neighbor
+        pts_sorted = sorted(pts, key=lambda p: p[2], reverse=True)[:18]
+        used = [False] * len(pts_sorted)
+        used[0] = True
+        chain: list[tuple[float, float]] = [(pts_sorted[0][0], pts_sorted[0][1])]
+
+        for _ in range(7):
+            # Try extending from either end of the chain, preferring forward progression without sharp reversals
+            best_choice: tuple[float, int, bool] | None = None
+            for idx, (px, py, _strength) in enumerate(pts_sorted):
+                if used[idx]:
+                    continue
+                d_tail = math.hypot(px - chain[-1][0], py - chain[-1][1])
+                if d_tail <= link_radius:
+                    if len(chain) >= 2:
+                        vx, vy = chain[-1][0] - chain[-2][0], chain[-1][1] - chain[-2][1]
+                        wx, wy = px - chain[-1][0], py - chain[-1][1]
+                        dot = vx * wx + vy * wy
+                        if dot < 0:
+                            d_tail = 1e9  # prevent tight hook/reversal
+                    if d_tail <= link_radius and (best_choice is None or d_tail < best_choice[0]):
+                        best_choice = (d_tail, idx, True)
+
+                d_head = math.hypot(px - chain[0][0], py - chain[0][1])
+                if d_head <= link_radius:
+                    if len(chain) >= 2:
+                        vx, vy = chain[0][0] - chain[1][0], chain[0][1] - chain[1][1]
+                        wx, wy = px - chain[0][0], py - chain[0][1]
+                        dot = vx * wx + vy * wy
+                        if dot < 0:
+                            d_head = 1e9
+                    if d_head <= link_radius and (best_choice is None or d_head < best_choice[0]):
+                        best_choice = (d_head, idx, False)
+
+            if best_choice is None:
+                break
+            _, pick_idx, at_tail = best_choice
+            used[pick_idx] = True
+            pt = (pts_sorted[pick_idx][0], pts_sorted[pick_idx][1])
+            if at_tail:
+                chain.append(pt)
+            else:
+                chain.insert(0, pt)
+
+        if len(chain) < 3:
+            return []
+        # Orient west->east / southwest->northeast so front pips point consistently equatorward/poleward
+        if chain[0][0] > chain[-1][0]:
+            chain.reverse()
+        raw = _dedupe_consecutive([[round(p[0], 2), round(p[1], 2)] for p in chain])
+        if len(raw) >= 4:
+            smooth = [raw[0]]
+            for k in range(len(raw) - 1):
+                x0, y0 = raw[k]
+                x1, y1 = raw[k + 1]
+                smooth.append([round(0.75 * x0 + 0.25 * x1, 2), round(0.75 * y0 + 0.25 * y1, 2)])
+                smooth.append([round(0.25 * x0 + 0.75 * x1, 2), round(0.25 * y0 + 0.75 * y1, 2)])
+            smooth.append(raw[-1])
+            raw = _dedupe_consecutive(smooth)
+        return raw if len(raw) >= 3 else []
+
+    fronts: list[dict[str, Any]] = []
+    for ftype, pts in (("cold", cold_pts), ("warm", warm_pts)):
+        coords = _build_contiguous_chain(pts)
         if len(coords) >= 3:
             fronts.append({"type": ftype, "coordinates": coords})
     return fronts
@@ -1046,24 +1128,28 @@ async def _build_from_gfs_global(
     metar_dlon: float,
     metar_prefix: str,
     derive_fronts: bool,
+    include_live_metars: bool = True,
     client: httpx.AsyncClient,
 ) -> dict[str, Any]:
     """Slice global 0.25° NOAA GFS arrays locally (<15ms, zero rate limits) + merge live radar & METARs."""
-    rv_res, metar_res = await asyncio.gather(
-        fetch_rainviewer_manifest(client),
-        fetch_bbox_metars(
-            lat_min,
-            lon_min,
-            lat_max,
-            lon_max,
-            client,
-            max_stations=metar_max,
-            min_dlat=metar_dlat,
-            min_dlon=metar_dlon,
-            cache_prefix=metar_prefix,
-        ),
-        return_exceptions=True,
-    )
+    tasks: list[Any] = [fetch_rainviewer_manifest(client)]
+    if include_live_metars:
+        tasks.append(
+            fetch_bbox_metars(
+                lat_min,
+                lon_min,
+                lat_max,
+                lon_max,
+                client,
+                max_stations=metar_max,
+                min_dlat=metar_dlat,
+                min_dlon=metar_dlon,
+                cache_prefix=metar_prefix,
+            )
+        )
+    res = await asyncio.gather(*tasks, return_exceptions=True)
+    rv_res = res[0]
+    metar_res = res[1] if len(res) > 1 else []
     rv_payload = rv_res if isinstance(rv_res, dict) else _empty_rainviewer()
     if "nexrad_hd_tile_url" not in rv_payload:
         rv_payload = {**rv_payload, "nexrad_hd_tile_url": NEXRAD_HD_TILE_URL}
@@ -1149,6 +1235,10 @@ async def _build_from_gfs_global(
         "data_source": "gfs_0p25_global",
         "gfs_cycle": sl["cycle_label"],
         "gfs_cycle_short": sl["cycle_short"],
+        "forecast_hour": sl["fhr"],
+        "valid_time": sl["valid_time"],
+        "available_fhrs": list(gfs_global.AVAILABLE_FHRS),
+        "cached_fhrs": gfs_global.get_cached_fhrs(),
         "grid_resolution": f"GFS 0.25° ({sl['cycle_short']})",
         "grid_points": sl["native_points"],
         "isobar_step_hpa": step_hpa,
@@ -1272,85 +1362,111 @@ async def get_synoptic_viewport(
     lon_min: float,
     lon_max: float,
     zoom: float = 6.0,
+    fhr: int = 0,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Fetch a 11x13 (143-pt) mesoscale synoptic grid tailored to any zoomed/panned map viewport."""
+    """Slice global 0.25° GFS (with forecast hour fhr) or fetch Open-Meteo mesoscale grid for ANY viewport."""
     if lat_max < lat_min:
         lat_min, lat_max = lat_max, lat_min
     if lon_max < lon_min:
-        # Handle antimeridian wrap when eastern bound wrapped around 180 -> -180
         if (lon_min - lon_max) > 180.0:
             lon_max += 360.0
         else:
             lon_min, lon_max = lon_max, lon_min
 
+    fhr_norm = gfs_global.normalize_fhr(fhr)
     raw_lat_span = max(0.0, lat_max - lat_min)
     raw_lon_span = max(0.0, lon_max - lon_min)
     step_hpa = _choose_isobar_step(raw_lat_span, raw_lon_span)
-
-    # Ensure sensible minimum & maximum spans for the 11x13 mesoscale grid
     c_lat = 0.5 * (lat_min + lat_max)
     c_lon = 0.5 * (lon_min + lon_max)
-    lat_span = max(0.6, min(60.0, raw_lat_span))
-    lon_span = max(0.6, min(90.0, raw_lon_span))
-
-    # Slight 8% padding so isobars run smoothly past viewport edges
-    pad_lat = lat_span * 0.08
-    pad_lon = lon_span * 0.08
-    q_lat_min = max(-78.0, c_lat - 0.5 * lat_span - pad_lat)
-    q_lat_max = min(78.0, c_lat + 0.5 * lat_span + pad_lat)
-    q_lon_min = c_lon - 0.5 * lon_span - pad_lon
-    q_lon_max = c_lon + 0.5 * lon_span + pad_lon
-
-    if (q_lat_max - q_lat_min) < 0.6:
-        q_lat_min = max(-78.0, c_lat - 0.3)
-        q_lat_max = min(78.0, c_lat + 0.3)
-
-    # Quantize viewport bounds for cache reuse across tiny pans
     ref_span = max(raw_lat_span, raw_lon_span)
-    derive_fronts = ref_span >= 6.0
-    quant = 1.0 if ref_span > 16.0 else 0.5 if ref_span >= 6.0 else 0.2 if ref_span >= 2.0 else 0.1
+    derive_fronts = 6.0 <= ref_span <= 85.0
 
-    def _q(val: float) -> float:
-        return round(round(val / quant) * quant, 2)
-
-    cache_key = f"synvp:{_q(q_lat_min)}:{_q(q_lat_max)}:{_q(q_lon_min)}:{_q(q_lon_max)}:{step_hpa}"
-    cached = _cache_get(cache_key, 360.0)
-    if cached is not None:
-        return {**cached, "grayline": grayline_terminator()}
-
-    if zoom >= 8.5 or ref_span < 5.0:
-        metar_max, metar_dlat, metar_dlon = 60, 0.08, 0.10
-    elif zoom >= 6.5 or ref_span < 12.0:
-        metar_max, metar_dlat, metar_dlon = 60, 0.25, 0.35
-    else:
-        metar_max, metar_dlat, metar_dlon = 48, 0.65, 0.90
-
+    # Fast path: local NOAA GFS 0.25° global grid supports FULL worldwide viewports up to 350° x 156°!
     close_client = client is None
     if client is None:
         client = httpx.AsyncClient(timeout=14.0, headers=HEADERS)
     try:
         if USE_GLOBAL_GFS:
-            gfs_state = await gfs_global.ensure_global_gfs(client)
+            gfs_state = await gfs_global.ensure_global_gfs(client, fhr=fhr_norm)
             if gfs_state is not None:
+                g_lat_span = max(0.6, min(156.0, raw_lat_span))
+                g_lon_span = max(0.6, min(350.0, raw_lon_span))
+                g_pad_lat = min(6.0, g_lat_span * 0.08)
+                g_pad_lon = min(10.0, g_lon_span * 0.08)
+                g_lat_min = max(-80.0, c_lat - 0.5 * g_lat_span - g_pad_lat)
+                g_lat_max = min(80.0, c_lat + 0.5 * g_lat_span + g_pad_lat)
+                g_lon_min = c_lon - 0.5 * g_lon_span - g_pad_lon
+                g_lon_max = c_lon + 0.5 * g_lon_span + g_pad_lon
+
+                # Denser barb field on wide hemispheric/global zoom so the whole screen has uniform barbs
+                if ref_span > 80.0:
+                    barb_ny, barb_nx = 15, 25
+                    metar_max, metar_dlat, metar_dlon = 56, 2.2, 3.2
+                elif ref_span > 35.0:
+                    barb_ny, barb_nx = 14, 20
+                    metar_max, metar_dlat, metar_dlon = 52, 1.3, 1.8
+                elif zoom >= 8.5 or ref_span < 5.0:
+                    barb_ny, barb_nx = 11, 13
+                    metar_max, metar_dlat, metar_dlon = 60, 0.08, 0.10
+                elif zoom >= 6.5 or ref_span < 12.0:
+                    barb_ny, barb_nx = 11, 13
+                    metar_max, metar_dlat, metar_dlon = 60, 0.25, 0.35
+                else:
+                    barb_ny, barb_nx = 12, 16
+                    metar_max, metar_dlat, metar_dlon = 48, 0.65, 0.90
+
                 return await _build_from_gfs_global(
                     gfs_state,
                     center_lat=c_lat,
                     center_lon=((c_lon + 180.0) % 360.0) - 180.0,
-                    lat_min=q_lat_min,
-                    lat_max=q_lat_max,
-                    lon_min=q_lon_min,
-                    lon_max=q_lon_max,
-                    barb_ny=11,
-                    barb_nx=13,
+                    lat_min=g_lat_min,
+                    lat_max=g_lat_max,
+                    lon_min=g_lon_min,
+                    lon_max=g_lon_max,
+                    barb_ny=barb_ny,
+                    barb_nx=barb_nx,
                     step_hpa=step_hpa,
                     metar_max=metar_max,
                     metar_dlat=metar_dlat,
                     metar_dlon=metar_dlon,
                     metar_prefix="vmetar",
                     derive_fronts=derive_fronts,
+                    include_live_metars=(fhr_norm == 0),
                     client=client,
                 )
+
+        # Open-Meteo fallback path (clamped to regional spans to respect batch budgets)
+        lat_span = max(0.6, min(60.0, raw_lat_span))
+        lon_span = max(0.6, min(90.0, raw_lon_span))
+        pad_lat = lat_span * 0.08
+        pad_lon = lon_span * 0.08
+        q_lat_min = max(-78.0, c_lat - 0.5 * lat_span - pad_lat)
+        q_lat_max = min(78.0, c_lat + 0.5 * lat_span + pad_lat)
+        q_lon_min = c_lon - 0.5 * lon_span - pad_lon
+        q_lon_max = c_lon + 0.5 * lon_span + pad_lon
+
+        if (q_lat_max - q_lat_min) < 0.6:
+            q_lat_min = max(-78.0, c_lat - 0.3)
+            q_lat_max = min(78.0, c_lat + 0.3)
+
+        quant = 1.0 if ref_span > 16.0 else 0.5 if ref_span >= 6.0 else 0.2 if ref_span >= 2.0 else 0.1
+
+        def _q(val: float) -> float:
+            return round(round(val / quant) * quant, 2)
+
+        cache_key = f"synvp:{_q(q_lat_min)}:{_q(q_lat_max)}:{_q(q_lon_min)}:{_q(q_lon_max)}:{step_hpa}"
+        cached = _cache_get(cache_key, 360.0)
+        if cached is not None:
+            return {**cached, "grayline": grayline_terminator()}
+
+        if zoom >= 8.5 or ref_span < 5.0:
+            metar_max, metar_dlat, metar_dlon = 60, 0.08, 0.10
+        elif zoom >= 6.5 or ref_span < 12.0:
+            metar_max, metar_dlat, metar_dlon = 60, 0.25, 0.35
+        else:
+            metar_max, metar_dlat, metar_dlon = 48, 0.65, 0.90
 
         # Check Open-Meteo 60s coord budget & 429 cooldown before hammering upstream
         recent_coords = _om_recent_coords()

@@ -228,8 +228,9 @@ async def synoptic_viewport(
     lon_min: float = Query(..., ge=-360.0, le=360.0),
     lon_max: float = Query(..., ge=-360.0, le=360.0),
     zoom: float = Query(default=6.0, ge=1.0, le=20.0),
+    fhr: int = Query(default=0, ge=0, le=120),
 ) -> dict[str, Any]:
-    """Fetch a high-res 11x13 mesoscale synoptic grid tailored to the current map viewport."""
+    """Slice global GFS 0.25° (at forecast hour fhr) or Open-Meteo grid for the current map viewport."""
     async with _use_http_client(request) as client:
         return await get_synoptic_viewport(
             lat_min=lat_min,
@@ -237,6 +238,7 @@ async def synoptic_viewport(
             lon_min=lon_min,
             lon_max=lon_max,
             zoom=zoom,
+            fhr=fhr,
             client=client,
         )
 
