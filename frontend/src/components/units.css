@@ -1,0 +1,50 @@
+.unit-launch span:first-of-type { display: none; }
+@media (max-width: 1350px) {
+  .unit-launch span:first-of-type { display: inline; }
+  .unit-launch span:last-child { display: none; }
+}
+.unit-dialog {
+  width: min(590px, 95vw);
+  max-height: 92dvh;
+  margin: auto;
+  padding: 0;
+  color: var(--text-value);
+  background: var(--panel, var(--bg));
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: 0 14px 50px #0008;
+  font: 12px/1.4 var(--font-mono);
+  white-space: normal;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.unit-dialog::backdrop { background: #0009; }
+.unit-dialog[open] { display: flex; flex-direction: column; }
+.unit-title, .unit-actions, .unit-presets { display: flex; align-items: center; gap: 8px; }
+.unit-title, .unit-actions { padding: 10px 16px; background: var(--bg); }
+.unit-title h2 { font-size: 14px; margin: 0 auto 0 0; }
+.unit-title svg, .unit-presets strong { color: var(--accent); }
+.unit-actions { justify-content: flex-end; border-top: 1px solid var(--border-strong); }
+.unit-dialog .chrome-btn { height: 29px; padding: 0 11px; }
+.unit-body { overflow: auto; padding: 14px 16px; }
+.unit-presets { flex-wrap: wrap; margin-bottom: 15px; }
+.unit-presets [aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
+.unit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(226px,100%),1fr)); gap: 12px 18px; }
+.unit-grid fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.unit-grid legend { margin-bottom: 4px; color: var(--text-soft); padding: 0; }
+.unit-grid fieldset > div { display: flex; gap: 3px; }
+.unit-grid label { position: relative; flex: 1; cursor: pointer; }
+.unit-grid input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.unit-grid span {
+  display: block; padding: 6px 0; text-align: center; border-radius: var(--radius-btn);
+  border: 1px solid var(--btn-border); color: var(--text-value); background: var(--btn);
+}
+.unit-grid input:checked + span {
+  color: var(--accent); border-color: var(--accent); font-weight: 700;
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+}
+.unit-grid input:focus-visible + span { outline: 2px solid var(--text-value); outline-offset: 1px; }
+.unit-grid label:hover span { border-color: var(--text-value); }
+.unit-body p { color: var(--text-soft); font-size: 11px; margin: 14px 0 0; }
+.unit-body [role=alert] { color: var(--err); }

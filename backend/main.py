@@ -20,6 +20,7 @@ from .providers.config_store import (
     add_location,
     get_active_location,
     load_config,
+    valid_units,
     remove_location,
     save_config,
 )
@@ -41,6 +42,7 @@ from .providers.offline_geo import (
     get_offline_coastlines_geojson,
     get_offline_readiness,
     prestage_for_offgrid,
+    retry_missing_hours,
 )
 from .providers.pws import (
     clear_latest_pws,
@@ -143,7 +145,7 @@ class WxBundleIngestRequest(BaseModel):
     from_callsign: str = Field(default="HF-PEER", max_length=24)
     freq_hz: int | None = Field(default=None, ge=100_000, le=500_000_000)
     mode: str = Field(default="IMPORT", max_length=40)
-    origin: Literal["import", "local_weather"] = "import"
+    origin: Literal["import", "local_weather", "simulation"] = "import"
     snr_db: float | None = Field(default=None, ge=-30.0, le=60.0)
     station_name: str | None = None
 
@@ -182,6 +184,12 @@ class RouteWeatherRequest(BaseModel):
     waypoints: list[RouteWaypointIn] = Field(..., min_length=2, max_length=16)
     speed_kt: float = Field(default=8.0, ge=1.0, le=80.0)
     departure_utc: str | None = None
+
+
+class RetryHoursRequest(BaseModel):
+    model: Literal["gfs", "hrrr"]
+    cycle_utc: str | None = Field(max_length=20)
+    fhrs: list[int] = Field(min_length=1, max_length=8)
 
 
 class PrestageRequest(BaseModel):
@@ -488,7 +496,11 @@ async def patch_config(request: Request) -> dict[str, Any]:
     if not isinstance(patch, dict):
         raise HTTPException(status_code=400, detail="Expected JSON object")
     cfg = load_config()
-    for key in ("callsign", "theme_id", "units", "forecast_model", "active_location_id"):
+    if "units" in patch:
+        if not valid_units(patch["units"]):
+            raise HTTPException(status_code=400, detail="Invalid display units")
+        cfg["units"] = patch["units"]
+    for key in ("callsign", "theme_id", "forecast_model", "active_location_id"):
         if key in patch:
             if not isinstance(patch[key], str):
                 raise HTTPException(status_code=400, detail=f"Field '{key}' must be a string")
@@ -591,7 +603,7 @@ async def pws_simulate(request: Request) -> dict[str, Any]:
         "tempinf": body.get("tempinf", 69.8),
         "humidityin": body.get("humidityin", 41),
     }
-    reading = ingest_ecowitt_payload(sample, station_name=name)
+    reading = ingest_ecowitt_payload(sample, station_name=name, simulated=True)
     pws_cfg["enabled"] = True
     save_config(cfg)
     return {"status": "ok", "reading": reading, "config": cfg}
@@ -828,6 +840,15 @@ async def geo_graticule(step: int = Query(default=15, ge=5, le=45)) -> dict[str,
 @app.get("/api/offline/readiness")
 async def offline_readiness() -> dict[str, Any]:
     return get_offline_readiness()
+
+
+@app.post("/api/offline/retry")
+async def offline_retry(request: Request, body: RetryHoursRequest) -> dict[str, Any]:
+    async with _use_http_client(request) as client:
+        try:
+            return await retry_missing_hours(client, body.model, body.cycle_utc, body.fhrs)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/offline/prestage")

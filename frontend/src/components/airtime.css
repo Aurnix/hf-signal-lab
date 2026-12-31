@@ -1,4 +1,5 @@
 .airtime {
+  container-type: inline-size;
   display: grid;
   gap: 7px;
   padding: 9px;
@@ -14,7 +15,14 @@
 .airtime small { font-size: 10px; }
 .airtime-row { display: flex; align-items: center; justify-content: space-between; gap: 2px 6px; flex-wrap: wrap; }
 .airtime-row:first-child { color: var(--text-value); }
-.airtime-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(60px, .55fr); gap: 6px; }
+.airtime-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(58px, .55fr) minmax(70px, .65fr); gap: 6px; }
+.airtime-sample { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.airtime-use { display: inline-flex; gap: 5px; align-items: center; }
+.airtime-use input { margin: 0; accent-color: var(--accent); }
+@container (max-width: 260px) {
+  .airtime-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .airtime-controls:not(.airtime-sample) label:first-child { grid-column: 1 / -1; }
+}
 .airtime-controls label { display: grid; gap: 2px; min-width: 0; font-size: 10px; }
 .airtime-controls :is(input, select) { width: 100%; min-width: 0; height: 24px; padding: 2px 4px; font-size: 11px; }
 .airtime-track { height: 4px; overflow: hidden; border-radius: 2px; background: var(--border); }

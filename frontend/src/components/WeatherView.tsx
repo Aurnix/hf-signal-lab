@@ -1,9 +1,10 @@
+import { display, fmtDistance, fmtCeiling } from "../units";
 import { useInbox } from "../inboxContext";
 import { PacketInbox } from "./PacketInbox";
 import { chartTime, matchesPoint, modelRun, frameHours } from "../mapForecast";
 import { Divider, WeatherLayout, type Desk } from "./WeatherLayout";
 import { useWorkspaceState } from "../workspace";
-import { alertStatus, feedSummary, marineSafety } from "../feeds";
+import { alertStatus, feedSummary, marineSafety, packetLabel, simulatedPws } from "../feeds";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Compass, FileText, Plus, Radio, Search, Tv, Waves, X } from "lucide-react";
 import { fmtBaro, fmtFreqMHz, fmtTemp, fmtVis, fmtWind } from "../api";
@@ -107,7 +108,7 @@ function formatSst(
   sstC: number | null | undefined,
   units: UnitSystem
 ): string {
-  if (units === "imperial") {
+  if (display(units).temperature === "°F") {
     if (sstF != null) return `${sstF.toFixed(1)}°F`;
     if (sstC != null) return `${((sstC * 9) / 5 + 32).toFixed(1)}°F`;
     return "—";
@@ -118,12 +119,7 @@ function formatSst(
 }
 
 function formatBuoyDistance(buoy: MarineBuoy, units: UnitSystem): string {
-  if (units === "metric") {
-    const km = buoy.distance_km ?? (buoy.distance_nm != null ? buoy.distance_nm * 1.852 : null);
-    return km != null ? `${km.toFixed(1)} km` : "—";
-  }
-  const nm = buoy.distance_nm ?? (buoy.distance_km != null ? buoy.distance_km * 0.539957 : null);
-  return nm != null ? `${nm.toFixed(1)} nm` : "—";
+  return fmtDistance(buoy.distance_km ?? (buoy.distance_nm != null ? buoy.distance_nm * 1.852 : null), units);
 }
 
 function formatTideTimeUtc(iso: string | undefined): string {
@@ -142,7 +138,7 @@ function formatWaveHeight(
   m: number | null | undefined,
   units: UnitSystem
 ): string {
-  if (units === "metric") {
+  if (display(units).height === "m") {
     if (m != null) return `${m.toFixed(1)} m`;
     if (ft != null) return `${(ft * 0.3048).toFixed(1)} m`;
     return "—";
@@ -273,12 +269,7 @@ function buildMarineInspectorText(
   if (buoys.length) {
     lines.push(`OFFSHORE NDBC BUOYS (${buoys.length})`);
     for (const b of buoys) {
-      const wind =
-        b.wind_kt != null
-          ? `${b.wind_dir_card || ""} ${Math.round(b.wind_kt)}${
-              b.gust_kt != null ? ` G${Math.round(b.gust_kt)}` : ""
-            } kt`.trim()
-          : "—";
+      const wind = fmtWind(b.wind_dir_card || "", b.wind_kt, b.gust_kt, null, null, units);
       const wave =
         b.wave_ft != null || b.wave_m != null
           ? `${formatWaveHeight(b.wave_ft, b.wave_m, units)}${
@@ -289,7 +280,7 @@ function buildMarineInspectorText(
         b.water_temp_f != null || b.water_temp_c != null
           ? formatSst(b.water_temp_f, b.water_temp_c, units)
           : "—";
-      const pres = b.pressure_hpa != null ? `${b.pressure_hpa.toFixed(1)} hPa` : "—";
+      const pres = fmtBaro(b.pressure_hpa, null, units);
       lines.push(
         `  ${b.station_id.padEnd(7)} ${formatBuoyDistance(b, units).padStart(8)}  WIND ${wind.padEnd(12)}  WAVE ${wave.padEnd(14)}  SST ${wtmp.padEnd(7)}  ${pres}${
           b.obs_time ? `  (${formatTideFullUtc(b.obs_time)})` : ""
@@ -301,17 +292,17 @@ function buildMarineInspectorText(
 
   if (marine.tides) {
     lines.push(
-      `NOAA TIDES — ${marine.tides.station_name} (${marine.tides.station_id}) · ${marine.tides.distance_km.toFixed(1)} km · Datum ${marine.tides.datum}`
+      `NOAA TIDES — ${marine.tides.station_name} (${marine.tides.station_id}) · ${fmtDistance(marine.tides.distance_km, units)} · Datum ${marine.tides.datum}`
     );
     if (marine.tides.predictions.length) {
       for (const p of marine.tides.predictions) {
         const label = p.type === "H" ? "▲ HIGH" : "▼ LOW ";
         const h =
-          units === "metric"
+          display(units).height === "m"
             ? `${p.height_m.toFixed(2)} m`
             : `${p.height_ft.toFixed(2)} ft`;
         const alt =
-          units === "metric"
+          display(units).height === "m"
             ? `${p.height_ft.toFixed(2)} ft`
             : `${p.height_m.toFixed(2)} m`;
         lines.push(`  ${formatTideFullUtc(p.time_utc).padEnd(18)}  ${label}  ${h.padStart(8)}  (${alt})`);
@@ -625,7 +616,7 @@ export const WeatherView: React.FC<Props> = ({
             <div className="bracket-bar" style={{ gap: 3 }}>
               <button
                 className={`bracket-btn ${leftTab === "locations" ? "active" : ""}`}
-                title="QTH locations"
+                title="Choose Home for weather, Dispatch and position beacons"
                 aria-pressed={leftTab === "locations"}
                 onClick={() => setLeftTab("locations")}
                 style={{ fontSize: 9.5, padding: "2px 5px" }}
@@ -634,7 +625,7 @@ export const WeatherView: React.FC<Props> = ({
               </button>
               <button
                 className={`bracket-btn ${leftTab === "stations" ? "active" : ""}`}
-                title="HF stations"
+                title="Tune the simulated radio without changing Home"
                 aria-pressed={leftTab === "stations"}
                 onClick={() => setLeftTab("stations")}
                 style={{ fontSize: 9.5, padding: "2px 5px" }}
@@ -774,13 +765,17 @@ export const WeatherView: React.FC<Props> = ({
               {leftTab === "locations" ? (
                 filteredLocations.length > 0 ? (
                   filteredLocations.map((loc) => {
-                    const isActive = loc.id === activeLocation.id;
+                    const isHome = loc.id === config.active_location_id;
+                    const isViewed = !dashboard?.hf_rx_meta?.active && loc.id === viewed.id;
+                    const action = isHome ? (isViewed ? "Refresh Home" : "Return to Home")
+                      : "Set Home for weather, WX Dispatch and position beacons";
                     return (
                       <div
                         key={loc.id}
-                        className={`list-row ${isActive ? "active" : ""}`}
+                        className={`list-row ${isHome ? "active" : ""}`}
                         onClick={() => onSelectLocation(loc.id)}
                         role="button"
+                        aria-label={`${action} · ${loc.name} (${loc.grid})`}
                         tabIndex={0}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
@@ -788,7 +783,7 @@ export const WeatherView: React.FC<Props> = ({
                             onSelectLocation(loc.id);
                           }
                         }}
-                        title={`${loc.name} (${loc.grid}) — click to set active QTH`}
+                        title={`${action} · ${loc.name} (${loc.grid})`}
                       >
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <div
@@ -802,8 +797,8 @@ export const WeatherView: React.FC<Props> = ({
                                 height: 6,
                                 borderRadius: "50%",
                                 flexShrink: 0,
-                                background: isActive ? "var(--ok)" : "var(--border)",
-                                boxShadow: isActive ? "0 0 6px var(--ok)" : "none",
+                                background: isViewed ? "var(--accent)" : "var(--border)",
+                                boxShadow: isViewed ? "0 0 6px var(--accent)" : "none",
                               }}
                             />
                             <span
@@ -822,10 +817,10 @@ export const WeatherView: React.FC<Props> = ({
                           </div>
                         </div>
                         <span
-                          className={`pill ${isActive ? "ok" : ""}`}
+                          className={`pill ${isHome ? "ok" : ""}`}
                           style={{ flexShrink: 0 }}
                         >
-                          {isActive ? "ACTIVE" : "QTH"}
+                          {isHome ? (isViewed ? "HOME" : "↩ HOME") : "SET HOME"}
                         </span>
                       </div>
                     );
@@ -924,7 +919,7 @@ export const WeatherView: React.FC<Props> = ({
               <button
                 className="nearest-chip"
                 onClick={() => onSelectStation(nearestSuggestion.station)}
-                title={`Nearest HF WX station to ${activeLocation.name}: ${nearestSuggestion.station.name} (${nearestSuggestion.distKm} km) — click to tune`}
+                title={`Nearest HF WX station to ${activeLocation.name}: ${nearestSuggestion.station.name} (${fmtDistance(nearestSuggestion.distKm, units, 0)}) — click to tune`}
               >
                 <Compass size={10} />
                 [Tune Nearest: {nearestSuggestion.station.callsign}]
@@ -1154,7 +1149,9 @@ export const WeatherView: React.FC<Props> = ({
           style={marine?.available ? { flex: "0 0 auto" } : { flex: 1.12, minHeight: 0 }}
         >
           <div className="panel-head">
-            <span>METAR &amp; SURFACE TELEMETRY</span>
+            <span>{dashboard?.hf_rx_meta?.active
+              ? `${packetLabel(dashboard.hf_rx_meta)} · ${viewed.grid}`
+              : simulatedPws(dashboard) ? "SURFACE · SIMULATED PWS" : "METAR & SURFACE TELEMETRY"}</span>
             <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
               {cur && (
                 <span
@@ -1306,7 +1303,7 @@ export const WeatherView: React.FC<Props> = ({
                     >
                       (
                       {cur.baro_trend_3h != null
-                        ? `${cur.baro_trend_3h > 0 ? "+" : ""}${cur.baro_trend_3h}`
+                        ? `${cur.baro_trend_3h > 0 ? "+" : ""}${fmtBaro(cur.baro_trend_3h, null, units).split(" ")[0]}`
                         : "—"}
                       /3h {cur.baro_trend_arrow})
                     </span>
@@ -1319,7 +1316,7 @@ export const WeatherView: React.FC<Props> = ({
                           lineHeight: "14px",
                           letterSpacing: "0.04em",
                         }}
-                        title={`Severe rapid barometric drop (${cur.baro_trend_3h} hPa / 3h ≤ -6.0)`}
+                        title={`Severe rapid barometric drop (${fmtBaro(cur.baro_trend_3h, null, units)} / 3h ≤ ${fmtBaro(-6, null, units)})`}
                       >
                         SEVERE DROP
                       </span>
@@ -1333,7 +1330,7 @@ export const WeatherView: React.FC<Props> = ({
                           lineHeight: "14px",
                           letterSpacing: "0.04em",
                         }}
-                        title={`Rapid barometric drop (${cur.baro_trend_3h} hPa / 3h ≤ -3.0)`}
+                        title={`Rapid barometric drop (${fmtBaro(cur.baro_trend_3h, null, units)} / 3h ≤ ${fmtBaro(-3, null, units)})`}
                       >
                         GALE DROP
                       </span>
@@ -1368,7 +1365,7 @@ export const WeatherView: React.FC<Props> = ({
                 <div className="kv-row">
                   <span className="kv-label">Ceiling / Sky</span>
                   <span className="kv-val">
-                    {cur.ceiling_ft != null ? `${cur.ceiling_ft.toLocaleString()} ft` : ["CLR", "SKC", "CAVOK", "FEW", "SCT"].includes(cur.cloud_cover_str) ? "UNL" : "—"} ·{" "}
+                    {cur.ceiling_ft != null ? fmtCeiling(cur.ceiling_ft, units) : ["CLR", "SKC", "CAVOK", "FEW", "SCT"].includes(cur.cloud_cover_str) ? "UNL" : "—"} ·{" "}
                     {cur.cloud_cover_str}
                   </span>
                 </div>
@@ -1535,7 +1532,7 @@ export const WeatherView: React.FC<Props> = ({
                       >
                         {nextTide.type === "H" ? "▲ HIGH" : "▼ LOW"}
                       </span>{" "}
-                      {units === "metric"
+                      {display(units).height === "m"
                         ? `${nextTide.height_m.toFixed(2)} m`
                         : `${nextTide.height_ft.toFixed(2)} ft`}{" "}
                       @ {formatTideTimeUtc(nextTide.time_utc)}

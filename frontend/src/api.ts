@@ -6,7 +6,6 @@ import type {
   SearchCandidate,
   SynopticPayload,
   ThemePack,
-  UnitSystem,
 } from "./types";
 
 async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
@@ -65,7 +64,7 @@ export const api = {
     from_callsign?: string;
     freq_hz?: number;
     mode?: string;
-    origin?: "import" | "local_weather";
+    origin?: "import" | "local_weather" | "simulation";
     snr_db?: number;
     station_name?: string;
   }) =>
@@ -173,12 +172,27 @@ export const api = {
     jsonReq<Record<string, unknown>>(`/api/geo/graticule?step=${step}`),
   offlineReadiness: () =>
     jsonReq<import("./types").OfflineReadiness>("/api/offline/readiness"),
+  retryForecastHours: (body: { model: "gfs" | "hrrr"; cycle_utc: string | null; fhrs: number[] }) =>
+    jsonReq<{
+      status: "changed" | "noop" | "unavailable" | "ok" | "partial" | "failed";
+      readiness: import("./types").OfflineReadiness;
+      cycle_utc?: string;
+      ok?: number[];
+      failed?: number[];
+      elapsed_s?: number;
+    }>("/api/offline/retry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   prestageOffgrid: (body?: { lat?: number; lon?: number; fhrs?: number[] }) =>
     jsonReq<{
       status: string;
       gfs_ok: number[];
       gfs_failed: number[];
       hrrr_ok: number[];
+      hrrr_failed?: number[];
+      elapsed_s?: number;
       readiness: import("./types").OfflineReadiness;
     }>("/api/offline/prestage", {
       method: "POST",
@@ -227,58 +241,7 @@ export const api = {
     }),
 };
 
-export function fmtTemp(
-  tempF: number | null | undefined,
-  tempC: number | null | undefined,
-  units: UnitSystem
-): string {
-  if (units === "imperial") {
-    return tempF != null ? `${Math.round(tempF)}°F` : "—";
-  }
-  return tempC != null ? `${tempC.toFixed(1)}°C` : "—";
-}
-
-export function fmtWind(
-  dirCard: string,
-  windKt: number | null | undefined,
-  gustKt: number | null | undefined,
-  windKmh: number | null | undefined,
-  gustKmh: number | null | undefined,
-  units: UnitSystem
-): string {
-  if (units === "metric") {
-    if (windKmh == null) return "—";
-    const w = Math.round(windKmh);
-    const g = gustKmh != null && gustKmh > w + 4 ? ` G${Math.round(gustKmh)}` : "";
-    return `${dirCard} ${w}${g} km/h`;
-  }
-  if (windKt == null) return "—";
-  const w = Math.round(windKt);
-  const g = gustKt != null && gustKt > w + 3 ? ` G${Math.round(gustKt)}` : "";
-  return `${dirCard} ${w}${g} kt`;
-}
-
-export function fmtBaro(
-  hpa: number | null | undefined,
-  inhg: number | null | undefined,
-  units: UnitSystem
-): string {
-  if (units === "aviation") {
-    return inhg != null ? `${inhg.toFixed(2)} inHg` : "—";
-  }
-  return hpa != null ? `${hpa.toFixed(1)} hPa` : "—";
-}
-
-export function fmtVis(
-  sm: number | null | undefined,
-  km: number | null | undefined,
-  units: UnitSystem
-): string {
-  if (units === "metric") {
-    return km != null ? `${km.toFixed(1)} km` : "—";
-  }
-  return sm != null ? `${sm.toFixed(1)} sm` : "—";
-}
+export { fmtTemp, fmtWind, fmtBaro, fmtVis } from "./units";
 
 export function fmtFreqMHz(hz: number): string {
   const mhz = hz / 1_000_000;

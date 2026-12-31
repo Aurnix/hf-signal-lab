@@ -1,9 +1,11 @@
+import { display } from "../units";
 import { useInbox } from "../inboxContext";
 import { PacketInbox } from "./PacketInbox";
 import "./comms.css";
 import { DispatchTransfer, type StagedRequest } from "./DispatchTransfer";
 import { prepareMessage, inScope, linkSummary, crcMismatch } from "../comms";
-import { packetLabel } from "../feeds";
+import { packetLabel, simulatedPws } from "../feeds";
+import { homeBeacon, stationView } from "../station";
 import { useWorkspaceState, useWorkspaceRef } from "../workspace";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -47,7 +49,7 @@ interface Props {
   location: SavedLocation;
   stagedRequest?: StagedRequest | null;
   onClearRequest?: () => void;
-  homeLocation?: SavedLocation;
+  homeLocation: SavedLocation;
   onOpenDispatch?: () => void;
   contacts: CommsContact[];
   dashboard: DashboardPayload | null;
@@ -521,7 +523,7 @@ const SynopticHeatmap: React.FC<SynopticHeatmapProps> = ({ synoptic, units }) =>
       <svg
         viewBox={`0 0 ${W} ${H}`}
         role="img"
-        aria-label={`Reconstructed synoptic pressure and wind field from ${stats.minP.toFixed(1)} to ${stats.maxP.toFixed(1)} hPa`}
+        aria-label={`Reconstructed synoptic pressure and wind field from ${fmtBaro(stats.minP, null, units)} to ${fmtBaro(stats.maxP, null, units)}`}
         style={{ width: "100%", height: "auto", maxHeight: 230, display: "block", borderRadius: 3 }}
         onMouseLeave={() => setHover(null)}
       >
@@ -648,7 +650,7 @@ const SynopticHeatmap: React.FC<SynopticHeatmapProps> = ({ synoptic, units }) =>
                     fontWeight={700}
                     fontFamily="var(--font-mono)"
                   >
-                    {Math.round(c.hpa)}
+                    {display(units).pressure === "hPa" ? Math.round(c.hpa) : hpaToInHg(c.hpa)?.toFixed(2)}
                   </text>
                 </g>
               );
@@ -695,7 +697,7 @@ const SynopticHeatmap: React.FC<SynopticHeatmapProps> = ({ synoptic, units }) =>
       >
         <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 190 }}>
           <span style={{ color: "#60a5fa", fontWeight: 700 }}>
-            L {stats.minP.toFixed(1)}
+            L {fmtBaro(stats.minP, null, units)}
           </span>
           <div
             style={{
@@ -708,7 +710,7 @@ const SynopticHeatmap: React.FC<SynopticHeatmapProps> = ({ synoptic, units }) =>
             }}
           />
           <span style={{ color: "#f59e0b", fontWeight: 700 }}>
-            H {stats.maxP.toFixed(1)} hPa
+            H {fmtBaro(stats.maxP, null, units)}
           </span>
         </div>
 
@@ -736,7 +738,7 @@ export const CommsView: React.FC<Props> = ({
   location,
   stagedRequest,
   onClearRequest,
-  homeLocation = location,
+  homeLocation,
   onOpenDispatch,
   contacts,
   dashboard,
@@ -810,7 +812,10 @@ export const CommsView: React.FC<Props> = ({
   const v2WireBytes = v2Info ? (v2Info.wire_bytes ?? v2Info.compressed_bytes) : null;
 
   const packet = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta : null;
-  const wxSource = packet ? packetLabel(packet) : "Dashboard";
+  const view = stationView(homeLocation, location, packet);
+  const testPws = simulatedPws(dashboard);
+  const wxSource = packet ? packetLabel(packet) : testPws ? "PWS SIM" : "Dashboard";
+  const beaconText = homeBeacon(config.callsign, homeLocation);
   const wxCall = packet?.from_callsign || config.callsign || "LOCAL";
   const decoderBusy = ingestingLive || importBusy || !!simPeerBusy || wxV2State.status === "decoding";
   const isCrcFailure = crcMismatch(wxV2State.errorDetail);
@@ -916,13 +921,13 @@ export const CommsView: React.FC<Props> = ({
     // A delayed first sync must never replace an operator's existing log.
     if (!seededRef.current && seqRef.current > 0) {
       seededRef.current = true;
-      lastLocIdRef.current = location.id;
+      lastLocIdRef.current = view.viewKey;
     }
     if (!seededRef.current) {
       seededRef.current = true;
-      lastLocIdRef.current = location.id;
+      lastLocIdRef.current = view.viewKey;
       const sysText = `ARQ LINK READY [SIMULATED] · PEER ${activePeer} · MCS 6 (16-QAM / LDPC 2/3 IR-HARQ)`;
-      const wxText = `[SIM] WX PKT #01: ${location.name} (${location.grid}) ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`;
+      const wxText = `[SIM RX] ${wxSource} · ${location.name} (${location.grid}) ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`;
       const propText = dashboard.bulletins.find(b => b.id === "swx-hf-prop")?.body
         ?? "Propagation bulletin unavailable.";
 
@@ -1013,8 +1018,8 @@ export const CommsView: React.FC<Props> = ({
       return;
     }
 
-    if (lastLocIdRef.current !== location.id) {
-      lastLocIdRef.current = location.id;
+    if (lastLocIdRef.current !== view.viewKey) {
+      lastLocIdRef.current = view.viewKey;
       msgIdRef.current += 1;
       const id = `qth-${msgIdRef.current}-${location.id}`;
       setMessages((prev) => [
@@ -1024,15 +1029,16 @@ export const CommsView: React.FC<Props> = ({
           ts: now,
           dir: "SYS",
           from: "FIREBALL-TNC",
-          text: `QTH SWITCHED → ${location.name} (${location.grid}) · ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`,
-          meta: `QTH SYNC · ${m.fireball_l4_est_bytes} B L4 (${m.effective_ratio}x)`,
+          text: `WX ${view.viewLabel} · ${wxSource} · ${location.name} (${location.grid}) · ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`,
+          meta: `Beacon Home ${homeLocation.grid} · ${m.fireball_l4_est_bytes} B L4 (${m.effective_ratio}x)`,
           crcOk: null,
         },
       ]);
       // Reset stale reconstruction when location changes
       setWxV2State(INITIAL_WXV2_STATE);
     }
-  }, [dashboard, activePeer, config.units, location.grid, location.id, location.name]);
+  }, [dashboard, activePeer, config.units, location.grid, location.id, location.name, homeLocation.grid,
+      view.viewKey, view.viewLabel, wxSource]);
 
   const finishTxBurst = () => {
     burstRef.current = null;
@@ -1643,19 +1649,19 @@ export const CommsView: React.FC<Props> = ({
       const res = await store.save(api.ingestWxPacket({
         wire_b64: wireB64,
         from_callsign: config.callsign || "LOCAL",
-        origin: "local_weather",
-        mode: "LOCAL WX",
+        origin: testPws ? "simulation" : "local_weather",
+        mode: testPws ? "PWS SIM" : "LOCAL WX",
       }));
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
       const { wb, crc } = populateVerifiedWxV2FromIngest(
         res,
-        "LOCAL WEATHER",
+        testPws ? "SIMULATED PWS" : "LOCAL WEATHER",
         true
       );
       const qthGrid = res.decoded.qth?.grid || location.grid;
       pushMsg(
         "SYS", res.packet.from_callsign,
-        `Saved local WX2 · ${qthGrid} · ${wb} B · loaded in Weather`,
+        `Saved ${testPws ? "simulated" : "local"} WX2 · ${qthGrid} · ${wb} B · loaded in Weather`,
         `CRC ${crc}`, true
       );
       onLoadHfRxDashboard?.(res.dashboard);
@@ -1845,13 +1851,13 @@ export const CommsView: React.FC<Props> = ({
   };
 
   const sendPosBeacon = () => {
-    const text = `DE ${config.callsign} QTH ${homeLocation.grid} (${homeLocation.lat.toFixed(4)}, ${homeLocation.lon.toFixed(4)}) SIGNAL LAB WX NODE`;
+    const text = beaconText;
     const rawBytes = byteLen(text);
     const l4Bytes = 24;
     const frame = appendFrame(
       "TX",
       "BEACON",
-      "POS BEACON",
+      "HOME BEACON",
       "MCS 3",
       rawBytes,
       l4Bytes,
@@ -1859,7 +1865,8 @@ export const CommsView: React.FC<Props> = ({
       text,
       12.4 + Math.random() * 0.8
     );
-    pushMsg("TX", config.callsign, text, `#${frame.seq} · BEACON 24B · 0x${frame.crc32}`, true, "BEACON");
+    pushMsg("TX", config.callsign, text, `#${frame.seq} · SIM HOME BEACON 24B · 0x${frame.crc32}`, true, "BEACON");
+    setSentNotice(`Simulated Home beacon · ${homeLocation.grid}`);
     setPeerOnly(false);
     triggerTxBurst(`BEACON #${frame.seq}`, "RV0", 1100);
     setTxCount((c) => c + 1);
@@ -1897,7 +1904,7 @@ export const CommsView: React.FC<Props> = ({
     }
     setClearArmed(false);
     seededRef.current = true;
-    lastLocIdRef.current = location.id;
+    lastLocIdRef.current = view.viewKey;
     setMessages([]);
     setFrames([]);
     setTxCount(0);
@@ -2035,10 +2042,10 @@ export const CommsView: React.FC<Props> = ({
       }
     }
     if (bundle) {
-      return `// LIVE WX_BUNDLE_V1 JSON HEX + ASCII DUMP (FIRST 256 B)\n${formatHexDump(JSON.stringify(bundle.bundle), 256)}`;
+      return `// ${wxSource} WX_BUNDLE_V1 JSON HEX + ASCII DUMP (FIRST 256 B)\n${formatHexDump(JSON.stringify(bundle.bundle), 256)}`;
     }
     return "(No WX bundle payload loaded yet)";
-  }, [bundle, v2Info, streamTab, hexSource]);
+  }, [bundle, v2Info, streamTab, hexSource, wxSource]);
 
   // Tier byte budget breakdown for `wx_grid_v2`
   const tierBudget = useMemo(() => {
@@ -2195,7 +2202,7 @@ export const CommsView: React.FC<Props> = ({
 
         <div className="panel" style={{ flex: "0 0 auto" }}>
           <div className="panel-head">
-            <span>SIMULATED TX</span>
+            <span>SIMULATED TX · NO RF</span>
             {v2WireBytes != null && (
               <span style={{ fontSize: 9, color: "var(--warn)", fontWeight: 700 }}>
                 V2 {v2WireBytes}B
@@ -2203,6 +2210,11 @@ export const CommsView: React.FC<Props> = ({
             )}
           </div>
           <div className="panel-body tight" style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <div style={{ color: "var(--text-soft)", fontSize: 10.5 }} title={`${wxSource} · ${location.name}`}>
+              WX payload <strong style={{ color: view.atHome && !testPws ? "var(--accent)" : "var(--warn)" }}>
+                {location.grid} · {packet || testPws ? wxSource : view.viewLabel}
+              </strong>
+            </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
               <button className="btn-primary" disabled={!bundle} onClick={sendWxBundle} title="Send simulated Fireball L4 WX_BUNDLE_V1 frame">
                 SIM WX JSON
@@ -2232,9 +2244,11 @@ export const CommsView: React.FC<Props> = ({
                 SIM WX2
               </button>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4 }}>
-              <button className="btn-ghost" style={{ padding: "3px 5px", fontSize: 10 }} onClick={sendPosBeacon} title={`Simulate position beacon from home · ${homeLocation.grid}`}>
-                HOME BCN
+            <div style={{ display: "grid", gridTemplateColumns: "auto 1fr 1fr", gap: 4 }}>
+              <button className="btn-ghost" style={{ padding: "3px 5px", fontSize: 10 }} onClick={sendPosBeacon}
+                aria-label={`Simulate position beacon from Home · ${view.homeLabel}`}
+                title={`Simulate position beacon from Home · ${view.homeLabel}\n${beaconText}`}>
+                Home BCN {homeLocation.grid}
               </button>
               <button className="btn-ghost" style={{ padding: "3px 5px", fontSize: 10 }} onClick={sendLinkProbe}>
                 PROBE
@@ -2260,7 +2274,7 @@ export const CommsView: React.FC<Props> = ({
           <strong><Terminal size={13} /> Comms</strong>
           <span className="pill warn">SIM · NO RF</span>
           <span className="comms-context" title={`${wxSource} · ${location.name} · ${wxCall}`}>
-            WX {location.grid} · {wxSource}
+            {view.viewLabel} · {location.grid} · {wxSource}
           </span>
           <button className="chrome-btn" aria-pressed={diagnostics}
             onClick={() => setDiag(!diagnostics)}><Activity size={12} /> Diagnostics</button>
@@ -2340,7 +2354,7 @@ export const CommsView: React.FC<Props> = ({
               </strong>
             </span>
             <span style={{ color: "var(--text-dim)" }}>
-              Home <strong style={{ color: "var(--accent)" }}>{homeLocation.grid}</strong>
+              Beacon Home <strong style={{ color: "var(--accent)" }}>{homeLocation.grid}</strong>
             </span>
           </div>
         </div>
@@ -2619,7 +2633,7 @@ export const CommsView: React.FC<Props> = ({
                         }}
                       >
                         <Download size={11} />
-                        {packet ? "ARCHIVED PACKET" : ingestingLive ? "SAVING…" : "SAVE LOCAL WX & LOAD"}
+                        {packet ? "ARCHIVED PACKET" : ingestingLive ? "SAVING…" : testPws ? "SAVE SIM WX & LOAD" : "SAVE LOCAL WX & LOAD"}
                       </button>
 
                       <button
@@ -2962,7 +2976,7 @@ export const CommsView: React.FC<Props> = ({
                           {wxV2State.loadedIntoWx ? <CheckCircle2 size={11} /> : <Download size={11} />}
                           {wxV2State.loadedIntoWx
                             ? "LOADED IN WX STATION"
-                            : wxV2State.loadedDashboard ? "OPEN IN WEATHER" : "SAVE LOCAL WX & LOAD"}
+                            : wxV2State.loadedDashboard ? "OPEN IN WEATHER" : testPws ? "SAVE SIM WX & LOAD" : "SAVE LOCAL WX & LOAD"}
                         </button>
                       </div>
                     </div>
@@ -3253,7 +3267,7 @@ export const CommsView: React.FC<Props> = ({
                       {/* Tier 1 Marine Telemetry mini-card (when frame carries marine block) */}
                       {decodedMarine?.available && decodedMarine.current && (() => {
                         const mc = decodedMarine.current;
-                        const isMetric = config.units === "metric";
+                        const isMetric = display(config.units).height === "m";
                         const wavePrimary = isMetric
                           ? mc.wave_m != null ? `${mc.wave_m.toFixed(1)} m` : "—"
                           : mc.wave_ft != null ? `${mc.wave_ft.toFixed(1)} ft` : "—";
@@ -3336,7 +3350,7 @@ export const CommsView: React.FC<Props> = ({
                                   {sstStr}
                                   {mc.sst_c != null && mc.sst_f != null && (
                                     <span style={{ fontSize: 9, color: "var(--text-dim)", fontWeight: 500, marginLeft: 4 }}>
-                                      ({isMetric ? `${mc.sst_f.toFixed(1)}°F` : `${mc.sst_c.toFixed(1)}°C`})
+                                      ({display(config.units).temperature === "°C" ? `${mc.sst_f.toFixed(1)}°F` : `${mc.sst_c.toFixed(1)}°C`})
                                     </span>
                                   )}
                                 </div>

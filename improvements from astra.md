@@ -13,7 +13,7 @@ The first implementation pass covers provider health, packet handling, WX Dispat
 
 **Next review**
 
-Start with the [field workflow checks](#field-workflows), then the [operator workspace checks](#operator-workspaces). Prioritize native WebView2 scaling, regional model transitions and packet isolation. Extend the health model to the remaining products.
+Start with [display units and field operation](#field-settings), then the [field workflow checks](#field-workflows) and [operator workspace checks](#operator-workspaces). Prioritize native WebView2 scaling, regional model transitions and packet isolation. Extend the health model to the remaining products.
 
 The tasks below are a suggested sequence. Each row is a unit of review. Check the actual branch before starting a row. An item marked **planned** describes desired behavior, not current behavior. Existing tests and source take precedence over stale handoff claims. New paths and API fields are proposals unless explicitly identified as existing.
 
@@ -537,3 +537,40 @@ Local browser checks included 1180×740 and 1560×940. At 1200 bps and 120 secon
 | Offline field operator | Add retry for missing leads and a per-run coverage list. | Interrupt one model download. Offer to fetch only the missing leads, identify hours from previous runs and keep usable data visible. |
 | Keyboard and low-vision user | Check all six themes at 125%, 150% and 200% scaling. | Tab between seven forecast days, inspect a packet and return to the opener. Verify wind, UV and provenance without color alone. |
 | Watch operator | Add read-only replay and an optional, redacted session export. | Replayed frames are unmistakable and cannot trigger a message, a save or a radio command. |
+
+<a id="field-settings"></a>
+
+### Display units and field operation · 31 December 2026
+
+The following work addresses the first-time, low-bandwidth and offline reviews above.
+
+**Individual display units**
+
+Open Units from the top bar. Pick a preset as a starting point or change just one group. Temperature, wind and gusts, pressure, visibility, map and route distance, marine height, cloud ceiling, precipitation and snowfall are independent. Use Save units to persist across launches. Escape and Cancel discard the draft. Existing preset names remain valid. Custom combinations are stored as a validated object in the local configuration.
+
+- Try °F, mph, inHg, km visibility, mi distance, m waves, ft ceilings, inches of precipitation and cm of snow. Reopen settings after restart. Inspect surface, forecast, marine, point inspection, WX2 and the device preview. Compare 25.4 mm of rainfall with 1.00 in. Missing readings should stay unknown.
+- Raw data and calculations retain their source units. Map isobars use hPa, wind barbs and vessel-speed controls use knots, and scientific readouts such as solar wind retain their domain units. Conversions should never change model inputs, warning thresholds or the packet format.
+
+**WX Dispatch airtime**
+
+Set a nominal rate, time limit and reserve in whole seconds. Under Measured throughput enter the actual payload bytes and elapsed seconds for one transfer. Enable the resulting rate explicitly. A sample is kept per nominal rate for this session. Time spent retrying during the sample is already included. Reserve extra time only for overhead outside that measurement.
+
+- With a 120 s limit, a 14 s reserve and 9,000 bytes in 60 s, expect 1,200 bps and 15,900 bytes available. A 31,801-byte reply at 2,400 nominal bps should show 1m 47s nominal and 3m 47s planned. Check options, then increase reserve to 120 s. No smaller request should be suggested when zero time is available.
+- Changing nominal rate must keep samples separate. Clearing a sample should restore the nominal calculation with the same reserve. The planner does not measure radio traffic automatically.
+
+**Off-grid model repair**
+
+In Off-grid, inspect the model run time and earlier runs. Choose missing hours using the toggles and retry GFS or HRRR separately. If no run exists, Fetch selects a run first. Pre-stage remains available for a fresh set. A full count only reflects the target hours in the latest on-disk run.
+
+- A run change between review and submission must trigger a fresh review. Good hours are skipped. Missing hours are requested serially for one cycle. Results are checked on disk. An older fallback cannot count as a successful repair. Retention protects the latest complete target set while the next run fills.
+- Exercise a cached +0h, a successful +6h and a failed +48h. Only +48h should remain missing among these three hours. Retrying +6h again must do nothing. Verify an earlier run remains visible.
+
+**Home and simulated weather**
+
+The saved Home controls the beacon and Dispatch Home area. A viewed packet can be remote or share the Home grid. Open a simulated packet, switch to Comms and check the beacon preview before returning Home. Setting Home requires a confirmed save. To remove the current Home, first choose another saved location.
+
+A simulated personal weather station is marked when its readings contribute to the displayed weather. Clear that simulation to return to live readings. New inbox archives preserve simulated origin locally. Simulated exports carry a filename warning because raw WX2 cannot encode the source. Reimported files are classified as imports.
+
+**Verification and remaining limits**
+
+67 backend and 48 frontend tests passed plus the production build and 12 render checks. Browser checks covered a mixed-unit draft and cancellation, measured rate and reserve, the no-time case, simulated packet labels, beacon preview and return to Home. The running server was an older backend. A separate browser test server timed out, so persistence across application startup and partial retry with an earlier run were exercised with an isolated FastAPI client and fixture data. Restart the branch backend once before testing saves, simulated PWS provenance and selective downloads. No live NOAA repair download or RF transfer was attempted.

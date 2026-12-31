@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 import numpy as np
 
+from .forecast_cache import trim_cache
 from .weather import c_to_f, compass_dir, hpa_to_inhg
 
 try:
@@ -356,12 +357,7 @@ def _save_npz_atomic(path: Path, state: dict[str, Any]) -> None:
             pass
         raise
 
-    try:
-        files = sorted(HRRR_CACHE_DIR.glob("hrrr_*.npz"), key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in files[_MAX_CACHE_FILES:]:
-            old.unlink(missing_ok=True)
-    except OSError:
-        pass
+    trim_cache(HRRR_CACHE_DIR, "hrrr", (0, 6), _MAX_CACHE_FILES)
 
 
 def _load_npz(path: Path) -> dict[str, Any] | None:
@@ -506,8 +502,9 @@ async def ensure_hrrr_conus(
     *,
     fhr: int = 0,
     force_refresh: bool = False,
+    stage_cycle: tuple[str, int] | None = None,
 ) -> dict[str, Any] | None:
-    """Ensure NOAA HRRR 3 km CONUS surface grid for `fhr` is downloaded, regridded, and cached."""
+    """Load an HRRR grid, or stage a specific cycle to disk without changing the live view."""
     if eccodes is None:
         return None
     fhr = normalize_fhr(fhr)
@@ -516,6 +513,7 @@ async def ensure_hrrr_conus(
     existing = _HRRR_STATES.get(fhr)
     if (
         existing is not None
+        and stage_cycle is None
         and _ACTIVE_CYCLE is not None
         and existing.get("cycle_id") == f"{_ACTIVE_CYCLE[0]}_{_ACTIVE_CYCLE[1]:02d}z_f{fhr:02d}"
         and not force_refresh
@@ -528,7 +526,7 @@ async def ensure_hrrr_conus(
         client = httpx.AsyncClient(timeout=25.0, headers=HEADERS)
     assert client is not None
     try:
-        cycle = await _ensure_active_cycle(client, force_refresh=force_refresh)
+        cycle = stage_cycle or await _ensure_active_cycle(client, force_refresh=force_refresh)
         if cycle is None:
             return _HRRR_STATES.get(fhr) or _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
         ymd, cyc = cycle
@@ -536,20 +534,25 @@ async def ensure_hrrr_conus(
         async with _get_fhr_lock(fhr):
             target_id = f"{ymd}_{cyc:02d}z_f{fhr:02d}"
             cur = _HRRR_STATES.get(fhr)
-            if cur is not None and cur.get("cycle_id") == target_id and not force_refresh:
+            if stage_cycle is None and cur is not None and cur.get("cycle_id") == target_id and not force_refresh:
                 return cur
 
             cache_path = _cycle_cache_path(ymd, cyc, fhr)
             if not force_refresh and cache_path.exists():
                 disk_loaded = _load_npz(cache_path)
-                if disk_loaded is not None:
-                    _HRRR_STATES[fhr] = disk_loaded
+                if disk_loaded is not None and disk_loaded["cycle_id"] == target_id:
+                    if stage_cycle is None:
+                        _HRRR_STATES[fhr] = disk_loaded
                     return disk_loaded
+
+            if stage_cycle is not None and cur is not None and cur.get("cycle_id") == target_id:
+                await asyncio.to_thread(_save_npz_atomic, cache_path, cur)
+                return cur
 
             # Resolve .idx; if fhr > 0 is still uploading on newest cycle, walk back up to 3 hours
             base_dt = datetime.strptime(f"{ymd}{cyc:02d}", "%Y%m%d%H").replace(tzinfo=timezone.utc)
             chosen: tuple[str, int, str, dict[str, tuple[int, int | None]]] | None = None
-            max_back = 3 if fhr > 0 else 0
+            max_back = 3 if fhr > 0 and stage_cycle is None else 0
             for extra_h in range(0, max_back + 1):
                 t = base_dt - timedelta(hours=extra_h)
                 c_ymd = t.strftime("%Y%m%d")
@@ -567,14 +570,14 @@ async def ensure_hrrr_conus(
                     continue
 
             if chosen is None:
-                return cur or _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
+                return None if stage_cycle else cur or _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
 
             c_ymd, c_cyc, grib_url, ranges = chosen
             cycle_id = f"{c_ymd}_{c_cyc:02d}z_f{fhr:02d}"
             cache_path = _cycle_cache_path(c_ymd, c_cyc, fhr)
-            if not force_refresh and cache_path.exists():
+            if extra_h and not force_refresh and cache_path.exists():
                 disk_loaded = _load_npz(cache_path)
-                if disk_loaded is not None:
+                if disk_loaded is not None and disk_loaded["cycle_id"] == cycle_id:
                     _HRRR_STATES[fhr] = disk_loaded
                     return disk_loaded
 
@@ -606,11 +609,13 @@ async def ensure_hrrr_conus(
             try:
                 await asyncio.to_thread(_save_npz_atomic, cache_path, state)
             except Exception:
-                pass
-            _HRRR_STATES[fhr] = state
+                if stage_cycle is not None:
+                    return None
+            if stage_cycle is None:
+                _HRRR_STATES[fhr] = state
             return state
     except Exception:
-        return _HRRR_STATES.get(fhr) or _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
+        return None if stage_cycle else _HRRR_STATES.get(fhr) or _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
     finally:
         if close_client:
             await client.aclose()

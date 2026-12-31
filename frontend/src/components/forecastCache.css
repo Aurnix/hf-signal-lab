@@ -1,0 +1,41 @@
+.forecast-cache {
+  font-size: 10.5px;
+  color: var(--text-soft);
+}
+.forecast-cache .fhr-chip {
+  line-height: 17px;
+}
+.forecast-cache button.fhr-chip {
+  cursor: pointer;
+  color: var(--text-soft);
+}
+.forecast-cache button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--sel-bg);
+}
+.forecast-cache .cache-retry {
+  align-self: flex-start;
+  padding: 4px 6px;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+.forecast-cache button:disabled {
+  cursor: default;
+  opacity: .6;
+}
+.forecast-cache summary {
+  color: var(--text-value);
+  cursor: pointer;
+}
+.forecast-cache details {
+  line-height: 1.55;
+}
+.forecast-cache :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (max-width: 680px) {
+  .offline-section .readiness-grid { grid-template-columns: 1fr; }
+}

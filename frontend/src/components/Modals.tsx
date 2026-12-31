@@ -1,3 +1,4 @@
+import { display, fmtSpeed, fmtDistance, fmtDepth, fmtCeiling } from "../units";
 import { alertStatus } from "../feeds";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -168,11 +169,9 @@ function computeDistanceBearing(
   return { km, mi, deg, card };
 }
 
-function formatDistBearingLabel(km: number, mi: number, deg: number, card: string): string {
-  if (km < 0.25) return "QTH · 0 km";
-  const kmStr = km >= 100 ? Math.round(km).toLocaleString() : km.toFixed(1);
-  const miStr = mi >= 100 ? Math.round(mi).toLocaleString() : mi.toFixed(1);
-  return `${kmStr} km (${miStr} mi) · ${String(deg).padStart(3, "0")}° ${card}`;
+function formatDistBearingLabel(km: number, deg: number, card: string, units: UnitSystem): string {
+  if (km < 0.25) return "Home · " + fmtDistance(0, units, 0);
+  return `${fmtDistance(km, units, km >= 100 ? 0 : 1)} · ${String(deg).padStart(3, "0")}° ${card}`;
 }
 
 function formatPacketAge(iso: string | null | undefined, nowMs: number): {
@@ -602,19 +601,24 @@ export const LocationModal: React.FC<{
   const rangeFromQth = (lat: number, lon: number) => {
     if (!activeLoc) return null;
     const db = computeDistanceBearing(activeLoc.lat, activeLoc.lon, lat, lon);
-    return formatDistBearingLabel(db.km, db.mi, db.deg, db.card);
+    return formatDistBearingLabel(db.km, db.deg, db.card, config.units);
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
-          <span>DYNAMIC QTH &amp; LOCATION MANAGER (CITY · MAIDENHEAD · ICAO · LAT/LON)</span>
+          <span>HOME &amp; SAVED LOCATIONS · CITY · MAIDENHEAD · ICAO · LAT/LON</span>
           <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
             <X size={12} />
           </button>
         </div>
         <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 11, lineHeight: 1.5, color: "var(--text-soft)" }}>
+            <strong style={{ color: "var(--accent)" }}>Home · {activeLoc?.name} ({activeLoc?.grid})</strong>
+            {" "}sets your beacon position and the Home area in WX Dispatch.
+            Opening a WX2 packet changes only the weather view.
+          </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <div style={{ display: "flex", gap: 6 }}>
               <div style={{ position: "relative", flex: 1, display: "flex", alignItems: "center" }}>
@@ -692,7 +696,7 @@ export const LocationModal: React.FC<{
                 ))}
               </div>
               <span style={{ color: "var(--text-dim)", fontSize: 9.5 }}>
-                Auto-search 350ms · ↑/↓ navigate · Enter select
+                ↑/↓ navigate · Enter sets Home
               </span>
             </div>
           </div>
@@ -724,11 +728,11 @@ export const LocationModal: React.FC<{
                 }}
               >
                 <span>
-                  SEARCH MATCHES ({results.length}) — CLICK OR PRESS ENTER TO ADD &amp; ACTIVATE
+                  SEARCH MATCHES ({results.length}) · ADD &amp; SET HOME
                 </span>
                 {activeLoc && (
                   <span style={{ color: "var(--accent)" }}>
-                    REF QTH: {activeLoc.grid}
+                    HOME · {activeLoc.grid}
                   </span>
                 )}
               </div>
@@ -777,7 +781,7 @@ export const LocationModal: React.FC<{
                         </span>
                       )}
                       <span className="pill ok">
-                        <Plus size={10} /> ADD &amp; USE
+                        <Plus size={10} /> ADD &amp; SET HOME
                       </span>
                     </div>
                   </div>
@@ -807,7 +811,7 @@ export const LocationModal: React.FC<{
               const active = loc.id === config.active_location_id;
               const isHi = results.length === 0 && idx === highlightIdx;
               const distText = active
-                ? "ACTIVE QTH · 0 km"
+                ? "BEACON POSITION"
                 : rangeFromQth(loc.lat, loc.lon);
               return (
                 <div
@@ -858,7 +862,7 @@ export const LocationModal: React.FC<{
                       </span>
                     )}
                     {active ? (
-                      <span className="pill ok">ACTIVE</span>
+                      <span className="pill ok">HOME</span>
                     ) : (
                       <button
                         className="bracket-btn"
@@ -867,16 +871,17 @@ export const LocationModal: React.FC<{
                           onClose();
                         }}
                       >
-                        SWITCH
+                        SET HOME
                       </button>
                     )}
                     {config.locations.length > 1 && (
                       <button
                         className="bracket-btn"
-                        style={{ color: "var(--err)" }}
+                        style={{ color: active ? "var(--text-dim)" : "var(--err)" }}
+                        disabled={active}
                         onClick={() => void handleDelete(loc)}
-                        title="Remove saved location"
-                        aria-label={`Remove ${loc.name}`}
+                        title={active ? "Set another location as Home before removing this one" : "Remove saved location"}
+                        aria-label={active ? "Set another Home before removing this location" : `Remove ${loc.name}`}
                       >
                         <Trash2 size={11} />
                       </button>
@@ -935,6 +940,9 @@ export const PwsModal: React.FC<{
     pwsLive?.temp_c ?? (pwsLive?.temp_f != null ? fToC(pwsLive.temp_f) : null);
   const indoorTempF = pwsLive?.indoor_temp_f ?? null;
   const indoorTempC = indoorTempF != null ? fToC(indoorTempF) : null;
+  const primaryF = display(config.units).temperature === "°F";
+  const pwsTemp = (f: number | null, c: number | null, useF = primaryF) =>
+    useF ? (f == null ? "—" : f.toFixed(1) + "°F") : (c == null ? "—" : c.toFixed(1) + "°C");
   const deltaTempF =
     outdoorTempF != null && indoorTempF != null ? outdoorTempF - indoorTempF : null;
   const deltaRh =
@@ -1188,7 +1196,7 @@ export const PwsModal: React.FC<{
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: "var(--text-value)" }}>
-                  LIVE PWS PACKET · {pwsLive.station_name}
+                  {pwsLive.source === "simulation" ? "SIMULATED" : "LOCAL"} PWS PACKET · {pwsLive.station_name}
                   <span style={{ color: "var(--text-dim)", fontWeight: 600 }}> ({pwsLive.source})</span>
                 </div>
                 {ageInfo && (
@@ -1214,10 +1222,10 @@ export const PwsModal: React.FC<{
                   </div>
                   <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 3 }}>
                     <span style={{ fontSize: 18, fontWeight: 800, color: "var(--text-value)" }}>
-                      {outdoorTempF != null ? `${outdoorTempF.toFixed(1)}°F` : "—"}
+                      {pwsTemp(outdoorTempF, outdoorTempC)}
                     </span>
                     <span style={{ fontSize: 11, color: "var(--text-soft)" }}>
-                      {outdoorTempC != null ? `${outdoorTempC.toFixed(1)}°C` : ""}
+                      {outdoorTempC != null ? pwsTemp(outdoorTempF, outdoorTempC, !primaryF) : ""}
                     </span>
                     <span style={{ fontSize: 12, fontWeight: 700, color: "var(--info)", marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 3 }}>
                       <Droplets size={11} />
@@ -1225,7 +1233,7 @@ export const PwsModal: React.FC<{
                     </span>
                   </div>
                   <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-                    DP {pwsLive.dewp_f != null ? `${pwsLive.dewp_f.toFixed(1)}°F` : "—"} · Baro {pwsLive.baro_hpa ?? "—"} hPa
+                    DP {fmtTemp(pwsLive.dewp_f, null, config.units)} · Baro {fmtBaro(pwsLive.baro_hpa, null, config.units)}
                   </div>
                 </div>
 
@@ -1244,7 +1252,7 @@ export const PwsModal: React.FC<{
                 >
                   <span style={{ fontWeight: 700, color: "var(--text-soft)" }}>Δ OUT−IN</span>
                   <span style={{ color: deltaTempF != null ? (deltaTempF >= 0 ? "var(--warn)" : "var(--accent)") : "var(--text-mute)", fontWeight: 700 }}>
-                    {deltaTempF != null ? `${deltaTempF >= 0 ? "+" : ""}${deltaTempF.toFixed(1)}°F` : "—"}
+                    {deltaTempF != null ? `${deltaTempF >= 0 ? "+" : ""}${pwsTemp(deltaTempF, deltaTempF / 1.8)}` : "—"}
                   </span>
                   <span style={{ color: "var(--text-soft)", fontWeight: 600 }}>
                     {deltaRh != null ? `${deltaRh >= 0 ? "+" : ""}${Math.round(deltaRh)}%` : "—"}
@@ -1265,10 +1273,10 @@ export const PwsModal: React.FC<{
                   </div>
                   <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 3 }}>
                     <span style={{ fontSize: 18, fontWeight: 800, color: "var(--text-value)" }}>
-                      {indoorTempF != null ? `${indoorTempF.toFixed(1)}°F` : "—"}
+                      {pwsTemp(indoorTempF, indoorTempC)}
                     </span>
                     <span style={{ fontSize: 11, color: "var(--text-soft)" }}>
-                      {indoorTempC != null ? `${indoorTempC.toFixed(1)}°C` : ""}
+                      {indoorTempC != null ? pwsTemp(indoorTempF, indoorTempC, !primaryF) : ""}
                     </span>
                     <span style={{ fontSize: 12, fontWeight: 700, color: "var(--ok)", marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 3 }}>
                       <Droplets size={11} />
@@ -1297,7 +1305,7 @@ export const PwsModal: React.FC<{
                 <span>
                   <span style={{ color: "var(--text-dim)" }}>WIND:</span>{" "}
                   <strong style={{ color: "var(--text-value)" }}>
-                    {pwsLive.wind_kt ?? "—"} kt (G{pwsLive.gust_kt ?? "—"}) @ {pwsLive.wind_dir_deg ?? "—"}°
+                    {fmtSpeed(pwsLive.wind_kt, config.units)} (G{fmtSpeed(pwsLive.gust_kt, config.units)}) @ {pwsLive.wind_dir_deg ?? "—"}°
                   </strong>
                 </span>
                 <span>
@@ -1312,7 +1320,7 @@ export const PwsModal: React.FC<{
                   <span>
                     <span style={{ color: "var(--text-dim)" }}>RAIN:</span>{" "}
                     <strong style={{ color: "var(--text-value)" }}>
-                      {pwsLive.rain_rate_mm_hr} mm/h ({pwsLive.daily_rain_mm ?? 0} mm/d)
+                      {fmtDepth(pwsLive.rain_rate_mm_hr, "rain", config.units)}/h ({fmtDepth(pwsLive.daily_rain_mm, "rain", config.units)}/d)
                     </strong>
                   </span>
                 )}
@@ -1577,7 +1585,7 @@ const MiniTempSparkline: React.FC<{ hourly: HourlyPoint[]; units: UnitSystem }> 
           i,
           offsetH: h.offset_h ?? i,
           hhmm: h.time && h.time.length >= 16 ? h.time.slice(11, 16) : "",
-          val: units === "imperial" ? h.temp_f : h.temp_c,
+          val: display(units).temperature === "°F" ? h.temp_f : h.temp_c,
           pop: h.precip_prob ?? 0,
           abbr: h.condition_abbr || "",
         }))
@@ -1611,7 +1619,7 @@ const MiniTempSparkline: React.FC<{ hourly: HourlyPoint[]; units: UnitSystem }> 
     );
   }
 
-  const unitChar = units === "imperial" ? "°F" : "°C";
+  const unitChar = display(units).temperature === "°F" ? "°F" : "°C";
   const vals = pts.map((p) => p.val);
   const minT = Math.min(...vals);
   const maxT = Math.max(...vals);
@@ -1685,7 +1693,7 @@ const MiniTempSparkline: React.FC<{ hourly: HourlyPoint[]; units: UnitSystem }> 
             {activePt.offsetH === 0 ? "NOW" : `+${activePt.offsetH}H`}
             {activePt.hhmm ? ` ${activePt.hhmm}` : ""} ·{" "}
             <span style={{ color: "var(--accent)" }}>
-              {units === "imperial" ? `${Math.round(activePt.val)}${unitChar}` : `${activePt.val.toFixed(1)}${unitChar}`}
+              {display(units).temperature === "°F" ? `${Math.round(activePt.val)}${unitChar}` : `${activePt.val.toFixed(1)}${unitChar}`}
             </span>{" "}
             · <span style={{ color: "var(--info)" }}>POP {activePt.pop}%</span>
           </span>
@@ -2250,7 +2258,7 @@ export const X6100PreviewModal: React.FC<{
                   <div style={lcdRowStyle}>
                     <span style={lcdLabelStyle}>CEILING / VIS</span>
                     <span style={lcdValStyle}>
-                      {cur.ceiling_ft != null ? `${cur.ceiling_ft} ft` : ["CLR", "SKC", "CAVOK", "FEW", "SCT"].includes(cur.cloud_cover_str) ? "UNL" : "—"} ·{" "}
+                      {cur.ceiling_ft != null ? fmtCeiling(cur.ceiling_ft, units) : ["CLR", "SKC", "CAVOK", "FEW", "SCT"].includes(cur.cloud_cover_str) ? "UNL" : "—"} ·{" "}
                       {fmtVis(cur.visibility_sm, cur.visibility_km, units)}
                     </span>
                   </div>
@@ -2324,9 +2332,7 @@ export const X6100PreviewModal: React.FC<{
                 </div>
                 <div style={{ fontSize: 10.5, color: "var(--text-soft)" }}>
                   {r.wind_dir_card}{" "}
-                  {units === "metric"
-                    ? `${Math.round(r.wind_kmh ?? 0)}km/h`
-                    : `${Math.round(r.wind_kt ?? 0)}kt`}{" "}
+                  {fmtSpeed(r.wind_kt, units)}{" "}
                   · <span style={{ color: r.precip_prob != null && r.precip_prob >= 40 ? "var(--info)" : "var(--text-dim)" }}>POP {r.precip_prob == null ? "—" : r.precip_prob + "%"}</span>
                 </div>
               </div>

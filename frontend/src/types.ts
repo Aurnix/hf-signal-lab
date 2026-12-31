@@ -1,4 +1,5 @@
-export type UnitSystem = "imperial" | "metric" | "aviation";
+import type { UnitSystem } from "./units";
+export type { UnitSystem } from "./units";
 export type AppMode = "weather" | "comms" | "space" | "dispatch" | "pws";
 
 export interface SavedLocation {
@@ -664,7 +665,14 @@ export interface HfRxMeta {
   crc32_hex: string;
 }
 
+export interface ForecastRun {
+  cycle_utc: string;
+  cached_fhrs: number[];
+}
+
 export interface OfflineReadiness {
+  gfs_runs?: ForecastRun[];
+  hrrr_runs?: ForecastRun[];
   gfs_cycle_utc?: string | null;
   hrrr_cycle_utc?: string | null;
   gfs_cached_fhrs: number[];

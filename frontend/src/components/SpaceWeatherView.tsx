@@ -10,11 +10,13 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import type { DashboardPayload, SavedLocation, SpaceWeatherPayload } from "../types";
+import type { DashboardPayload, SavedLocation, SpaceWeatherPayload, UnitSystem } from "../types";
+import { fmtDistance } from "../units";
 
 interface Props {
   location: SavedLocation;
   dashboard: DashboardPayload | null;
+  units: UnitSystem;
 }
 
 interface StormAlert {
@@ -731,7 +733,7 @@ const MUF_BAND_REFS = [
 
 type ChartFocus = "all" | "kp" | "xray" | "muf";
 
-export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
+export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }) => {
   const source = dashboard?.space_weather;
   const swx = source && source.sfi != null && source.kp != null && source.xray_flux != null &&
     source.propagation.bands.length && source.propagation.fof2_mhz != null && source.propagation.muf_mhz != null
@@ -1084,10 +1086,10 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
   const fof2Safe = Math.max(2.0, swx.propagation.fof2_mhz);
   const skipEstimate =
     activeBandObj.freq_mhz <= fof2Safe * 0.92
-      ? "0 km (NVIS)"
+      ? fmtDistance(0, units, 0) + " (NVIS)"
       : activeBandObj.freq_mhz > swx.propagation.muf_mhz * 1.05
       ? "Wide / >MUF"
-      : `~${Math.min(2600, Math.round(360 * (activeBandObj.freq_mhz / fof2Safe)))} km`;
+      : "~" + fmtDistance(Math.min(2600, Math.round(360 * (activeBandObj.freq_mhz / fof2Safe))), units, 0);
 
   const pathFitText = validPath
     ? activeBandObj.freq_mhz <= validPath.pathMufMhz
@@ -2506,7 +2508,7 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
                         {location.grid}→{validPath.targetGrid}
                       </span>
                       <span style={{ color: "var(--text-soft)" }}>
-                        {Math.round(validPath.distKm).toLocaleString()} km ({Math.round(validPath.distMi).toLocaleString()} mi)
+                        {fmtDistance(validPath.distKm, units, 0)}
                       </span>
                       <span style={{ color: "#7dd3fc", fontWeight: 700 }}>
                         SP {Math.round(validPath.spDeg).toString().padStart(3, "0")}°

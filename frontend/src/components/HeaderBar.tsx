@@ -1,4 +1,7 @@
+import { UnitPicker } from "./UnitPicker";
+import { fmtBaro } from "../units";
 import { FeedStatus } from "./FeedStatus";
+import { stationView } from "../station";
 import { feedSummary } from "../feeds";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -28,6 +31,7 @@ export interface Props {
   setMode: (m: AppMode) => void;
   config: AppConfig;
   activeLocation: SavedLocation;
+  homeLocation: SavedLocation;
   activeStation: HFStation;
   themes: ThemePack[];
   activeTheme: ThemePack;
@@ -36,7 +40,7 @@ export interface Props {
   failed: boolean;
   onRefresh: () => void;
   onSelectTheme: (themeId: string) => void;
-  onSelectUnits: (units: UnitSystem) => void;
+  onSelectUnits: (units: UnitSystem) => Promise<void>;
   onOpenLocations: () => void;
   onOpenPws: () => void;
   onOpenThemeModal: () => void;
@@ -83,6 +87,7 @@ export const HeaderBar: React.FC<Props> = ({
   setMode,
   config,
   activeLocation,
+  homeLocation,
   activeStation,
   themes,
   activeTheme,
@@ -100,6 +105,7 @@ export const HeaderBar: React.FC<Props> = ({
   rfChips,
   onToggleRfChip,
   onOpenOffline,
+  onExitHfRx,
 }) => {
   const [now, setNow] = useState(() => new Date());
   const [editingCall, setEditingCall] = useState(false);
@@ -172,6 +178,8 @@ export const HeaderBar: React.FC<Props> = ({
   const modelTier = dashboard?.synoptic?.model_tier || "GRID —";
   const isHrrrTier = modelTier.toUpperCase().includes("HRRR");
   const hfRxMeta = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta : null;
+  const view = stationView(homeLocation, activeLocation, hfRxMeta);
+  const viewDetails = `${activeLocation.name} · ${activeLocation.grid} · ${fmtCoords(activeLocation.lat, activeLocation.lon)}`;
   const offlineReadyPct = dashboard?.offline_readiness?.ready_score_pct ?? 0;
   const baroTrend3h = dashboard?.weather?.current?.baro_trend_3h ?? 0;
   const baroDropActive = baroTrend3h <= -3.0;
@@ -275,17 +283,7 @@ export const HeaderBar: React.FC<Props> = ({
             <span>theme.json</span>
           </button>
 
-          <select
-            className="chrome-select units-select"
-            value={config.units}
-            onChange={(e) => onSelectUnits(e.target.value as UnitSystem)}
-            title="Display Units"
-            aria-label="Display Units"
-          >
-            <option value="imperial">°F · kt · hPa</option>
-            <option value="metric">°C · km/h · hPa</option>
-            <option value="aviation">°C · kt · inHg</option>
-          </select>
+          <UnitPicker value={config.units} save={onSelectUnits} />
 
           <button
             className="chrome-btn accent"
@@ -312,7 +310,7 @@ export const HeaderBar: React.FC<Props> = ({
             onClick={() => onOpenOffline?.()}
             title={
               hfRxMeta
-                ? `Active Off-Grid HF-RX Packet from ${hfRxMeta.from_callsign} (${hfRxMeta.mode} · ${hfRxMeta.wire_bytes} B · CRC ${hfRxMeta.crc32_hex}) — click to manage (O)`
+                ? `${summary} packet from ${hfRxMeta.from_callsign} (${hfRxMeta.mode} · ${hfRxMeta.wire_bytes} B · CRC ${hfRxMeta.crc32_hex}) — click to manage (O)`
                 : `Off-Grid Field Toolkit & HF-RX Manager (O)${
                     dashboard?.offline_readiness
                       ? ` · cache inventory ${offlineReadyPct}%`
@@ -322,7 +320,7 @@ export const HeaderBar: React.FC<Props> = ({
           >
             {hfRxMeta ? <WifiOff size={12} /> : <HardDrive size={12} />}
             <span className="offgrid-btn-text">
-              {hfRxMeta ? `HF-RX · ${hfRxMeta.from_callsign}` : "OFF-GRID"}
+              {hfRxMeta ? "WX2 INBOX" : "OFF-GRID"}
             </span>
             {!hfRxMeta && offlineReadyPct >= 60 && (
               <span
@@ -393,7 +391,7 @@ export const HeaderBar: React.FC<Props> = ({
               RIG: {config.radio.rig_model}
             </span>
             <span className="pill warn" title="Live rigctld hookup scheduled for Phase 2">
-              SIM · RIGCTLD READY
+              RADIO SIM · NO RF
             </span>
           </div>
           <div className="tele-row">
@@ -455,7 +453,7 @@ export const HeaderBar: React.FC<Props> = ({
               <strong style={{ color: "var(--ok)" }}>+{snr} dB</strong>
               <span className="tele-sep">|</span>
               WX-FEED:{" "}
-              <strong style={{ color: dashboard && !loading ? "var(--ok)" : "var(--warn)" }}>
+              <strong style={{ color: summary === "LIVE" && !loading ? "var(--ok)" : "var(--warn)" }}>
                 {loading ? "SYNC" : summary}
               </strong>
               <span className="tele-sep">|</span>
@@ -467,16 +465,31 @@ export const HeaderBar: React.FC<Props> = ({
           </div>
 
           <div className="tele-row">
+            {!view.atHome && (
+              <button
+                type="button"
+                className="pill clickable info tele-qth-pill"
+                style={{ maxWidth: "46%" }}
+                disabled={loading}
+                title={`Return to Home · ${view.homeLabel} · Used for position beacons and WX Dispatch`}
+                onClick={hfRxMeta ? onExitHfRx : onRefresh}
+              >
+                <span>↩ Home {homeLocation.grid}</span>
+                <span className="tele-qth-text">{homeLocation.name}</span>
+              </button>
+            )}
             <button
               type="button"
-              className="pill info clickable tele-qth-pill"
+              className={`pill ${view.atHome ? "info" : "warn"} clickable tele-qth-pill`}
+              style={view.atHome ? undefined : { flex: "1 1 0", minWidth: 118 }}
               onClick={onOpenLocations}
-              title="Click to switch or add any QTH / City / Maidenhead Grid / ICAO (L)"
+              title={`${view.viewLabel} · ${viewDetails}\nManage Home and saved locations (L)`}
             >
               <MapPin size={11} style={{ flexShrink: 0 }} />
+              <span>{view.viewLabel} {activeLocation.grid}</span>
               <span className="tele-qth-text">
-                {hfRxMeta ? "VIEW" : "QTH"}: {activeLocation.name} · {activeLocation.grid} ·{" "}
-                {fmtCoords(activeLocation.lat, activeLocation.lon)}
+                {activeLocation.name}
+                {view.atHome && ` · ${fmtCoords(activeLocation.lat, activeLocation.lon)}`}
                 {activeLocation.icao ? ` · ${activeLocation.icao}` : ""}
               </span>
             </button>
@@ -484,11 +497,11 @@ export const HeaderBar: React.FC<Props> = ({
               <span
                 className={`pill storm-alarm-pill ${baroDropSevere ? "severe" : "watch"}`}
                 role="alert"
-                title={`Rapid barometric pressure fall: ${baroTrend3h.toFixed(1)} hPa over 3 hours (${
-                  baroDropSevere ? "Severe bombogenesis / storm threshold <= -6.0 hPa/3h" : "Gale watch threshold <= -3.0 hPa/3h"
+                title={`Rapid barometric pressure fall: ${fmtBaro(baroTrend3h, null, config.units)} over 3 hours (${
+                  baroDropSevere ? `Storm threshold ≤ ${fmtBaro(-6, null, config.units)}/3h` : `Gale watch threshold ≤ ${fmtBaro(-3, null, config.units)}/3h`
                 })`}
               >
-                ⚠ BARO DROP {baroTrend3h.toFixed(1)} hPa/3h ·{" "}
+                ⚠ BARO DROP {fmtBaro(baroTrend3h, null, config.units)}/3h ·{" "}
                 {baroDropSevere ? "SEVERE" : "GALE WATCH"}
               </span>
             )}

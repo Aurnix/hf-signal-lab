@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import numpy as np
 
+from .forecast_cache import trim_cache
 from .weather import c_to_f, compass_dir, hpa_to_inhg
 
 try:
@@ -160,12 +161,7 @@ def _save_npz_atomic(path: Path, state: dict[str, Any]) -> None:
             pass
         raise
 
-    try:
-        files = sorted(GFS_CACHE_DIR.glob("gfs_*.npz"), key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in files[_MAX_CACHE_FILES:]:
-            old.unlink(missing_ok=True)
-    except OSError:
-        pass
+    trim_cache(GFS_CACHE_DIR, "gfs", AVAILABLE_FHRS, _MAX_CACHE_FILES)
 
 
 def _load_npz(path: Path) -> dict[str, Any] | None:
@@ -273,8 +269,9 @@ async def ensure_global_gfs(
     *,
     fhr: int = 0,
     force_refresh: bool = False,
+    stage_cycle: tuple[str, int] | None = None,
 ) -> dict[str, Any] | None:
-    """Ensure NOAA GFS 0.25° global surface grid for forecast hour `fhr` is loaded in RAM."""
+    """Load a GFS grid, or stage a specific cycle to disk without changing the live view."""
     if eccodes is None:
         return None
     fhr = normalize_fhr(fhr)
@@ -284,6 +281,7 @@ async def ensure_global_gfs(
     existing = _GFS_STATES.get(fhr)
     if (
         existing is not None
+        and stage_cycle is None
         and not force_refresh
         and (now - _LAST_CYCLE_CHECK) < _CHECK_INTERVAL_S
     ):
@@ -293,7 +291,7 @@ async def ensure_global_gfs(
     if client is None:
         client = httpx.AsyncClient(timeout=20.0, headers=HEADERS)
     try:
-        cycle = await _ensure_active_cycle(client, force_refresh=force_refresh)
+        cycle = stage_cycle or await _ensure_active_cycle(client, force_refresh=force_refresh)
         if cycle is None:
             return _GFS_STATES.get(fhr) or _load_newest_disk_cache(fhr)
         ymd, cyc = cycle
@@ -301,23 +299,28 @@ async def ensure_global_gfs(
         async with _get_fhr_lock(fhr):
             cycle_id = f"{ymd}_{cyc:02d}z_f{fhr:03d}"
             cur = _GFS_STATES.get(fhr)
-            if cur is not None and cur.get("cycle_id") == cycle_id and not force_refresh:
+            if stage_cycle is None and cur is not None and cur.get("cycle_id") == cycle_id and not force_refresh:
                 return cur
 
             cache_path = _cycle_cache_path(ymd, cyc, fhr)
             if not force_refresh and cache_path.exists():
                 disk_loaded = _load_npz(cache_path)
-                if disk_loaded is not None:
-                    _GFS_STATES[fhr] = disk_loaded
+                if disk_loaded is not None and disk_loaded["cycle_id"] == cycle_id:
+                    if stage_cycle is None:
+                        _GFS_STATES[fhr] = disk_loaded
                     return disk_loaded
+
+            if stage_cycle is not None and cur is not None and cur.get("cycle_id") == cycle_id:
+                await asyncio.to_thread(_save_npz_atomic, cache_path, cur)
+                return cur
 
             grib_url = f"{GFS_S3_BASE}/gfs.{ymd}/{cyc:02d}/atmos/gfs.t{cyc:02d}z.pgrb2.0p25.f{fhr:03d}"
             idx_resp = await client.get(f"{grib_url}.idx", timeout=10.0)
             if idx_resp.status_code != 200:
-                return cur or _load_newest_disk_cache(fhr)
+                return None if stage_cycle else cur or _load_newest_disk_cache(fhr)
             ranges = _parse_idx_ranges(idx_resp.text)
             if len(ranges) != len(TARGET_FIELDS):
-                return cur or _load_newest_disk_cache(fhr)
+                return None if stage_cycle else cur or _load_newest_disk_cache(fhr)
 
             async def fetch_range(key: str, rng: tuple[int, int | None]) -> tuple[str, bytes]:
                 start, end = rng
@@ -355,11 +358,13 @@ async def ensure_global_gfs(
             try:
                 await asyncio.to_thread(_save_npz_atomic, cache_path, state)
             except Exception:
-                pass
-            _GFS_STATES[fhr] = state
+                if stage_cycle is not None:
+                    return None
+            if stage_cycle is None:
+                _GFS_STATES[fhr] = state
             return state
     except Exception:
-        return _GFS_STATES.get(fhr) or _load_newest_disk_cache(fhr)
+        return None if stage_cycle else _GFS_STATES.get(fhr) or _load_newest_disk_cache(fhr)
     finally:
         if close_client:
             await client.aclose()

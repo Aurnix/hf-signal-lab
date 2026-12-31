@@ -126,6 +126,34 @@ def test_old_metar_and_stale_pws_do_not_override_a_current_model():
     assert w["health"]["pws"]["state"] == w["health"]["aviation"]["state"] == "stale"
 
 
+def test_simulated_pws_provenance_replaced_on_real_ingest(monkeypatch):
+    from backend import main
+    from backend.providers import pws
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(pws, "_LATEST_PWS", None)
+    monkeypatch.setattr(main, "load_config", lambda: {"pws": {}})
+    monkeypatch.setattr(main, "save_config", lambda cfg: None)
+    response = TestClient(main.app).post("/api/pws/simulate", json={})
+    assert response.status_code == 200
+    reading = asyncio.run(pws.poll_pws({"enabled": True}))
+    assert response.json()["reading"]["source"] == reading["source"] == "simulation"
+    w, swx = query(valid, pws_reading=reading)
+    assert w["current"]["sources"]["wind"].startswith("PWS:")
+    assert w["pws"]["source"] == "simulation"
+    assert w["health"]["pws"]["origin"] == "Simulated PWS"
+    monkeypatch.setattr(main, "get_offline_readiness", lambda: {})
+    packet = TestClient(main.app).post("/api/wx-bundle/ingest", json={
+        "wire_b64": build_wx_bundle(w, swx)["v2_binary"]["wire_b64"],
+        "origin": "simulation", "mode": "PWS SIM",
+    })
+    assert packet.status_code == 200
+    assert packet.json()["dashboard"]["hf_rx_meta"]["origin"] == "simulation"
+    assert rx.list_rx_packets()[0]["mode"] == "PWS SIM"
+    pws.ingest_ecowitt_payload({"tempf": 50})
+    assert asyncio.run(pws.poll_pws({"enabled": True}))["source"] == "ecowitt_push"
+
+
 def test_only_xray_preserves_independent_warning():
     def flare(req):
         if "xrays" in req.url.path:

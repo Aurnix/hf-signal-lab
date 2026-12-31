@@ -12,15 +12,12 @@ import asyncio
 import json
 import math
 import time
-import zlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zipfile import BadZipFile
-
-import numpy as np
 
 from . import gfs_global, hrrr_conus
+from .forecast_cache import disk_inventory
 
 APP_DATA_DIR = Path.home() / ".hf-signal-lab"
 HF_RX_STORE_PATH = APP_DATA_DIR / "hf_rx_store.json"
@@ -185,39 +182,6 @@ def _dir_bytes_and_count(path: Path, *, recursive: bool = False) -> tuple[int, i
     return total, count
 
 
-def _disk_inventory(cache_dir: Path, model: str, hours: tuple[int, ...]) -> tuple[str | None, list[int]]:
-    """Inventory the newest run on disk. RAM entries may not survive a restart.
-
-    Read only the small NPZ metadata fields. This checks the run and lead but
-    does not decompress the weather arrays or establish their freshness.
-    """
-    width = 3 if model == "gfs" else 2
-    runs: dict[str, set[int]] = {}
-    try:
-        paths = list(cache_dir.glob(f"{model}_*.npz"))
-    except OSError:
-        return None, []
-    for path in paths:
-        try:
-            with np.load(path, allow_pickle=False) as archive:
-                if not {"prmsl", "tmp2m", "u10", "v10", "fetched_at"}.issubset(archive.files):
-                    continue
-                ymd = str(archive["cycle_ymd"].item())
-                cyc = int(archive["cycle_hour"].item())
-                fhr = int(archive["fhr"].item())
-            if fhr not in hours or path.name != f"{model}_{ymd}_{cyc:02d}z_f{fhr:0{width}d}.npz":
-                continue
-            if len(ymd) != 8 or (model == "gfs" and cyc % 6):
-                continue
-            run = datetime.strptime(ymd, "%Y%m%d").replace(hour=cyc)
-            runs.setdefault(run.strftime("%Y-%m-%dT%H:00:00Z"), set()).add(fhr)
-        except (OSError, ValueError, KeyError, TypeError, OverflowError, EOFError, BadZipFile, zlib.error, RuntimeError):
-            # A download may have been interrupted, replaced or evicted.
-            continue
-    newest = max(runs, default=None)
-    return (newest, sorted(runs[newest])) if newest else (None, [])
-
-
 def _read_hf_rx_store(path: Path) -> tuple[int, int]:
     """Return (packet_count, file_bytes) from `hf_rx_store.json`, gracefully handling missing/corrupt files."""
     if not path.exists() or not path.is_file():
@@ -249,8 +213,10 @@ def get_offline_readiness() -> dict[str, Any]:
     hf_rx_packets, hf_rx_bytes = _read_hf_rx_store(HF_RX_STORE_PATH)
     winlink_bytes, winlink_products = _dir_bytes_and_count(WINLINK_CACHE_DIR, recursive=True)
 
-    gfs_cycle, gfs_fhrs = _disk_inventory(gfs_global.GFS_CACHE_DIR, "gfs", gfs_global.AVAILABLE_FHRS)
-    hrrr_cycle, hrrr_fhrs = _disk_inventory(hrrr_conus.HRRR_CACHE_DIR, "hrrr", hrrr_conus.AVAILABLE_FHRS)
+    gfs_runs = disk_inventory(gfs_global.GFS_CACHE_DIR, "gfs", gfs_global.AVAILABLE_FHRS)
+    hrrr_runs = disk_inventory(hrrr_conus.HRRR_CACHE_DIR, "hrrr", hrrr_conus.AVAILABLE_FHRS)
+    gfs_fhrs = gfs_runs[0]["cached_fhrs"] if gfs_runs else []
+    hrrr_fhrs = hrrr_runs[0]["cached_fhrs"] if hrrr_runs else []
 
     gfs_mb = round(gfs_bytes / _MB, 2)
     hrrr_mb = round(hrrr_bytes / _MB, 2)
@@ -275,8 +241,10 @@ def get_offline_readiness() -> dict[str, Any]:
         )
 
     return {
-        "gfs_cycle_utc": gfs_cycle,
-        "hrrr_cycle_utc": hrrr_cycle,
+        "gfs_runs": gfs_runs,
+        "hrrr_runs": hrrr_runs,
+        "gfs_cycle_utc": gfs_runs[0]["cycle_utc"] if gfs_runs else None,
+        "hrrr_cycle_utc": hrrr_runs[0]["cycle_utc"] if hrrr_runs else None,
         "gfs_cached_fhrs": gfs_fhrs,
         "gfs_cache_mb": gfs_mb,
         "hrrr_cached_fhrs": hrrr_fhrs,
@@ -286,6 +254,57 @@ def get_offline_readiness() -> dict[str, Any]:
         "total_cache_mb": total_mb,
         "ready_score_pct": ready_score,
         "summary": summary,
+    }
+
+
+async def retry_missing_hours(
+    client: Any, model: str, cycle_utc: str | None, fhrs: list[int],
+) -> dict[str, Any]:
+    """Repair only requested gaps in one model run. Never follow a moving latest cycle."""
+    if model == "gfs":
+        provider, fetch, targets = gfs_global, gfs_global.ensure_global_gfs, _DEFAULT_PRESTAGE_FHRS
+    elif model == "hrrr":
+        provider, fetch, targets = hrrr_conus, hrrr_conus.ensure_hrrr_conus, _HRRR_PRESTAGE_FHRS
+    else:
+        raise ValueError("Select GFS or HRRR.")
+    if not fhrs or not set(fhrs).issubset(targets):
+        raise ValueError(f"Select supported {model.upper()} staging hours.")
+
+    started = time.monotonic()
+    ready = await asyncio.to_thread(get_offline_readiness)
+    if ready[f"{model}_cycle_utc"] != cycle_utc:
+        return {"status": "changed", "readiness": ready}
+    missing = sorted(set(fhrs).difference(ready[f"{model}_cached_fhrs"]))
+    if not missing:
+        return {"status": "noop", "readiness": ready}
+    if cycle_utc is None:
+        # An entirely failed model can be retried without staging the other one.
+        cycle = await provider._ensure_active_cycle(client)
+        if cycle is None:
+            return {"status": "unavailable", "readiness": ready}
+        cycle_utc = datetime.strptime(f"{cycle[0]}{cycle[1]:02d}", "%Y%m%d%H").strftime("%Y-%m-%dT%H:00:00Z")
+    else:
+        run = datetime.strptime(cycle_utc, "%Y-%m-%dT%H:%M:%SZ")
+        cycle = (run.strftime("%Y%m%d"), run.hour)
+
+    # Each hour already issues four parallel range requests. Keep retries serial
+    # and verify the final files, regardless of a fallback or a failed write.
+    for hour in missing:
+        try:
+            await fetch(client, fhr=hour, stage_cycle=cycle)
+        except Exception:
+            continue
+    ready = await asyncio.to_thread(get_offline_readiness)
+    saved = next((r["cached_fhrs"] for r in ready[f"{model}_runs"] if r["cycle_utc"] == cycle_utc), [])
+    ok = sorted(set(missing).intersection(saved))
+    failed = sorted(set(missing).difference(saved))
+    return {
+        "status": "ok" if not failed else "partial" if ok else "failed",
+        "cycle_utc": cycle_utc,
+        "ok": ok,
+        "failed": failed,
+        "readiness": ready,
+        "elapsed_s": round(time.monotonic() - started, 2),
     }
 
 

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Bookmark, Check, Copy, MapPin, X } from "lucide-react";
-import { fmtBaro, fmtTemp, fmtWind } from "../api";
+import { fmtBaro, fmtDistance, fmtTemp, fmtWind } from "../units";
 import { chartTime, utc } from "../mapForecast";
 import type { SynopticPayload, UnitSystem } from "../types";
 
@@ -55,7 +55,7 @@ export function MapInspector({ readout, point, grid, source, unit, from, pending
   return <section aria-label="Point inspector" className="map-sheet point-sheet">
     <header><strong>{readout.grid} · {readout.coords}</strong>
       <button aria-label="Close point inspector" onClick={onClose}><X /></button></header>
-    <div className="point-meta">{Math.round(readout.distKm)} km from {from} · {readout.bearingDeg}° {readout.bearingCard}</div>
+    <div className="point-meta">{fmtDistance(readout.distKm, unit, 0)} from {from} · {readout.bearingDeg}° {readout.bearingCard}</div>
     <div className="point-data">
       <div className="point-source"><strong>{source}</strong>
         {grid?.valid_time && <span>Valid {utc(chartTime(grid.valid_time))}</span>}
@@ -63,13 +63,13 @@ export function MapInspector({ readout, point, grid, source, unit, from, pending
       {b && nearest ? <>
         <div className="point-values">
           <span><small>Air temp</small>{fmtTemp(b.temp_f, b.temp_c, unit)}</span>
-          <span><small>MSLP</small>{fmtBaro(b.pressure_hpa, b.pressure_hpa * 0.02953, unit)}</span>
-          <span><small>Wind</small>{fmtWind(Math.round(b.dir_deg) + "°", b.speed_kt, null, b.speed_kt * 1.852, null, unit)}</span>
+          <span><small>MSLP</small>{fmtBaro(b.pressure_hpa, null, unit)}</span>
+          <span><small>Wind</small>{fmtWind(Math.round(b.dir_deg) + "°", b.speed_kt, null, null, null, unit)}</span>
         </div>
-        <span>Nearest grid sample · {nearest.km.toFixed(1)} km away</span>
+        <span>Nearest grid sample · {fmtDistance(nearest.km, unit)} away</span>
       </> : <span>{error || (pending ? "Loading grid…" : "No grid coverage here")}</span>}
       {observation && <div className="point-obs" title={observation.metar.raw}>
-        METAR {observation.metar.icao} · {observation.km.toFixed(0)} km · {observation.metar.flt_cat} · {fmtTemp(observation.metar.temp_f, observation.metar.temp_c, unit)}
+        METAR {observation.metar.icao} · {fmtDistance(observation.km, unit, 0)} · {observation.metar.flt_cat} · {fmtTemp(observation.metar.temp_f, observation.metar.temp_c, unit)}
       </div>}
     </div>
     <div className="point-actions">

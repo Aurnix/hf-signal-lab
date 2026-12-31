@@ -781,7 +781,8 @@ async def get_station_weather(
         "air": cached_status("Air quality", _CACHE.get(f"aqi:{lat:.2f}:{lon:.2f}") if aqi else None, 900),
     }
     if pws_reading:
-        health["pws"] = status("PWS", parse_utc(pws_reading.get("received_at")), 600)
+        origin = "Simulated PWS" if pws_reading.get("source") == "simulation" else "PWS"
+        health["pws"] = status(origin, parse_utc(pws_reading.get("received_at")), 600)
         if health["pws"]["state"] != "fresh":
             pws_reading = None
     if health["aviation"]["state"] == "stale" and health["model"]["state"] == "fresh":

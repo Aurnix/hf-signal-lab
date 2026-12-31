@@ -59,7 +59,9 @@ def _first_flt(payload: dict[str, Any], *keys: str) -> float | None:
     return None
 
 
-def ingest_ecowitt_payload(payload: dict[str, Any], station_name: str = "Local WS-2902") -> dict[str, Any]:
+def ingest_ecowitt_payload(
+    payload: dict[str, Any], station_name: str = "Local WS-2902", *, simulated: bool = False,
+) -> dict[str, Any]:
     """Parse standard Ecowitt / Ambient WS-2902 Customized Server POST/GET form payload."""
     global _LATEST_PWS
     temp_f = _first_flt(payload, "tempf", "tempinf")
@@ -79,7 +81,7 @@ def ingest_ecowitt_payload(payload: dict[str, Any], station_name: str = "Local W
     resolved_name = str(st_raw) if isinstance(st_raw, str) and st_raw.strip() else station_name
 
     reading = {
-        "source": "ecowitt_push",
+        "source": "simulation" if simulated else "ecowitt_push",
         "station_name": resolved_name,
         "received_at": datetime.now(timezone.utc).isoformat(),
         "temp_c": temp_c,

@@ -23,6 +23,32 @@ export function byteLimit(seconds: number, bps: number) {
   return Number.isSafeInteger(limit) ? limit : null;
 }
 
+export interface TransferSample {
+  bytes: number;
+  elapsed: number;
+}
+
+export function measuredBps({ bytes, elapsed }: TransferSample) {
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || !Number.isFinite(elapsed) || elapsed <= 0 || elapsed > Number.MAX_SAFE_INTEGER) return null;
+  const bps = bytes * 8 / elapsed;
+  return Number.isFinite(bps) && bps > 0 ? bps : null;
+}
+
+// The reserve is fixed per transfer. Only the payload uses the measured rate.
+// Invalid active samples must not silently revert to a faster nominal rate.
+export function airtimeBudget(limit: number, reserve: number, nominalBps: number, sample?: TransferSample) {
+  const nominalCapacity = byteLimit(limit, nominalBps);
+  const bps = sample ? measuredBps(sample) : nominalBps;
+  if (nominalCapacity == null || bps == null || !Number.isSafeInteger(reserve) || reserve < 0) return null;
+  const available = Math.max(0, limit - reserve);
+  // Scale the original byte count before division so exact whole-byte fits
+  // aren't rounded down by a fractional intermediate rate.
+  const capacity = sample ? Math.floor(available * sample.bytes / sample.elapsed)
+    : Math.floor(available * nominalBps / 8);
+  if (!Number.isSafeInteger(capacity)) return null;
+  return { nominalCapacity, capacity, available, bps };
+}
+
 // Match Python's round-to-even at half steps, including fractional grid spacing.
 function roundEven(n: number) {
   const floor = Math.floor(n);

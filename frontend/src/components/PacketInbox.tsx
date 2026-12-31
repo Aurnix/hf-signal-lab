@@ -19,7 +19,7 @@ function sanitizeFilenamePart(val: string | null | undefined, fallback: string):
 function exportWx2File(pkt: HfRxPacketRecord): void {
   const call = sanitizeFilenamePart(pkt.from_callsign, "HFRX");
   const grid = sanitizeFilenamePart(pkt.qth?.grid, "GRID");
-  const filename = `${call}_${grid}.wx2`;
+  const filename = `${pkt.origin === "simulation" ? "SIMULATED_" : ""}${call}_${grid}.wx2`;
   const blob = new Blob([pkt.wire_b64 || ""], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -104,7 +104,8 @@ export function PacketInbox({ compact, search, setSearch }: Props) {
           <div className="wx-actions">
             <button className="chrome-btn accent" aria-label={"Open in Weather · " + identity} disabled={!!opening || deleting === pkt.id} title={identity}
               onClick={() => { setConfirm(null); open(pkt.id); }}>{reading ? "Opening…" : "Open in Weather"}</button>
-            <button className="chrome-btn" aria-label={"Export WX2 " + identity} title="Export .wx2"
+            <button className="chrome-btn" aria-label={"Export WX2 " + identity}
+              title={pkt.origin === "simulation" ? "Export simulated .wx2 · Only the filename identifies the simulation" : "Export .wx2"}
               disabled={!pkt.wire_b64} onClick={() => exportWx2File(pkt)}><Download size={12}/></button>
             <button className="chrome-btn" aria-label={"Delete packet " + identity} aria-expanded={asking}
               disabled={current || !!deleting || reading} title={current ? "Return to live weather before deleting" : "Delete packet"}

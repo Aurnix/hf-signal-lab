@@ -25,7 +25,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { api, fmtBaro, fmtTemp, fmtWind } from "../api";
+import { api } from "../api";
+import { display, fmtBaro, fmtDistance, fmtSpeed, fmtTemp, fmtWind } from "../units";
 import type {
   DashboardPayload,
   HfRxMapPin,
@@ -361,37 +362,30 @@ function hitRectBox(mx: number, my: number, b: RectBox, pad = 3): boolean {
 }
 
 function fmtBuoyWave(b: MarineBuoy, units: UnitSystem): string | null {
-  if (units === "metric") {
+  if (display(units).height === "m") {
     const m = b.wave_m ?? (b.wave_ft != null ? b.wave_ft * 0.3048 : null);
     return m != null && Number.isFinite(m) ? `${m.toFixed(1)}m` : null;
   }
-  const ft = b.wave_ft ?? (b.wave_m != null ? b.wave_m * 3.28084 : null);
+  const ft = b.wave_ft ?? (b.wave_m != null ? b.wave_m / 0.3048 : null);
   return ft != null && Number.isFinite(ft) ? `${ft.toFixed(1)}ft` : null;
+}
+
+function buoyDistanceKm(b: MarineBuoy) {
+  return b.distance_km ?? (b.distance_nm != null ? b.distance_nm * 1.852 : null);
 }
 
 function fmtBuoyShortLabel(b: MarineBuoy, units: UnitSystem): string {
   const wave = fmtBuoyWave(b, units);
   if (wave) return `${b.station_id} ${wave}`;
   if (b.wind_kt != null && Number.isFinite(b.wind_kt)) {
-    return `${b.station_id} ${Math.round(b.wind_kt)}kt`;
+    return `${b.station_id} ${fmtSpeed(b.wind_kt, units)}`;
   }
   return b.station_id;
 }
 
 function fmtHfRxShortLabel(pin: HfRxMapPin, units: UnitSystem): string {
-  const temp =
-    units === "imperial"
-      ? pin.temp_f != null
-        ? `${Math.round(pin.temp_f)}°F`
-        : pin.temp_c != null
-        ? `${Math.round((pin.temp_c * 9) / 5 + 32)}°F`
-        : ""
-      : pin.temp_c != null
-      ? `${Math.round(pin.temp_c)}°C`
-      : pin.temp_f != null
-      ? `${Math.round(((pin.temp_f - 32) * 5) / 9)}°C`
-      : "";
-  return `◆ ${pin.callsign}${temp ? ` ${temp}` : ""}`;
+  const temp = fmtTemp(pin.temp_f, pin.temp_c, units);
+  return `◆ ${pin.callsign}${temp === "—" ? "" : ` ${temp}`}`;
 }
 
 function hazardToneColor(
@@ -455,9 +449,11 @@ export const SynopticMap: React.FC<Props> = ({
   const [looping, setLooping] = useState(false);
   const [radarIdx, setRadarIdx] = useState(0);
   const [hover, setHover] = useState<HoverInfo | null>(null);
+  useEffect(() => { setHover(null); }, [units]);
   const [pointOnRight, setPointOnRight] = useState(false);
   const [probe, setProbe] = useState<ProbeCoords | null>(null);
   const [selectedBuoy, setSelectedBuoy] = useState<MarineBuoy | null>(null);
+  const selectedBuoyKm = selectedBuoy && buoyDistanceKm(selectedBuoy);
   const { pins, loaded: inboxReady } = useInbox();
   const [selectedHfRx, setSelectedHfRx] = useState<HfRxMapPin | null>(null);
   useEffect(() => {
@@ -2052,15 +2048,8 @@ export const SynopticMap: React.FC<Props> = ({
           const p = map.project([m.lon, m.lat]);
           if (p.x < 16 || p.x > rect.width - 54 || p.y < safeTop + 4 || p.y > safeBottom - 6)
             continue;
-          const tStr =
-            units === "imperial"
-              ? m.temp_f != null
-                ? `${Math.round(m.temp_f)}°`
-                : ""
-              : m.temp_c != null
-              ? `${Math.round(m.temp_c)}°`
-              : "";
-          const label = `${m.icao} ${tStr}`.trim();
+          const temp = fmtTemp(m.temp_f, m.temp_c, units);
+          const label = temp === "—" ? m.icao : `${m.icao} ${temp}`;
           const tw = ctx.measureText(label).width;
           const box: RectBox = {
             x0: p.x - 4,
@@ -2148,7 +2137,7 @@ export const SynopticMap: React.FC<Props> = ({
               midPt.y > safeTop + 10 &&
               midPt.y < safeBottom - 10
             ) {
-              const callout = `${Math.round(leg.distance_nm)}nm · ${Math.round(leg.max_wind_kt)}kt`;
+              const callout = `${fmtDistance(leg.distance_km, units, 0)} · ${fmtSpeed(leg.max_wind_kt, units)}`;
               ctx.font = '700 9px "JetBrains Mono", monospace';
               const ctw = ctx.measureText(callout).width + 8;
               const cbox: RectBox = {
@@ -2234,7 +2223,7 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.fillText(String(idx + 1), p.x, p.y + 0.5);
 
         if (rPt && p.x > 24 && p.x < rect.width - 70 && p.y > safeTop + 6 && p.y < safeBottom - 6) {
-          const wpTag = `+${rPt.eta_h.toFixed(1)}h · ${Math.round(rPt.wind_kt)}kt`;
+          const wpTag = `+${rPt.eta_h.toFixed(1)}h · ${fmtSpeed(rPt.wind_kt, units)}`;
           ctx.font = '700 8.8px "JetBrains Mono", monospace';
           const tw = ctx.measureText(wpTag).width + 7;
           const tbox: RectBox = {
@@ -2410,19 +2399,8 @@ export const SynopticMap: React.FC<Props> = ({
             title: `HF-RX · ${pin.callsign} (${pin.grid})`,
             lines: [
               `${pin.name} · CRC ${pin.crc32_hex}`,
-              `Temp: ${fmtTemp(pin.temp_f, pin.temp_c, units)} · Wind: ${fmtWind(
-                pin.wind_dir_card,
-                pin.wind_kt,
-                null,
-                pin.wind_kt != null ? pin.wind_kt * 1.852 : null,
-                null,
-                units
-              )}`,
-              `Baro: ${fmtBaro(
-                pin.baro_hpa,
-                pin.baro_hpa != null ? pin.baro_hpa * 0.02953 : null,
-                units
-              )} · Click to load packet`,
+              `Temp: ${fmtTemp(pin.temp_f, pin.temp_c, units)} · Wind: ${fmtWind(pin.wind_dir_card, pin.wind_kt, null, null, null, units)}`,
+              `Baro: ${fmtBaro(pin.baro_hpa, null, units)} · Click to load packet`,
             ],
           });
           return;
@@ -2441,21 +2419,11 @@ export const SynopticMap: React.FC<Props> = ({
           const sstTxt = fmtTemp(b.water_temp_f, b.water_temp_c, units);
           const windTxt =
             b.wind_kt != null
-              ? fmtWind(
-                  b.wind_dir_card || "",
-                  b.wind_kt,
-                  b.gust_kt,
-                  b.wind_kt * 1.852,
-                  b.gust_kt != null ? b.gust_kt * 1.852 : null,
-                  units
-                )
+              ? fmtWind(b.wind_dir_card || "", b.wind_kt, b.gust_kt, null, null, units)
               : "N/A";
-          const baroTxt = fmtBaro(
-            b.pressure_hpa,
-            b.pressure_hpa != null ? b.pressure_hpa * 0.02953 : null,
-            units
-          );
-          const distTxt = b.distance_nm != null ? ` · ${b.distance_nm.toFixed(0)} nm` : "";
+          const baroTxt = fmtBaro(b.pressure_hpa, null, units);
+          const distance = buoyDistanceKm(b);
+          const distTxt = distance != null ? ` · ${fmtDistance(distance, units, 0)}` : "";
           setHover({
             x: mx,
             y: my,
@@ -2482,7 +2450,7 @@ export const SynopticMap: React.FC<Props> = ({
             y: my,
             title: `${m.icao} — ${m.name} [${m.flt_cat}]`,
             lines: [
-              `Temp: ${fmtTemp(m.temp_f, m.temp_c, units)} · Wind: ${m.wind_dir}° @ ${m.wind_kt} kt`,
+              `Temp: ${fmtTemp(m.temp_f, m.temp_c, units)} · Wind: ${m.wind_dir}° @ ${fmtSpeed(m.wind_kt, units)}`,
               m.raw,
             ],
           });
@@ -2500,8 +2468,8 @@ export const SynopticMap: React.FC<Props> = ({
             y: my,
             title: `Synoptic Grid ${b.lat.toFixed(2)}°, ${b.lon.toFixed(2)}°`,
             lines: [
-              `MSLP: ${b.pressure_hpa} hPa · Temp: ${fmtTemp(b.temp_f, b.temp_c, units)}`,
-              `10m Wind: ${b.dir_deg}° @ ${b.speed_kt} kt`,
+              `MSLP: ${fmtBaro(b.pressure_hpa, null, units)} · Temp: ${fmtTemp(b.temp_f, b.temp_c, units)}`,
+              `10m Wind: ${b.dir_deg}° @ ${fmtSpeed(b.speed_kt, units)}`,
             ],
           });
           return;
@@ -2683,7 +2651,9 @@ export const SynopticMap: React.FC<Props> = ({
             : isHfRxActive ? "Packet locked"
             : isForecastMode ? <b className="map-warn">+{forecastHour}h · Live layers paused</b>
             : layers.radar && !offlineModeActive ? "Radar " + radarNote
-            : synoptic?.pressure_range.min_hpa != null ? `MSLP ${synoptic.pressure_range.min_hpa}–${synoptic.pressure_range.max_hpa} hPa` : "No pressure grid"}
+            : synoptic?.pressure_range.min_hpa != null && synoptic.pressure_range.max_hpa != null
+              ? `MSLP ${fmtBaro(synoptic.pressure_range.min_hpa, null, units)}–${fmtBaro(synoptic.pressure_range.max_hpa, null, units)}`
+              : "No pressure grid"}
         </span>
       </div>
       <div
@@ -3046,7 +3016,7 @@ export const SynopticMap: React.FC<Props> = ({
                 >
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
                     <span style={{ fontWeight: 800, color: "var(--text-value)", fontSize: 10 }}>
-                      {routeResult.summary.total_nm.toFixed(1)} nm · {routeResult.summary.total_hours.toFixed(1)}h
+                      {fmtDistance(routeResult.summary.total_km, units)} · {routeResult.summary.total_hours.toFixed(1)}h
                     </span>
                     <span
                       style={{
@@ -3073,17 +3043,18 @@ export const SynopticMap: React.FC<Props> = ({
                   </div>
                   <div style={{ display: "flex", gap: 10, color: "var(--text-soft)", fontSize: 9.5, flexWrap: "wrap" }}>
                     <span>
-                      MAX <strong style={{ color: "var(--text-value)" }}>{Math.round(routeResult.summary.max_wind_kt)} kt</strong>
+                      MAX <strong style={{ color: "var(--text-value)" }}>{fmtSpeed(routeResult.summary.max_wind_kt, units)}</strong>
                     </span>
                     <span>
                       BF <strong style={{ color: "var(--text-value)" }}>{routeResult.summary.max_beaufort}</strong>
                     </span>
                     <span>
-                      AVG HD <strong style={{ color: "var(--text-value)" }}>{Math.round(routeResult.summary.avg_headwind_kt)} kt</strong>
+                      AVG HD <strong style={{ color: "var(--text-value)" }}>{fmtSpeed(routeResult.summary.avg_headwind_kt, units)}</strong>
                     </span>
                   </div>
                   <div style={{ fontSize: 9.2, color: "var(--text-soft)", lineHeight: 1.3 }}>
-                    {routeResult.summary.hazard_summary}
+                    {display(units).wind === "kt" ? routeResult.summary.hazard_summary
+                      : routeResult.summary.hazard_summary.replace(/\bpeak [\d.]+ kt\b/, "peak " + fmtSpeed(routeResult.summary.max_wind_kt, units))}
                   </div>
                   {routeResult.offline_fallback && (
                     <div style={{ fontSize: 8.8, color: "var(--warn)", fontWeight: 700 }}>
@@ -3111,8 +3082,8 @@ export const SynopticMap: React.FC<Props> = ({
                         : "var(--ok)";
                     const hdTwLabel =
                       pt.headwind_kt >= 0
-                        ? `HD ${Math.round(pt.headwind_kt)}kt`
-                        : `TW ${Math.round(-pt.headwind_kt)}kt`;
+                        ? `HD ${fmtSpeed(pt.headwind_kt, units)}`
+                        : `TW ${fmtSpeed(-pt.headwind_kt, units)}`;
                     return (
                       <div
                         key={pt.index}
@@ -3149,7 +3120,7 @@ export const SynopticMap: React.FC<Props> = ({
                           </span>
                         </div>
                         <div style={{ fontWeight: 700, color: rowColor, whiteSpace: "nowrap" }}>
-                          {pt.wind_dir_card} {Math.round(pt.wind_kt)}kt · BF{pt.beaufort}
+                          {pt.wind_dir_card} {fmtSpeed(pt.wind_kt, units)} · BF{pt.beaufort}
                         </div>
                         <div style={{ color: "var(--text-dim)", fontSize: 8.6, whiteSpace: "nowrap" }}>
                           +{pt.eta_h.toFixed(1)}h · {formatValidShortUtc(pt.eta_utc)}
@@ -3307,25 +3278,14 @@ export const SynopticMap: React.FC<Props> = ({
                 <div style={{ fontSize: 8.2, color: "#d8b4fe" }}>WIND</div>
                 <strong style={{ color: "#ffffff" }}>
                   {selectedHfRx.wind_kt != null
-                    ? fmtWind(
-                        selectedHfRx.wind_dir_card,
-                        selectedHfRx.wind_kt,
-                        null,
-                        selectedHfRx.wind_kt * 1.852,
-                        null,
-                        units
-                      )
+                    ? fmtWind(selectedHfRx.wind_dir_card, selectedHfRx.wind_kt, null, null, null, units)
                     : "—"}
                 </strong>
               </div>
               <div>
                 <div style={{ fontSize: 8.2, color: "#d8b4fe" }}>BARO</div>
                 <strong style={{ color: "#ffffff" }}>
-                  {fmtBaro(
-                    selectedHfRx.baro_hpa,
-                    selectedHfRx.baro_hpa != null ? selectedHfRx.baro_hpa * 0.02953 : null,
-                    units
-                  )}
+                  {fmtBaro(selectedHfRx.baro_hpa, null, units)}
                 </strong>
               </div>
             </div>
@@ -3405,9 +3365,9 @@ export const SynopticMap: React.FC<Props> = ({
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800, color: "#67e8f9", fontSize: 11 }}>
                 <Anchor size={12} color={BUOY_CYAN} />
                 NDBC {selectedBuoy.station_id}
-                {selectedBuoy.distance_nm != null && (
+                {selectedBuoyKm != null && (
                   <span style={{ fontSize: 9.2, color: "#a5f3fc", fontWeight: 600 }}>
-                    · {selectedBuoy.distance_nm.toFixed(1)} nm
+                    · {fmtDistance(selectedBuoyKm, units)}
                   </span>
                 )}
               </span>
@@ -3465,25 +3425,14 @@ export const SynopticMap: React.FC<Props> = ({
                 <div style={{ fontSize: 8.2, color: "#67e8f9" }}>WIND / GUST</div>
                 <div style={{ fontWeight: 700, color: "#ffffff" }}>
                   {selectedBuoy.wind_kt != null
-                    ? fmtWind(
-                        selectedBuoy.wind_dir_card || "",
-                        selectedBuoy.wind_kt,
-                        selectedBuoy.gust_kt,
-                        selectedBuoy.wind_kt * 1.852,
-                        selectedBuoy.gust_kt != null ? selectedBuoy.gust_kt * 1.852 : null,
-                        units
-                      )
+                    ? fmtWind(selectedBuoy.wind_dir_card || "", selectedBuoy.wind_kt, selectedBuoy.gust_kt, null, null, units)
                     : "—"}
                 </div>
               </div>
               <div>
                 <div style={{ fontSize: 8.2, color: "#67e8f9" }}>PRESSURE</div>
                 <div style={{ fontWeight: 700, color: "#ffffff" }}>
-                  {fmtBaro(
-                    selectedBuoy.pressure_hpa,
-                    selectedBuoy.pressure_hpa != null ? selectedBuoy.pressure_hpa * 0.02953 : null,
-                    units
-                  )}
+                  {fmtBaro(selectedBuoy.pressure_hpa, null, units)}
                 </div>
               </div>
             </div>

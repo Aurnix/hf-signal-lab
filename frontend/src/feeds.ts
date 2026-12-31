@@ -16,10 +16,18 @@ export function feedRows(d: DashboardPayload) {
   return Object.entries({ ...d.weather.health, ...d.space_weather.health, ...(waves ? { waves } : {}) });
 }
 
+// The PWS simulator can be running even when METAR/model values are preferred.
+// Mark the weather simulated only when the test reading actually contributed.
+export function simulatedPws(d: DashboardPayload | null) {
+  return !d?.hf_rx_meta?.active && d?.weather.pws?.source === "simulation"
+    && Object.values(d.weather.current.sources).some(source => source?.startsWith("PWS:"));
+}
+
 export function feedSummary(d: DashboardPayload | null, failed = false, now = Date.now()) {
   if (d?.hf_rx_meta?.active) return packetLabel(d.hf_rx_meta);
   if (failed) return "SYNC FAILED";
   if (!d) return "INIT";
+  if (simulatedPws(d)) return "PWS SIM";
   const state = effectiveState(d.weather.health?.surface, now);
   if (state === "unavailable") return "NO SURFACE";
   if (state !== "fresh") return "STALE";
@@ -45,7 +53,7 @@ export function marineSafety(d: DashboardPayload | null, now = Date.now()) {
   const safety = d?.marine?.safety;
   if (!safety || safety.rating !== "GO") return safety;
   const sources = [d?.weather.health?.surface, d?.weather.health?.alerts, d?.marine?.wave_health];
-  if (!d?.hf_rx_meta?.active && sources.every(h => effectiveState(h, now) === "fresh")) return safety;
+  if (!d?.hf_rx_meta?.active && !simulatedPws(d) && sources.every(h => effectiveState(h, now) === "fresh")) return safety;
   return { rating: "INSUFFICIENT DATA", tone: "warn" as const,
     summary: "Current waves, surface wind and advisory coverage required.", reasons: [] };
 }

@@ -1,3 +1,4 @@
+import { display, depth, fmtDepth, fmtSpeed, speed, windValue } from "../units";
 import { WeatherSymbol } from "./WeatherSymbol";
 import { dayCaption, forecastSymbol, stationDate } from "../weatherSymbol";
 import { chartTime, nearestHour, utc, HOUR } from "../mapForecast";
@@ -138,18 +139,18 @@ function hpaToInhg(hpa: number): number {
 }
 
 function toBaroDisplay(hpa: number, units: UnitSystem): number {
-  return units === "aviation" ? hpaToInhg(hpa) : hpa;
+  return display(units).pressure === "inHg" ? hpaToInhg(hpa) : hpa;
 }
 
 function fmtBaroVal(hpa: number | null | undefined, units: UnitSystem): string {
   if (hpa == null || !Number.isFinite(hpa)) return "—";
-  return units === "aviation"
+  return display(units).pressure === "inHg"
     ? `${hpaToInhg(hpa).toFixed(2)} inHg`
     : `${hpa.toFixed(1)} hPa`;
 }
 
 function fmtBaroDelta(deltaHpa: number, units: UnitSystem): string {
-  if (units === "aviation") {
+  if (display(units).pressure === "inHg") {
     const d = hpaToInhg(deltaHpa);
     return `${d >= 0 ? "+" : ""}${d.toFixed(2)} inHg`;
   }
@@ -356,7 +357,7 @@ function fmtWaveHeight(
   ft: number | null | undefined,
   units: UnitSystem
 ): string {
-  if (units === "metric") {
+  if (display(units).height === "m") {
     const val = toHeightM(m, ft);
     return val !== null ? `${val.toFixed(2)} m` : "—";
   }
@@ -369,7 +370,7 @@ function fmtWaveCompact(
   ft: number | null | undefined,
   units: UnitSystem
 ): string {
-  if (units === "metric") {
+  if (display(units).height === "m") {
     const val = toHeightM(m, ft);
     return val !== null ? `${val.toFixed(1)}m` : "—";
   }
@@ -384,7 +385,7 @@ function fmtSst(
 ): string {
   const c = finiteOrNull(sstC);
   const f = finiteOrNull(sstF);
-  if (units === "imperial") {
+  if (display(units).temperature === "°F") {
     const val = f !== null ? f : c !== null ? (c * 9) / 5 + 32 : null;
     return val !== null ? `${val.toFixed(1)}°F` : "—";
   }
@@ -437,6 +438,7 @@ function douglasFromWaveM(waveM: number | null | undefined): { code: number | nu
 }
 
 function deriveSafetyFallback(
+  units: UnitSystem,
   waveM: number | null,
   periodS: number | null,
   windKt: number | null,
@@ -449,28 +451,28 @@ function deriveSafetyFallback(
   if (waveM !== null) {
     if (waveM >= 2.5) {
       level = 2;
-      notes.push(`Heavy seas (${waveM.toFixed(1)} m)`);
+      notes.push(`Heavy seas (${fmtWaveHeight(waveM, null, units)})`);
     } else if (waveM >= 1.5) {
       if (level < 1) level = 1;
-      notes.push(`Moderate seas (${waveM.toFixed(1)} m)`);
+      notes.push(`Moderate seas (${fmtWaveHeight(waveM, null, units)})`);
     }
   }
   if (windKt !== null) {
     if (windKt >= 25) {
       level = 2;
-      notes.push(`High wind (${Math.round(windKt)} kt)`);
+      notes.push(`High wind (${fmtSpeed(windKt, units)})`);
     } else if (windKt >= 15) {
       if (level < 1) level = 1;
-      notes.push(`Fresh wind (${Math.round(windKt)} kt)`);
+      notes.push(`Fresh wind (${fmtSpeed(windKt, units)})`);
     }
   }
   if (gustKt !== null) {
     if (gustKt >= 33) {
       level = 2;
-      notes.push(`Gale gusts (${Math.round(gustKt)} kt)`);
+      notes.push(`Gale gusts (${fmtSpeed(gustKt, units)})`);
     } else if (gustKt >= 20) {
       if (level < 1) level = 1;
-      notes.push(`Gusty (${Math.round(gustKt)} kt)`);
+      notes.push(`Gusty (${fmtSpeed(gustKt, units)})`);
     }
   }
   if (periodS !== null && periodS > 0 && periodS < 7 && (waveM === null || waveM >= 0.6)) {
@@ -479,7 +481,7 @@ function deriveSafetyFallback(
   }
   if (sstC !== null && sstC < 6) {
     if (level < 1) level = 1;
-    notes.push(`Cold water (${sstC.toFixed(1)}°C)`);
+    notes.push(`Cold water (${fmtTemp(null, sstC, units)})`);
   }
   if (level === 2) {
     return { rating: "NO-GO", tone: "err", summary: notes.join(" · ") || "Hazardous sea state." };
@@ -616,18 +618,19 @@ function PartialChart({ rows, tab, units, index, select, mapIndex }: {
   const i = Math.min(index ?? 0, last);
   const point = rows[i];
   const wind = tab === "wind";
-  const values = rows.map(p => wind ? (units === "metric" ? p.wind_kmh : p.wind_kt)
-    : tab === "baro" ? (units === "aviation" && p.pressure_hpa != null ? hpaToInhg(p.pressure_hpa) : p.pressure_hpa)
-    : tab === "precip" ? p.precip_mm : units === "imperial" ? p.temp_f : p.temp_c);
+  const values = rows.map(p => wind ? (p.wind_kt == null ? null : windValue(p.wind_kt, units))
+    : tab === "baro" ? (p.pressure_hpa == null ? null : toBaroDisplay(p.pressure_hpa, units))
+    : tab === "precip" ? (p.precip_mm == null ? null : depth(p.precip_mm, "rain", units))
+    : display(units).temperature === "°F" ? p.temp_f : p.temp_c);
   const valid = values.filter((v): v is number => v != null && Number.isFinite(v));
   const min = Math.floor(Math.min(...valid)) - 1;
   const max = Math.ceil(Math.max(...valid)) + 1;
   const x = (j: number) => 48 + 330 * j / Math.max(1, last);
   const y = (v: number) => 113 - 96 * (v - min) / (max - min);
-  const unit = wind ? units === "metric" ? "km/h" : "kt"
-    : tab === "baro" ? units === "aviation" ? "inHg" : "hPa"
-    : tab === "precip" ? "mm" : units === "imperial" ? "°F" : "°C";
-  const desc = `+${point.offset_h}h · ${values[i]?.toFixed(1) ?? "—"} ${unit} · PoP ${point.precip_prob == null ? "—" : point.precip_prob + "%"}`;
+  const unit = wind ? display(units).wind : tab === "baro" ? display(units).pressure
+    : tab === "precip" ? display(units).rain : display(units).temperature;
+  const decimals = unit === "in" || unit === "inHg" ? 2 : 1;
+  const desc = `+${point.offset_h}h · ${values[i]?.toFixed(decimals) ?? "—"} ${unit} · PoP ${point.precip_prob == null ? "—" : point.precip_prob + "%"}`;
   return (
     <div style={{ minHeight: 0, display: "flex", flexDirection: "column", gap: 4, fontSize: 11 }}>
       <strong style={{ color: "var(--text-value)" }}>{desc}</strong>
@@ -635,7 +638,7 @@ function PartialChart({ rows, tab, units, index, select, mapIndex }: {
         <svg viewBox="0 0 390 140" style={{ minHeight: 0, width: "100%", flex: 1 }}
           role="img" aria-label={`Forecast in ${unit}. Gaps indicate missing values.`}>
           {[max, (max + min) / 2, min].map(v => <g key={v}>
-            <text x={42} y={y(v) + 4} textAnchor="end" fill="var(--text-soft)">{v.toFixed(1)}</text>
+            <text x={42} y={y(v) + 4} textAnchor="end" fill="var(--text-soft)">{v.toFixed(decimals)}</text>
             <line x1={48} x2={378} y1={y(v)} y2={y(v)} stroke="var(--border-strong)" />
           </g>)}
           {values.map((v, j) => v == null ? null : (
@@ -720,7 +723,7 @@ export const MeteogramPanel: React.FC<Props> = ({
 
   const marinePoints: MarinePoint[] = useMemo(() => {
     if (!marineAvailable || !marineHourlyRaw.length) return [];
-    const useMetric = units === "metric";
+    const useMetric = display(units).height === "m";
     return marineHourlyRaw.slice(0, 48).map((row, i) => {
       const waveM = toHeightM(row.wave_m, row.wave_ft);
       const waveFt = toHeightFt(row.wave_m, row.wave_ft);
@@ -757,7 +760,7 @@ export const MeteogramPanel: React.FC<Props> = ({
   }, [marineAvailable, marineHourlyRaw, units, utcOffsetSeconds]);
 
   const hasMarineHourly = marineAvailable && marinePoints.length > 0;
-  const marineHeightUnit = units === "metric" ? "m" : "ft";
+  const marineHeightUnit = display(units).height === "m" ? "m" : "ft";
 
   const marineSummary = useMemo(() => {
     const firstPt = marinePoints.length > 0 ? marinePoints[0] : null;
@@ -802,7 +805,7 @@ export const MeteogramPanel: React.FC<Props> = ({
     const safety =
       rawSafety && rawSafety.rating && rawSafety.rating !== "N/A"
         ? rawSafety
-        : deriveSafetyFallback(waveM, swellPeriodS ?? wavePeriodS, effWindKt, effGustKt, sstC);
+        : deriveSafetyFallback(units, waveM, swellPeriodS ?? wavePeriodS, effWindKt, effGustKt, sstC);
 
     const douglasLabel = douglas
       ? douglas.code != null
@@ -829,7 +832,7 @@ export const MeteogramPanel: React.FC<Props> = ({
       douglasLabel,
       safety,
     };
-  }, [currentSafety, marineCur, marinePoints, cur?.wind_kt, cur?.gust_kt]);
+  }, [units, currentSafety, marineCur, marinePoints, cur?.wind_kt, cur?.gust_kt]);
 
   const parsedSunrise = useMemo(
     () => parseStrictHourOfDay(cur?.sunrise),
@@ -852,8 +855,8 @@ export const MeteogramPanel: React.FC<Props> = ({
     const barosDisp: number[] = [];
     const winds: number[] = [];
     const gusts: number[] = [];
-    const rainMms: number[] = [];
-    const snowCms: number[] = [];
+    const rainAmounts: number[] = [];
+    const snowAmounts: number[] = [];
     const pops: number[] = [];
 
     let totalRain = 0;
@@ -865,11 +868,11 @@ export const MeteogramPanel: React.FC<Props> = ({
     for (let i = 0; i < slice.length; i++) {
       const p = slice[i];
       const temp =
-        units === "imperial"
+        display(units).temperature === "°F"
           ? finiteOr(p?.temp_f, 32)
           : finiteOr(p?.temp_c, 0);
       const dewp =
-        units === "imperial"
+        display(units).temperature === "°F"
           ? finiteOr(p?.dewp_f, 25)
           : finiteOr(p?.dewp_c, -2);
       const tC = toTempC(p?.temp_c, p?.temp_f);
@@ -883,16 +886,10 @@ export const MeteogramPanel: React.FC<Props> = ({
 
       const baroHpa = finiteOr(p?.pressure_hpa, 1013);
       const baroDisp = toBaroDisplay(baroHpa, units);
-      const wind =
-        units === "metric"
-          ? finiteOr(p?.wind_kmh, 0)
-          : finiteOr(p?.wind_kt, 0);
-      const gust =
-        units === "metric"
-          ? finiteOr(p?.gust_kmh, 0)
-          : finiteOr(p?.gust_kt, 0);
-      const rain = Math.max(0, finiteOr(p?.precip_mm, 0));
-      const snow = Math.max(0, finiteOr(p?.snowfall_cm, 0));
+      const wind = windValue(finiteOr(p?.wind_kt, 0), units);
+      const gust = windValue(finiteOr(p?.gust_kt, 0), units);
+      const rain = depth(Math.max(0, finiteOr(p?.precip_mm, 0)), "rain", units);
+      const snow = depth(Math.max(0, finiteOr(p?.snowfall_cm, 0)), "snow", units);
       const pop = clamp(finiteOr(p?.precip_prob, 0), 0, 100);
 
       temps.push(temp);
@@ -904,8 +901,8 @@ export const MeteogramPanel: React.FC<Props> = ({
       barosDisp.push(baroDisp);
       winds.push(wind);
       gusts.push(gust);
-      rainMms.push(rain);
-      snowCms.push(snow);
+      rainAmounts.push(rain);
+      snowAmounts.push(snow);
       pops.push(pop);
       totalRain += rain;
       totalSnow += snow;
@@ -954,8 +951,8 @@ export const MeteogramPanel: React.FC<Props> = ({
       barosDisp,
       winds,
       gusts,
-      rainMms,
-      snowCms,
+      rainAmounts,
+      snowAmounts,
       pops,
       totalRain,
       totalSnow,
@@ -978,7 +975,7 @@ export const MeteogramPanel: React.FC<Props> = ({
           Math.min(...series.temps, ...series.dewps),
           Math.max(...series.temps, ...series.dewps),
           4,
-          units === "imperial" ? [5, 10, 15, 20, 25] : [2, 5, 10, 15]
+          display(units).temperature === "°F" ? [5, 10, 15, 20, 25] : [2, 5, 10, 15]
         )
       : niceScale(20, 80, 4, [5, 10, 15, 20]);
 
@@ -987,14 +984,14 @@ export const MeteogramPanel: React.FC<Props> = ({
           const bMin = Math.min(...series.barosDisp);
           const bMax = Math.max(...series.barosDisp);
           const bPad =
-            units === "aviation"
+            display(units).pressure === "inHg"
               ? Math.max(0.02, (bMax - bMin) * 0.1)
               : Math.max(0.8, (bMax - bMin) * 0.1);
-          return units === "aviation"
+          return display(units).pressure === "inHg"
             ? niceScale(bMin - bPad, bMax + bPad, 4, [0.05, 0.1, 0.15, 0.2, 0.25, 0.5])
             : niceScale(bMin - bPad, bMax + bPad, 4, [1, 2, 4, 5, 8, 10]);
         })()
-      : units === "aviation"
+      : display(units).pressure === "inHg"
       ? niceScale(29.6, 30.2, 4, [0.1, 0.15, 0.2])
       : niceScale(1004, 1024, 4, [4, 5, 8, 10]);
 
@@ -1008,9 +1005,9 @@ export const MeteogramPanel: React.FC<Props> = ({
 
     const precipScale = niceScale(
       0,
-      slice.length ? Math.max(...series.rainMms, ...series.snowCms, 1.5) : 4,
+      slice.length ? Math.max(...series.rainAmounts, ...series.snowAmounts, display(units).rain === "in" ? 0.1 : 1.5) : 4,
       4,
-      [0.5, 1, 2, 5, 10, 20, 50],
+      [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50],
       true
     );
 
@@ -1031,7 +1028,7 @@ export const MeteogramPanel: React.FC<Props> = ({
     const tempSpan = Math.max(1, tempScale.max - tempScale.min);
     const baroSpan = Math.max(0.01, baroScale.max - baroScale.min);
     const windSpan = Math.max(1, windScale.max);
-    const precipSpan = Math.max(0.5, precipScale.max);
+    const precipSpan = Math.max(0.01, precipScale.max);
 
     const yTemp = (v: number) =>
       padT + plotH - ((finiteOr(v, tempScale.min) - tempScale.min) / tempSpan) * plotH;
@@ -1075,8 +1072,8 @@ export const MeteogramPanel: React.FC<Props> = ({
     // Precip amount bars on PRECIP tab
     const slotW = Math.max(4, Math.min(16, innerPlotW / Math.max(1, n) - 2));
     const precipBars = slice.map((_, i) => {
-      const rainVal = series.rainMms[i];
-      const snowVal = series.snowCms[i];
+      const rainVal = series.rainAmounts[i];
+      const snowVal = series.snowAmounts[i];
       const rainH = rainVal > 0 ? Math.max(2.5, baseY - yPrecip(rainVal)) : 0;
       const snowH = snowVal > 0 ? Math.max(2.5, baseY - yPrecip(snowVal)) : 0;
       const hasBoth = rainVal > 0 && snowVal > 0;
@@ -1154,7 +1151,7 @@ export const MeteogramPanel: React.FC<Props> = ({
             x: xs[series.troughIdx],
             y: baroYs[series.troughIdx],
             valLabel:
-              units === "aviation"
+              display(units).pressure === "inHg"
                 ? hpaToInhg(series.barosHpa[series.troughIdx]).toFixed(2)
                 : series.barosHpa[series.troughIdx].toFixed(1),
             offsetLbl: formatOffsetLabel(slice[series.troughIdx], series.troughIdx),
@@ -1205,14 +1202,14 @@ export const MeteogramPanel: React.FC<Props> = ({
       if (pt.swellDisp !== null && Number.isFinite(pt.swellDisp)) heights.push(pt.swellDisp);
       if (pt.periodS !== null && Number.isFinite(pt.periodS)) periods.push(pt.periodS);
     }
-    const maxH = heights.length ? Math.max(...heights) : units === "metric" ? 2 : 6;
+    const maxH = heights.length ? Math.max(...heights) : display(units).height === "m" ? 2 : 6;
     const maxP = periods.length ? Math.max(...periods) : 16;
     return {
       waveScale: niceScale(
         0,
-        Math.max(maxH, units === "metric" ? 0.8 : 2),
+        Math.max(maxH, display(units).height === "m" ? 0.8 : 2),
         4,
-        units === "metric" ? [0.25, 0.5, 1, 2, 3, 5] : [0.5, 1, 2, 3, 4, 5, 10],
+        display(units).height === "m" ? [0.25, 0.5, 1, 2, 3, 5] : [0.5, 1, 2, 3, 4, 5, 10],
         true
       ),
       periodScale: niceScale(0, Math.max(maxP, 8), 4, [2, 3, 4, 5, 6, 8, 10], true),
@@ -1288,12 +1285,12 @@ export const MeteogramPanel: React.FC<Props> = ({
               break;
             }
           }
-          const hDisp = units === "metric" ? finiteOr(p.height_m, 0) : finiteOr(p.height_ft, 0);
+          const hDisp = display(units).height === "m" ? finiteOr(p.height_m, 0) : finiteOr(p.height_ft, 0);
           rawMarkers.push({
             x: tx,
             type: p.type === "H" ? "H" : "L",
             heightDisp: hDisp,
-            heightLabel: units === "metric" ? `${hDisp.toFixed(1)}m` : `${hDisp.toFixed(1)}ft`,
+            heightLabel: display(units).height === "m" ? `${hDisp.toFixed(1)}m` : `${hDisp.toFixed(1)}ft`,
             timeUtc: p.time_utc,
             showLabel: true,
           });
@@ -1486,14 +1483,14 @@ export const MeteogramPanel: React.FC<Props> = ({
     const parts: string[] = [];
     if (pt.waveDisp !== null && marineRefNow.waveDisp !== null) {
       const dw = pt.waveDisp - marineRefNow.waveDisp;
-      const dec = units === "metric" ? 2 : 1;
+      const dec = display(units).height === "m" ? 2 : 1;
       parts.push(`${dw >= 0 ? "+" : ""}${dw.toFixed(dec)}${marineHeightUnit}`);
     }
     if (pt.periodS !== null && marineRefNow.periodS !== null) {
       const dp = pt.periodS - marineRefNow.periodS;
       if (Math.abs(dp) >= 0.1) parts.push(`${dp >= 0 ? "+" : ""}${dp.toFixed(1)}s`);
     }
-    if (units === "imperial") {
+    if (display(units).temperature === "°F") {
       if (pt.sstF !== null && marineRefNow.sstF !== null) {
         const ds = pt.sstF - marineRefNow.sstF;
         if (Math.abs(ds) >= 0.1) parts.push(`${ds >= 0 ? "+" : ""}${ds.toFixed(1)}°F`);
@@ -1520,7 +1517,7 @@ export const MeteogramPanel: React.FC<Props> = ({
       return { isNow: true, offsetLbl, compact: "REF NOW", parts: [] as string[] };
     }
     const parts: string[] = [];
-    if (units === "imperial") {
+    if (display(units).temperature === "°F") {
       if (pt.temp_f != null && refNow.temp_f != null) {
         const dt = Math.round(pt.temp_f - refNow.temp_f);
         parts.push(`${dt >= 0 ? "+" : ""}${dt}°F`);
@@ -1533,14 +1530,9 @@ export const MeteogramPanel: React.FC<Props> = ({
       const dp = pt.pressure_hpa - refNow.pressure_hpa;
       parts.push(fmtBaroDelta(dp, units));
     }
-    if (units === "metric") {
-      if (pt.wind_kmh != null && refNow.wind_kmh != null) {
-        const dw = Math.round(pt.wind_kmh - refNow.wind_kmh);
-        if (dw !== 0) parts.push(`${dw >= 0 ? "+" : ""}${dw} km/h`);
-      }
-    } else if (pt.wind_kt != null && refNow.wind_kt != null) {
-      const dw = Math.round(pt.wind_kt - refNow.wind_kt);
-      if (dw !== 0) parts.push(`${dw >= 0 ? "+" : ""}${dw} kt`);
+    if (pt.wind_kt != null && refNow.wind_kt != null) {
+      const change = pt.wind_kt - refNow.wind_kt;
+      if (Number(speed(change, units)) !== 0) parts.push((change > 0 ? "+" : "") + fmtSpeed(change, units));
     }
     return {
       isNow: false,
@@ -1581,10 +1573,11 @@ export const MeteogramPanel: React.FC<Props> = ({
     return Math.round(frac * (activeLen - 1));
   };
 
-  const tempUnit = units === "imperial" ? "°F" : "°C";
-  const windUnit = units === "metric" ? "km/h" : "kt";
-  const baroUnit = units === "aviation" ? "inHg" : "hPa";
-  const baroDecimals = units === "aviation" ? 2 : 0;
+  const tempUnit = display(units).temperature;
+  const spreadLabel = (c: number) => (tempUnit === "°F" ? (c * 1.8).toFixed(1) : c) + tempUnit;
+  const { wind: windUnit, rain: rainUnit, snow: snowUnit } = display(units);
+  const baroUnit = display(units).pressure;
+  const baroDecimals = display(units).pressure === "inHg" ? 2 : 0;
 
   const { totalRain, totalSnow, icingHours, fogHours, dewHours, baroDeltaTotalHpa } =
     series;
@@ -1640,7 +1633,7 @@ export const MeteogramPanel: React.FC<Props> = ({
         ? "DEW"
         : "CLR";
     const spStr =
-      units === "imperial"
+      display(units).temperature === "°F"
         ? `${(spC * 1.8).toFixed(1)}°F (${spC.toFixed(1)}°C)`
         : `${spC.toFixed(1)}°C`;
     return (
@@ -3135,7 +3128,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                           {marine.tides.predictions.slice(0, 8).map((pred, i) => {
                             const isHigh = pred.type === "H";
                             const hVal =
-                              units === "metric"
+                              display(units).height === "m"
                                 ? `${finiteOr(pred.height_m, 0).toFixed(2)} m`
                                 : `${finiteOr(pred.height_ft, 0).toFixed(2)} ft`;
                             return (
@@ -3254,18 +3247,11 @@ export const MeteogramPanel: React.FC<Props> = ({
 
                 const pop = Math.round(clamp(finiteOr(d.precip_prob_max, 0), 0, 100));
                 const popLabel = d.precip_prob_max == null ? "—" : pop + "%";
-                const precipTitle = `${popLabel} max · Total ${d.precip_sum_mm?.toFixed(1) ?? "—"}mm · Snow ${d.snowfall_sum_cm?.toFixed(1) ?? "—"}cm`;
+                const precipTitle = `${popLabel} max · Total ${fmtDepth(d.precip_sum_mm, "rain", units)} · Snow ${fmtDepth(d.snowfall_sum_cm, "snow", units)}`;
 
-                const windVal = d.wind_max_kt == null ? null
-                  : Math.round(d.wind_max_kt * (units === "metric" ? 1.852 : 1));
-                const gustVal =
-                  d.gust_max_kt != null
-                    ? units === "metric"
-                      ? Math.round(d.gust_max_kt * 1.852)
-                      : Math.round(d.gust_max_kt)
-                    : null;
-                const gustDeltaMin = units === "metric" ? 7 : 4;
-                const showGust = gustVal !== null && (windVal == null || gustVal > windVal + gustDeltaMin);
+                const windVal = d.wind_max_kt == null ? null : speed(d.wind_max_kt, units);
+                const gustVal = d.gust_max_kt == null ? null : speed(d.gust_max_kt, units);
+                const showGust = d.gust_max_kt != null && (d.wind_max_kt == null || d.gust_max_kt > d.wind_max_kt + 4);
 
                 const uv = finiteOr(d.uv_max, 0);
                 const uvColor = d.uv_max == null ? "var(--text-soft)" :
@@ -3372,8 +3358,8 @@ export const MeteogramPanel: React.FC<Props> = ({
                     </span>
                   ) : tab === "precip" ? (
                     <span>
-                      <strong style={{ color: "#38bdf8" }}>▮ Rain</strong>{" "}
-                      <strong style={{ color: "#c4b5fd" }}>▮ Snow</strong>{" "}
+                      <strong style={{ color: "#38bdf8" }}>▮ Rain {rainUnit}</strong>{" "}
+                      <strong style={{ color: "#c4b5fd" }}>▮ Snow {snowUnit}</strong>{" "}
                       <strong style={{ color: "var(--accent)" }}>━ POP%</strong>
                     </span>
                   ) : tab === "baro" ? (
@@ -3397,7 +3383,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                       </span>
                       {(icingHours > 0 || fogHours > 0 || dewHours > 0) ? (
                         <span
-                          title="Hours within the next 48h where T − Td ≤ 2.5°C (icing if T ≤ 1°C)"
+                          title={`Hours within the next 48h where T − Td ≤ ${spreadLabel(SPREAD_RISK_C)} (icing if T ≤ ${tempUnit === "°F" ? "33.8°F" : "1°C"})`}
                           style={{
                             fontWeight: 700,
                             fontSize: 8.6,
@@ -3501,8 +3487,8 @@ export const MeteogramPanel: React.FC<Props> = ({
                     </span>
                   ) : tab === "precip" ? (
                     <span style={{ color: "var(--text-soft)", fontSize: 9 }}>
-                      Σ24h {totalRain.toFixed(1)}mm
-                      {totalSnow > 0 ? ` · SN ${totalSnow.toFixed(1)}cm` : ""}
+                      Σ24h {totalRain.toFixed(rainUnit === "in" ? 2 : 1)} {rainUnit}
+                      {totalSnow > 0 ? ` · SN ${totalSnow.toFixed(snowUnit === "in" ? 2 : 1)} ${snowUnit}` : ""}
                     </span>
                   ) : tab === "wind" ? (
                     <span style={{ color: "var(--text-soft)", fontSize: 9 }}>
@@ -3618,7 +3604,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                       : tab === "wind"
                       ? `WND ${windUnit}`
                       : tab === "precip"
-                      ? "mm·cm"
+                      ? rainUnit === snowUnit ? rainUnit : rainUnit + "·" + snowUnit
                       : tempUnit}
                   </text>
                   <text
@@ -3654,7 +3640,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                         const val = baroScale.ticks[tickIdx] ?? 1013;
                         const deltaVal = val - toBaroDisplay(baroNowHpa, units);
                         const rightTxt =
-                          units === "aviation"
+                          display(units).pressure === "inHg"
                             ? `${deltaVal >= 0 ? "+" : ""}${deltaVal.toFixed(2)}`
                             : `${deltaVal >= 0 ? "+" : ""}${deltaVal.toFixed(1)}`;
                         return (
@@ -3740,7 +3726,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                       >
                         <tspan fill="#fbbf24">■ FOG/DEW</tspan>
                         <tspan fill="var(--text-soft)"> · </tspan>
-                        <tspan fill="#22d3ee">■ ICE ≤2.5°C</tspan>
+                        <tspan fill="#22d3ee">■ ICE ≤{spreadLabel(SPREAD_RISK_C)}</tspan>
                       </text>
 
                       {/* Spread subplot background frame & horizontal ticks */}
@@ -3766,7 +3752,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                         fill="var(--text-soft)"
                         fontSize="8.2"
                       >
-                        {spreadMaxC}°
+                        {spreadLabel(spreadMaxC)}
                       </text>
                       <text
                         x={padL - 5}
@@ -3795,7 +3781,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                         fontSize="7.4"
                         fontWeight="700"
                       >
-                        2.5°C
+                        {spreadLabel(SPREAD_RISK_C)}
                       </text>
                     </>
                   ) : (
@@ -3807,7 +3793,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                         tab === "wind"
                           ? formatTickVal(windScale.ticks[tickIdx] ?? 0)
                           : tab === "precip"
-                          ? formatTickVal(precipScale.ticks[tickIdx] ?? 0)
+                          ? formatTickVal(precipScale.ticks[tickIdx] ?? 0, precipScale.step < 0.1 ? 2 : undefined)
                           : `${formatTickVal(tempScale.ticks[tickIdx] ?? 0)}°`;
 
                       const rightLabel =
@@ -4711,10 +4697,10 @@ export const MeteogramPanel: React.FC<Props> = ({
                         </strong>{" "}
                         · RN{" "}
                         <strong>
-                          {hovered.precip_mm?.toFixed(1) ?? "—"}mm
+                          {fmtDepth(hovered.precip_mm, "rain", units)}
                         </strong>
                         {finiteOr(hovered.snowfall_cm, 0) > 0
-                          ? ` · SN ${finiteOr(hovered.snowfall_cm, 0).toFixed(1)}cm`
+                          ? ` · SN ${fmtDepth(hovered.snowfall_cm, "snow", units)}`
                           : ""}{" "}
                         · UV{" "}
                         <strong>{hovered.uv_index?.toFixed(1) ?? "—"}</strong>
@@ -4926,8 +4912,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                               null,
                               units
                             )
-                              .replace(" km/h", "")
-                              .replace(" kt", "kt")}
+                              .replace(" " + windUnit, windUnit)}
                           </td>
                           <td
                             style={{

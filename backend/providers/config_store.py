@@ -17,11 +17,31 @@ CONFIG_PATH = CONFIG_DIR / "config.json"
 _CONFIG_LOCK = threading.RLock()
 
 
+UNIT_CHOICES = {
+    "temperature": ("°F", "°C"),
+    "wind": ("kt", "km/h", "mph", "m/s"),
+    "pressure": ("hPa", "inHg"),
+    "visibility": ("sm", "km", "nm"),
+    "distance": ("nm", "km", "mi"),
+    "height": ("ft", "m"),
+    "ceiling": ("ft", "m"),
+    "rain": ("mm", "in"),
+    "snow": ("cm", "in"),
+}
+
+
+def valid_units(value: Any) -> bool:
+    if isinstance(value, str):
+        return value in ("imperial", "metric", "aviation")
+    return (isinstance(value, dict) and value.keys() == UNIT_CHOICES.keys()
+            and all(value[k] in choices for k, choices in UNIT_CHOICES.items()))
+
+
 def default_config() -> dict[str, Any]:
     return {
         "callsign": "KB3FKJ",
         "theme_id": "signal_lab",
-        "units": "imperial",  # imperial | metric | aviation
+        "units": "imperial",  # preset name or independent display units
         "forecast_model": "best_match",  # best_match | gfs_seamless | ecmwf_ifs025
         "active_location_id": "state-college-pa",
         "locations": [
@@ -138,6 +158,8 @@ def load_config() -> dict[str, Any]:
                 base[k] = merged
             else:
                 base[k] = v
+        if not valid_units(base.get("units")):
+            base["units"] = "imperial"
         # Ensure active_location_id points to an existing location
         locs = base.get("locations")
         if isinstance(locs, list) and locs:

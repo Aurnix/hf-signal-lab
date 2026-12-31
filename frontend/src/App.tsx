@@ -1,8 +1,9 @@
+import { normalizeUnits } from "./units";
 import { createInbox, formatUtc, packetTime } from "./inbox";
 import { InboxContext } from "./inboxContext";
 import { useWeatherLayout } from "./components/WeatherLayout";
 import { WorkspaceProvider } from "./workspace";
-import { effectiveState, feedRows, feedSummary, packetLabel } from "./feeds";
+import { effectiveState, feedRows, feedSummary, packetLabel, simulatedPws } from "./feeds";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { CommsView } from "./components/CommsView";
@@ -41,11 +42,6 @@ interface ToastItem {
   tone: ToastTone;
 }
 
-const UNIT_LABELS: Record<UnitSystem, string> = {
-  imperial: "Imperial (°F · kt · hPa)",
-  metric: "Metric (°C · km/h · hPa)",
-  aviation: "Aviation (°C · kt · inHg)",
-};
 
 const MODEL_LABELS: Record<string, string> = {
   best_match: "Best Match",
@@ -88,7 +84,7 @@ export default function App() {
   const activeHfRxId = dashboard?.hf_rx_meta?.packet_id ?? null;
   const [inbox] = useState(() => createInbox(api));
   const inboxState = React.useSyncExternalStore(inbox.subscribe, inbox.getSnapshot, inbox.getSnapshot);
-  const [returnFailed, setReturnFailed] = useState(false);
+  const [returnFailed, setReturnFailed] = useState("");
   useEffect(() => {
     const refresh = () => { void inbox.refresh(); };
     refresh();
@@ -175,7 +171,7 @@ export default function App() {
     }
   }, [mode, showOffline, inbox]);
   const dashboardAbortRef = useRef<AbortController | null>(null);
-  const locSelectReqIdRef = useRef(0);
+  const homeWrites = useRef(Promise.resolve());
   const modelReqIdRef = useRef(0);
   const themeReqIdRef = useRef(0);
   const activeLocationRef = useRef<SavedLocation | null>(null);
@@ -207,13 +203,15 @@ export default function App() {
         const data = (await resp.json()) as DashboardPayload;
         if (reqId !== dashboardReqIdRef.current) return;
         const label = feedSummary(data);
-        if (opts?.requireLive && (data.hf_rx_meta?.active || effectiveState(data.weather.health?.surface) !== "fresh")) {
-          setReturnFailed(true);
-          pushToast("Internet surface data unavailable. Keeping the selected packet.", "warn");
+        if (opts?.requireLive && (data.hf_rx_meta?.active || simulatedPws(data) ||
+            effectiveState(data.weather.health?.surface) !== "fresh")) {
+          const reason = simulatedPws(data) ? "Clear the simulation in PWS to resume live weather" : "Home data unavailable";
+          setReturnFailed(reason);
+          pushToast(`${reason}. Keeping the selected packet.`, "warn");
           return;
         }
         setSyncFailed(false);
-        setReturnFailed(false);
+        setReturnFailed("");
         setDashboard(data);
         setError(null);
         if (opts?.notify) {
@@ -222,7 +220,7 @@ export default function App() {
         }
       } catch (e) {
         if (reqId !== dashboardReqIdRef.current || isAbortError(e)) return;
-        if (opts?.requireLive) setReturnFailed(true);
+        if (opts?.requireLive) setReturnFailed("Home data unavailable");
         setSyncFailed(true);
         setError(String(e));
         if (opts?.notify) {
@@ -242,7 +240,7 @@ export default function App() {
       dashboardReqIdRef.current++;
       dashboardAbortRef.current?.abort();
       setLoading(false);
-      setReturnFailed(false);
+      setReturnFailed("");
       setDashboard(dash);
       setSyncFailed(false);
       setMode("weather");
@@ -340,7 +338,7 @@ export default function App() {
     try {
       const b = await api.bootstrap();
       if (isCancelled()) return;
-      setConfig(b.config);
+      setConfig({ ...b.config, units: normalizeUnits(b.config.units) });
       setActiveLocation(b.active_location);
       activeLocationRef.current = b.active_location;
       setThemes(b.themes);
@@ -411,15 +409,9 @@ export default function App() {
   );
 
   const handleSelectUnits = async (units: UnitSystem) => {
-    try {
-      setConfig((prev) => (prev ? { ...prev, units } : prev));
-      const res = await api.patchConfig({ units });
-      setConfig((prev) => (prev ? { ...prev, units: res.config.units } : res.config));
-      pushToast(`Units: ${UNIT_LABELS[res.config.units] ?? res.config.units}`, "info");
-    } catch (e) {
-      setError(String(e));
-      pushToast("Units update failed", "err");
-    }
+    const res = await api.patchConfig({ units });
+    setConfig(prev => prev && { ...prev, units: normalizeUnits(res.config.units) });
+    pushToast("Display units saved", "ok");
   };
 
   const handleChangeModel = async (forecast_model: string) => {
@@ -444,35 +436,29 @@ export default function App() {
   };
 
   const handleSelectLocation = async (locId: string) => {
-    const reqId = ++locSelectReqIdRef.current;
-    const optimisticLoc = config?.locations.find((l) => l.id === locId);
-    if (optimisticLoc) {
-      setActiveLocation(optimisticLoc);
-      activeLocationRef.current = optimisticLoc;
-      setConfig((prev) => (prev ? { ...prev, active_location_id: locId } : prev));
-    }
-    const dashPromise = loadDashboard(locId, { requireLive: !!activeHfRxId });
-    try {
+    // Beacon coordinates must always come from the last confirmed save.
+    // Serialize fast selections and let a newer packet open take precedence.
+    const dashboardRequest = dashboardReqIdRef.current;
+    const write = homeWrites.current.then(async () => {
+      if (locId === activeLocationRef.current?.id) return;
       const res = await api.patchConfig({ active_location_id: locId });
-      if (reqId !== locSelectReqIdRef.current) return;
-      setConfig((prev) =>
-        prev
-          ? {
-              ...prev,
-              active_location_id: res.active_location.id,
-              locations: res.config.locations,
-            }
-          : res.config
-      );
-      setActiveLocation(res.active_location);
-      activeLocationRef.current = res.active_location;
-      pushToast(`QTH → ${res.active_location.name} (${res.active_location.grid})`, "ok");
+      const home = res.active_location;
+      if (home.id !== locId) throw new Error("Home location was not confirmed.");
+      setConfig(prev => prev && { ...prev, active_location_id: home.id, locations: res.config.locations });
+      setActiveLocation(home);
+      activeLocationRef.current = home;
+      pushToast(`Home → ${home.name} (${home.grid})`, "ok");
+    });
+    homeWrites.current = write.catch(() => {});
+    const queued = homeWrites.current;
+    try {
+      await write;
+      if (homeWrites.current === queued && dashboardRequest === dashboardReqIdRef.current) {
+        await loadDashboard(locId, { requireLive: !!activeHfRxId });
+      }
     } catch (e) {
-      if (reqId !== locSelectReqIdRef.current) return;
-      setError(String(e));
-      pushToast("Location switch failed", "err");
+      pushToast("Home change failed. Keeping the previous beacon location.", "err");
     }
-    await dashPromise;
   };
 
   // Serialize configuration writes so rapid preset changes cannot finish out of order.
@@ -675,6 +661,7 @@ export default function App() {
         setMode={setMode}
         config={config}
         activeLocation={viewing}
+        homeLocation={activeLocation}
         activeStation={activeStation}
         themes={themes}
         activeTheme={activeTheme}
@@ -757,7 +744,7 @@ export default function App() {
               </strong>
             </span>
             <span style={{ color: "var(--text-soft)", whiteSpace: "nowrap" }}>
-              QTH{" "}
+              VIEWING{" "}
               <strong style={{ color: "var(--text-value)" }}>
                 {dashboard.location.name}
               </strong>{" "}
@@ -781,7 +768,7 @@ export default function App() {
               flexShrink: 0,
             }}
           >
-            {returnFailed && <strong style={{ color: "var(--warn)" }}>Still viewing packet · Home data unavailable</strong>}
+            {returnFailed && <strong style={{ color: "var(--warn)" }}>Still viewing packet · {returnFailed}</strong>}
             <button
               type="button"
               className="bracket-btn"
@@ -809,7 +796,7 @@ export default function App() {
                 background: "var(--ok-bg)",
               }}
             >
-              {loading ? "Checking…" : returnFailed ? "Retry live" : "Return to live"} · {activeLocation.grid}
+              {loading ? "Checking…" : returnFailed ? "Retry live" : "Return to live"} · Home {activeLocation.grid}
             </button>
           </div>
         </div>
@@ -883,7 +870,7 @@ export default function App() {
         )}
 
         {mode === "space" && (
-          <SpaceWeatherView location={viewing} dashboard={dashboard} />
+          <SpaceWeatherView units={config.units} location={viewing} dashboard={dashboard} />
         )}
 
         {mode === "dispatch" && (
@@ -945,7 +932,7 @@ export default function App() {
           onAdded={(nextCfg) => {
             const prevIds = new Set(config.locations.map((l) => l.id));
             const added = nextCfg.locations.find((l) => !prevIds.has(l.id));
-            setConfig(nextCfg);
+            setConfig(prev => prev && { ...prev, active_location_id: nextCfg.active_location_id, locations: nextCfg.locations });
             const loc = nextCfg.locations.find((l) => l.id === nextCfg.active_location_id);
             if (loc) {
               setActiveLocation(loc);
@@ -953,15 +940,15 @@ export default function App() {
               void loadDashboard(loc.id, { requireLive: !!activeHfRxId });
             }
             if (added) {
-              pushToast(`QTH added → ${added.name} (${added.grid})`, "ok");
+              pushToast(`Home added → ${added.name} (${added.grid})`, "ok");
             } else if (loc) {
-              pushToast(`QTH → ${loc.name} (${loc.grid})`, "ok");
+              pushToast(`Home → ${loc.name} (${loc.grid})`, "ok");
             }
           }}
           onDeleted={(nextCfg) => {
             const nextIds = new Set(nextCfg.locations.map((l) => l.id));
             const removed = config.locations.find((l) => !nextIds.has(l.id));
-            setConfig(nextCfg);
+            setConfig(prev => prev && { ...prev, active_location_id: nextCfg.active_location_id, locations: nextCfg.locations });
             const loc = nextCfg.locations.find((l) => l.id === nextCfg.active_location_id);
             if (loc && loc.id !== activeLocation.id) {
               setActiveLocation(loc);

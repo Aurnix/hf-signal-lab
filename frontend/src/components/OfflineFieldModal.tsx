@@ -1,4 +1,5 @@
 import { useInbox } from "../inboxContext";
+import { ForecastCacheCard, type ForecastModel } from "./ForecastCacheCard";
 import { formatUtc } from "../inbox";
 import { PacketInbox } from "./PacketInbox";
 import { WxImport } from "./WxImport";
@@ -30,9 +31,6 @@ export interface OfflineFieldModalProps {
   onExitHfRx: () => void;
   onClose: () => void;
 }
-
-const GFS_TARGET_FHRS = [0, 6, 12, 18, 24, 36, 48, 72] as const;
-const HRRR_TARGET_FHRS = [0, 6] as const;
 
 const REMOTE_PEER_PRESETS: { preset: string; callsign: string; label: string }[] = [
   { preset: "boston", callsign: "W1AW-10", label: "W1AW-10 Boston" },
@@ -99,7 +97,9 @@ export function OfflineFieldModal({
   const [readinessLoading, setReadinessLoading] = useState(false);
   const [readinessErr, setReadinessErr] = useState<string | null>(null);
 
-  const [prestaging, setPrestaging] = useState(false);
+  const scanVersion = useRef(0);
+  const [staging, setStaging] = useState<"full" | ForecastModel | null>(null);
+  const [retryStatus, setRetryStatus] = useState<{ tone: "ok" | "warn" | "err"; message: string } | null>(null);
   const [prestageStatus, setPrestageStatus] = useState<PrestageStatus | null>(null);
 
   const { store, packets, open } = useInbox();
@@ -124,58 +124,72 @@ export function OfflineFieldModal({
     return () => window.clearInterval(id);
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    setReadinessLoading(true);
-    setReadinessErr(null);
-    api
-      .offlineReadiness()
-      .then((res) => {
-        if (!cancelled) setReadiness(res);
-      })
-      .catch((e) => {
-        if (!cancelled) setReadinessErr(extractErrorMessage(e));
-      })
-      .finally(() => {
-        if (!cancelled) setReadinessLoading(false);
-      });
-
-    void store.refresh();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const refreshReadiness = async () => {
+    const version = ++scanVersion.current;
     setReadinessLoading(true);
     setReadinessErr(null);
     try {
       const next = await api.offlineReadiness();
-      setReadiness(next);
+      if (version === scanVersion.current) setReadiness(next);
     } catch (e) {
-      setReadinessErr(extractErrorMessage(e));
+      if (version === scanVersion.current) setReadinessErr(extractErrorMessage(e));
     } finally {
-      setReadinessLoading(false);
+      if (version === scanVersion.current) setReadinessLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshReadiness();
+    void store.refresh();
+    return () => { ++scanVersion.current; };
+  }, []);
+
+  const applyInventory = (next: OfflineReadiness) => {
+    ++scanVersion.current;
+    setReadinessLoading(false);
+    setReadinessErr(null);
+    setReadiness(next);
+  };
+
+  const handleRetry = async (model: ForecastModel, cycle: string | null, fhrs: number[]) => {
+    const label = model.toUpperCase();
+    const hours = (values: number[]) => values.map(h => `+${h}h`).join(", ");
+    setStaging(model);
+    setPrestageStatus(null);
+    setRetryStatus(null);
+    try {
+      const res = await api.retryForecastHours({ model, cycle_utc: cycle, fhrs });
+      applyInventory(res.readiness);
+      const run = res.cycle_utc ? formatUtc(Date.parse(res.cycle_utc)) : "";
+      const detail = [
+        res.ok?.length && `Cached ${hours(res.ok)}.`,
+        res.failed?.length && `Still missing ${hours(res.failed)}. Try again when the run is available or pre-stage a newer run.`,
+      ].filter(Boolean).join(" ");
+      const message = res.status === "changed" ? "Run changed. Review the updated hours before downloading."
+        : res.status === "noop" ? "The selected hours are already cached."
+        : res.status === "unavailable" ? "Could not find an available run. Check your connection and try again."
+        : `${run} · ${detail}`;
+      const tone = res.status === "ok" || res.status === "noop" ? "ok"
+        : res.status === "changed" || res.status === "partial" ? "warn" : "err";
+      setRetryStatus({ tone, message: `${label} · ${message}` });
+    } catch (e) {
+      setRetryStatus({ tone: "err", message: `${label} · Download interrupted. ${extractErrorMessage(e)}` });
+      await refreshReadiness();
+    } finally {
+      setStaging(null);
     }
   };
 
   const handlePrestage = async () => {
-    setPrestaging(true);
+    setStaging("full");
     setPrestageStatus(null);
+    setRetryStatus(null);
     try {
-      const res = (await api.prestageOffgrid({
+      const res = await api.prestageOffgrid({
         lat: activeLocation.lat,
         lon: activeLocation.lon,
-      })) as {
-        status: string;
-        gfs_ok: number[];
-        gfs_failed: number[];
-        hrrr_ok: number[];
-        hrrr_failed?: number[];
-        readiness: OfflineReadiness;
-        elapsed_s?: number;
-      };
-      setReadiness(res.readiness);
+      });
+      applyInventory(res.readiness);
       const tone: "ok" | "warn" | "err" =
         res.status === "ok"
           ? "ok"
@@ -193,16 +207,10 @@ export function OfflineFieldModal({
         elapsedS: res.elapsed_s,
       });
     } catch (e) {
-      setPrestageStatus({
-        tone: "err",
-        status: "FAILED",
-        gfsOk: [],
-        gfsFailed: [...GFS_TARGET_FHRS],
-        hrrrOk: [],
-        summary: extractErrorMessage(e),
-      });
+      setRetryStatus({ tone: "err", message: `Pre-stage interrupted. ${extractErrorMessage(e)}` });
+      await refreshReadiness();
     } finally {
-      setPrestaging(false);
+      setStaging(null);
     }
   };
 
@@ -213,16 +221,7 @@ export function OfflineFieldModal({
     try {
       const res = await store.save(api.simulateHfPeer({ preset }));
       setSimResult({ packet: res.packet });
-      if (res.dashboard.offline_readiness) {
-        setReadiness(res.dashboard.offline_readiness);
-      } else {
-        api
-          .offlineReadiness()
-          .then((next) => setReadiness(next))
-          .catch(() => {
-            // ignore secondary error
-          });
-      }
+      void refreshReadiness();
     } catch (err) {
       setSimErr(extractErrorMessage(err));
     } finally {
@@ -233,11 +232,7 @@ export function OfflineFieldModal({
   const hfRxMeta = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta : null;
   const readyPct = Math.max(0, Math.min(100, readiness?.ready_score_pct ?? 0));
   const readyTone = readyPct >= 60 ? "ok" : readyPct >= 30 ? "warn" : "err";
-  const gfsCachedSet = new Set(readiness?.gfs_cached_fhrs ?? []);
-  const hrrrCachedSet = new Set(readiness?.hrrr_cached_fhrs ?? []);
-  const hrrrDisplayHours = Array.from(
-    new Set<number>([...HRRR_TARGET_FHRS, ...(readiness?.hrrr_cached_fhrs ?? [])])
-  ).sort((a, b) => a - b);
+  const cacheBusy = readinessLoading || staging !== null;
 
   return (
     <dialog ref={dialog} className="modal-backdrop field-dialog" onClick={onClose} onCancel={onClose}
@@ -308,7 +303,8 @@ export function OfflineFieldModal({
                   type="button"
                   className="bracket-btn"
                   onClick={refreshReadiness}
-                  disabled={readinessLoading}
+                  disabled={cacheBusy}
+                  aria-label="Re-scan local caches"
                   title="Re-scan local cache directories"
                 >
                   <RefreshCw size={10} className={readinessLoading ? "spin" : ""} />
@@ -324,9 +320,10 @@ export function OfflineFieldModal({
             </div>
 
             <div className="offline-hint">
-              On disk · Check run times before relying on cached weather.
-              {readiness?.gfs_cycle_utc && <> GFS {formatUtc(Date.parse(readiness.gfs_cycle_utc))}</>}
-              {readiness?.hrrr_cycle_utc && <> · HRRR {formatUtc(Date.parse(readiness.hrrr_cycle_utc))}</>}
+              Check each run time before using cached forecasts.{" "}
+              {readiness?.gfs_runs && readiness?.hrrr_runs
+                ? "● Cached · ✓ Selected for download. Toggle missing hours, then download one model."
+                : readiness && !readinessLoading && "Restart the backend to enable per-run downloads."}
             </div>
             <div className="readiness-meta-row">
               <span className="readiness-summary-text">
@@ -341,53 +338,16 @@ export function OfflineFieldModal({
             </div>
 
             <div className="readiness-grid">
-              <div className="readiness-card">
-                <div className="readiness-card-head">
-                  <span>GFS 0.25° GLOBAL HOURS</span>
-                  <span className="readiness-card-val">
-                    {(readiness?.gfs_cache_mb ?? 0).toFixed(2)} MB
-                  </span>
-                </div>
-                <div className="fhr-chip-row">
-                  {GFS_TARGET_FHRS.map((h) => {
-                    const cached = gfsCachedSet.has(h);
-                    return (
-                      <span
-                        key={h}
-                        className={`fhr-chip ${cached ? "cached" : "missing"}`}
-                        title={cached ? `GFS f${String(h).padStart(2, "0")} cached locally` : `GFS f${String(h).padStart(2, "0")} not yet cached`}
-                      >
-                        {cached ? "● " : ""}
-                        {h}h
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="readiness-card">
-                <div className="readiness-card-head">
-                  <span>HRRR 3KM CONUS HOURS</span>
-                  <span className="readiness-card-val">
-                    {(readiness?.hrrr_cache_mb ?? 0).toFixed(2)} MB
-                  </span>
-                </div>
-                <div className="fhr-chip-row">
-                  {hrrrDisplayHours.map((h) => {
-                    const cached = hrrrCachedSet.has(h);
-                    return (
-                      <span
-                        key={h}
-                        className={`fhr-chip ${cached ? "cached" : "missing"}`}
-                      >
-                        {cached ? "● " : ""}
-                        {h}h
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-
+              {(["gfs", "hrrr"] as const).map(model => (
+                <ForecastCacheCard
+                  key={model + (readiness?.[`${model}_cycle_utc`] ?? "")}
+                  model={model}
+                  inventory={readiness}
+                  disabled={cacheBusy || !!readinessErr}
+                  busy={staging === model}
+                  onRetry={handleRetry}
+                />
+              ))}
               <div className="readiness-card compact">
                 <div className="readiness-stat-pair">
                   <span className="readiness-stat-lbl">WINLINK BULLETINS</span>
@@ -411,22 +371,27 @@ export function OfflineFieldModal({
               </div>
             )}
 
+            <div role="status">
+              {staging && staging !== "full" && <div className="offline-hint">Downloading selected {staging.toUpperCase()} hours…</div>}
+              {retryStatus && <div className={`prestage-status ${retryStatus.tone}`}>{retryStatus.message}</div>}
+            </div>
+
             <div className="prestage-row">
               <button
                 type="button"
                 className="btn-primary prestage-btn"
                 onClick={handlePrestage}
-                disabled={prestaging}
+                disabled={cacheBusy}
               >
-                <RefreshCw size={12} className={prestaging ? "spin" : ""} />
+                <RefreshCw size={12} className={staging === "full" ? "spin" : ""} />
                 <span>
-                  {prestaging
+                  {staging === "full"
                     ? "PRE-STAGING GFS + HRRR..."
-                    : "[PRE-STAGE FOR OFF-GRID]"}
+                    : "[PRE-STAGE ALL]"}
                 </span>
               </button>
               <span className="offline-hint">
-                Caches GFS 0–72h global grids + local HRRR 3km (when inside CONUS) for{" "}
+                Use the latest available GFS and, within CONUS, HRRR for{" "}
                 <strong>{activeLocation.name}</strong> ({activeLocation.lat.toFixed(2)}°,{" "}
                 {activeLocation.lon.toFixed(2)}°).
               </span>
