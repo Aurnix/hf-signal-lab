@@ -65,7 +65,7 @@ export function UnitPicker({ value, save }: { value: UnitSystem; save: (units: U
             )}</div>
           </fieldset>)}
         </div>
-        <p>Choose each unit independently. Map contours, wind barbs and raw reports keep their standard units.</p>
+        <p>Pressure applies to map labels and contours. Wind barbs use knots. Raw reports keep their original units.</p>
         {error && <p role="alert">{error}</p>}
       </div>
       <div className="unit-actions">

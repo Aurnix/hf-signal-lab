@@ -68,11 +68,22 @@ export function fmtTemp(f: Reading, c: Reading, u: UnitSystem) {
     ? Math.round(valid(f) ? f : c! * 1.8 + 32) + "°F"
     : (valid(c) ? c : (f! - 32) / 1.8).toFixed(1) + "°C";
 }
+const HPA_TO_INHG = 0.0295299831;
+export function hpaToInhg(hpa: number) {
+  return hpa * HPA_TO_INHG;
+}
+// Contour values share their unit with the legend. Centers and intervals stand alone.
+export function fmtMapPressure(hpa: Reading, u: UnitSystem, withUnit = true) {
+  if (!valid(hpa)) return "—";
+  const unit = display(u).pressure;
+  const value = unit === "inHg" ? hpaToInhg(hpa).toFixed(2) : String(Math.round(hpa));
+  return withUnit ? `${value} ${unit}` : value;
+}
 export function fmtBaro(hpa: Reading, inches: Reading, u: UnitSystem) {
   if (!valid(hpa) && !valid(inches)) return "—";
   return display(u).pressure === "inHg"
-    ? (valid(inches) ? inches : hpa! * 0.0295299831).toFixed(2) + " inHg"
-    : (valid(hpa) ? hpa : inches! / 0.0295299831).toFixed(1) + " hPa";
+    ? (valid(inches) ? inches : hpaToInhg(hpa!)).toFixed(2) + " inHg"
+    : (valid(hpa) ? hpa : inches! / HPA_TO_INHG).toFixed(1) + " hPa";
 }
 export function fmtVis(sm: Reading, km: Reading, u: UnitSystem) {
   if (!valid(sm) && !valid(km)) return "—";

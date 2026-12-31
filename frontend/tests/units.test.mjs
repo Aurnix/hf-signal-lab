@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fmtMapPressure } from "../src/units.ts";
+import { isobarLimitsHpa } from "../src/mapForecast.ts";
 import { choices, display, presetFor, presets, fmtWind, fmtSpeed, fmtBaro, fmtTemp, fmtDepth, fmtCeiling, fmtVis, fmtDistance, normalizeUnits, windValue } from "../src/units.ts";
 
 const mixed = {
@@ -37,6 +39,29 @@ test("mixed units convert single-source packets and preserve missing and zero re
   assert.equal(fmtDepth(null, "snow", mixed), "—");
   assert.equal(fmtTemp(null, null, mixed), "—");
   assert.equal(fmtSpeed(NaN, mixed), "—");
+});
+
+test("pressure centers and contours follow custom units and presets without changing the source grid", () => {
+  for (const units of [mixed, "aviation"]) {
+    assert.equal(fmtMapPressure(1013.25, units), "29.92 inHg");
+    assert.equal(fmtMapPressure(1016, units, false), "30.00");
+    assert.equal(fmtMapPressure(isobarLimitsHpa.low, units, false), "29.65");
+    assert.equal(fmtMapPressure(isobarLimitsHpa.high, units, false), "30.24");
+    assert.equal(fmtMapPressure(null, units), "—");
+    assert.equal(fmtMapPressure(NaN, units, false), "—");
+  }
+  for (const units of ["imperial", "metric", { ...mixed, pressure: "hPa" }]) {
+    assert.equal(fmtMapPressure(1013.25, units), "1013 hPa");
+    assert.equal(fmtMapPressure(isobarLimitsHpa.low, units, false), "1004");
+    assert.equal(fmtMapPressure(isobarLimitsHpa.high, units, false), "1024");
+  }
+});
+
+test("the map interval converts independently of rounded contour labels", () => {
+  for (const [step, inches] of [[1, "0.03"], [2, "0.06"], [4, "0.12"]]) {
+    assert.equal(fmtMapPressure(step, mixed), inches + " inHg");
+    assert.equal(fmtMapPressure(step, "metric"), step + " hPa");
+  }
 });
 
 test("wind and gusts use the selected rate and a consistent physical gust threshold", () => {

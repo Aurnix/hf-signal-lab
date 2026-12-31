@@ -2,7 +2,7 @@ import { MailDraft } from "./MailDraft";
 import { WinlinkReader } from "./WinlinkReader";
 import { FireballPanel } from "./FireballPanel";
 import { FieldContext } from "./FieldMode";
-import { display } from "../units";
+import { display, fmtMapPressure } from "../units";
 import { useInbox } from "../inboxContext";
 import { PacketInbox } from "./PacketInbox";
 import "./comms.css";
@@ -340,10 +340,6 @@ function cToF(c: number | null | undefined): number | null {
   return c == null ? null : c * 1.8 + 32;
 }
 
-function hpaToInHg(hpa: number | null | undefined): number | null {
-  return hpa == null ? null : hpa * 0.029529983;
-}
-
 function ktToKmh(kt: number | null | undefined): number | null {
   return kt == null ? null : kt * 1.852;
 }
@@ -654,7 +650,7 @@ const SynopticHeatmap: React.FC<SynopticHeatmapProps> = ({ synoptic, units }) =>
                     fontWeight={700}
                     fontFamily="var(--font-mono)"
                   >
-                    {display(units).pressure === "hPa" ? Math.round(c.hpa) : hpaToInHg(c.hpa)?.toFixed(2)}
+                    {fmtMapPressure(c.hpa, units, false)}
                   </text>
                 </g>
               );
@@ -724,7 +720,7 @@ const SynopticHeatmap: React.FC<SynopticHeatmapProps> = ({ synoptic, units }) =>
               <strong style={{ color: "var(--accent)" }}>
                 [{formatCoordAxis(hover.lat, "N", "S")}, {formatCoordAxis(hover.lon, "E", "W")}]
               </strong>{" "}
-              {fmtBaro(hover.p, hpaToInHg(hover.p), units)} ·{" "}
+              {fmtBaro(hover.p, null, units)} ·{" "}
               {fmtDecodedTemp(hover.tC, units)} ·{" "}
               {fmtDecodedWind(degToCard(hover.windDirDeg), hover.windKt, null, units)}
             </>
@@ -3187,7 +3183,7 @@ export const CommsView: React.FC<Props> = ({
                           <div className="kv-row">
                             <span className="kv-label">Pressure / 3h</span>
                             <span className="kv-val" style={{ fontSize: 10.5 }}>
-                              {fmtBaro(asNum(decodedCur?.baro_hpa), hpaToInHg(asNum(decodedCur?.baro_hpa)), config.units)}
+                              {fmtBaro(asNum(decodedCur?.baro_hpa), null, config.units)}
                               {asNum(decodedCur?.baro_trend_3h) != null && (
                                 <span style={{ fontSize: 9, color: "var(--text-dim)" }}>
                                   ({(asNum(decodedCur?.baro_trend_3h) ?? 0) >= 0 ? "+" : ""}

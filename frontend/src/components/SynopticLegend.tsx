@@ -1,4 +1,6 @@
 import { X } from "lucide-react";
+import { isobarLimitsHpa } from "../mapForecast";
+import { display, fmtMapPressure, type UnitSystem } from "../units";
 
 export const BUOY_CYAN = "#22d3ee";
 export const HF_RX_MAGENTA = "#e879f9";
@@ -9,10 +11,11 @@ interface Props {
   activeModelLabel: string;
   isHrrrTier: boolean;
   isHrrrWarming: boolean;
-  step?: number | null;
+  units: UnitSystem;
+  interval: string | null;
 }
 
-export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrrTier, isHrrrWarming, step }: Props) {
+export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrrTier, isHrrrWarming, units, interval }: Props) {
   return (
     <div
       role="region"
@@ -103,7 +106,7 @@ export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrr
           }}
         >
           {activeModelLabel}
-          {step ? ` · ${step} hPa` : ""}
+          {interval ? ` · ${interval}` : ""}
         </span>
       </div>
       {isHrrrWarming && (
@@ -115,14 +118,14 @@ export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrr
       {/* Isobars */}
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>
-          ISOBARS (hPa)
+          ISOBARS ({display(units).pressure})
         </div>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
             <svg width="20" height="8" aria-hidden="true">
               <line x1="0" y1="4" x2="20" y2="4" stroke="#f85149" strokeWidth="1.8" />
             </svg>
-            <span style={{ color: "var(--text-dim)" }}>≤1004</span>
+            <span style={{ color: "var(--text-dim)" }}>≤{fmtMapPressure(isobarLimitsHpa.low, units, false)}</span>
           </span>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
             <svg width="20" height="8" aria-hidden="true">
@@ -134,7 +137,7 @@ export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrr
             <svg width="20" height="8" aria-hidden="true">
               <line x1="0" y1="4" x2="20" y2="4" stroke="#58a6ff" strokeWidth="1.8" />
             </svg>
-            <span style={{ color: "var(--text-dim)" }}>≥1024</span>
+            <span style={{ color: "var(--text-dim)" }}>≥{fmtMapPressure(isobarLimitsHpa.high, units, false)}</span>
           </span>
         </div>
       </div>

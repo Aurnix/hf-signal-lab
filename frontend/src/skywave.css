@@ -47,7 +47,7 @@
 .sky-sim { margin-top:12px; font-size:11px; }
 .sky-sim .tele-row { flex-wrap:wrap; }
 .sky-settings section > button { justify-content:flex-start; }
-.sky-settings label { display:flex; justify-content:space-between; align-items:center; }
+.sky-settings > section > label { display:flex; justify-content:space-between; align-items:center; }
 .sky-settings .chrome-select { height:32px; }
 .sky-settings .unit-launch span:first-of-type { display:inline; }
 .sky-settings .unit-launch span:last-child { margin-left:auto; }

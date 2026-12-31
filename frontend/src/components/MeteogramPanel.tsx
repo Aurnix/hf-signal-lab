@@ -1,4 +1,4 @@
-import { display, depth, fmtDepth, fmtSpeed, speed, windValue } from "../units";
+import { display, depth, fmtBaro, fmtDepth, fmtSpeed, hpaToInhg, speed, windValue } from "../units";
 import { WeatherSymbol } from "./WeatherSymbol";
 import { dayCaption, forecastSymbol, stationDate } from "../weatherSymbol";
 import { chartTime, nearestHour, utc, HOUR } from "../mapForecast";
@@ -72,7 +72,6 @@ const SPREAD_TOP = 109;
 const SPREAD_BOTTOM = baseY;
 const SPREAD_H = SPREAD_BOTTOM - SPREAD_TOP;
 const SPREAD_RISK_C = 2.5;
-const HPA_TO_INHG = 0.0295299831;
 const M_TO_FT = 3.280839895;
 
 type MarineHourlyRaw = NonNullable<MarinePayload["hourly_48h"]>[number] & {
@@ -136,19 +135,12 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function hpaToInhg(hpa: number): number {
-  return hpa * HPA_TO_INHG;
-}
-
 function toBaroDisplay(hpa: number, units: UnitSystem): number {
   return display(units).pressure === "inHg" ? hpaToInhg(hpa) : hpa;
 }
 
 function fmtBaroVal(hpa: number | null | undefined, units: UnitSystem): string {
-  if (hpa == null || !Number.isFinite(hpa)) return "—";
-  return display(units).pressure === "inHg"
-    ? `${hpaToInhg(hpa).toFixed(2)} inHg`
-    : `${hpa.toFixed(1)} hPa`;
+  return fmtBaro(hpa, null, units);
 }
 
 function fmtBaroDelta(deltaHpa: number, units: UnitSystem): string {

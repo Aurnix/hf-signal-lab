@@ -47,7 +47,7 @@ export const manual = [
   topic("units", "Setup", "Mixed display units", "Settings → Units",
     "Set each measurement independently, such as temperature in Celsius, wind in knots and pressure in inches of mercury.",
     ["Start with a preset if most of it is right. Then adjust individual rows.", "Choose Save units. Cancel discards the pending choices."],
-    "Raw reports, map contours and wind barbs keep standard units. Read the legend before comparing them.", ["surface","layers"], ".unit-launch,.unit-dialog"),
+    "Map contours, pressure centers and the legend follow your pressure setting. Wind barbs use knots. Raw reports keep their original units.", ["surface","layers"], ".unit-launch,.unit-dialog"),
   topic("layout","Setup","Layout & waterfall","Weather → Full controls",
     "Use Easy mode for a short briefing or Full controls to arrange the workstation.",
     ["Toggle Directory or Conditions. Drag a divider or focus it and press an arrow key.",

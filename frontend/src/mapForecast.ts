@@ -1,6 +1,7 @@
 import type { MapLayerFlags, SynopticPayload } from "./types";
 
 export const HOUR = 3_600_000;
+export const isobarLimitsHpa = { low: 1004, high: 1024 } as const;
 export const defaultHours = [0, 6, 12, 18, 24, 36, 48, 72];
 export const normalizeLon = (v: number) => ((v + 180) % 360 + 360) % 360 - 180;
 

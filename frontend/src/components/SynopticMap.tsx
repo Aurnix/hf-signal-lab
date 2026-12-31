@@ -8,7 +8,7 @@ import { historyStations, replayHours } from "../mapHistory";
 import { HistoryReadout, HistoryStatus, ReplayMap, useMapHistory } from "./MapHistory";
 import { SynopticLegend, BUOY_CYAN, HF_RX_MAGENTA } from "./SynopticLegend";
 import { MapInspector } from "./MapInspector";
-import { acceptsFrame, chartTime, frameHours, imageCurrent, radarHistory, inBounds, matchesPoint, modelRun, normalizeLon, utc, HOUR } from "../mapForecast";
+import { acceptsFrame, chartTime, frameHours, imageCurrent, radarHistory, inBounds, isobarLimitsHpa, matchesPoint, modelRun, normalizeLon, utc, HOUR } from "../mapForecast";
 import { packetLabel } from "../feeds";
 import { useWorkspaceState } from "../workspace";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -30,7 +30,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { api } from "../api";
-import { display, fmtBaro, fmtDistance, fmtSpeed, fmtTemp, fmtWind } from "../units";
+import { display, fmtBaro, fmtDistance, fmtMapPressure, fmtSpeed, fmtTemp, fmtWind } from "../units";
 import type {
   DashboardPayload,
   HfRxMapPin,
@@ -1748,8 +1748,8 @@ export const SynopticMap: React.FC<Props> = ({
         const step = synoptic.isobar_step_hpa ?? 4;
 
         for (const iso of synoptic.isobars) {
-          const isLow = iso.hpa <= 1004;
-          const isHigh = iso.hpa >= 1024;
+          const isLow = iso.hpa <= isobarLimitsHpa.low;
+          const isHigh = iso.hpa >= isobarLimitsHpa.high;
           const isMajor = step >= 4 ? iso.hpa % 8 === 0 : iso.hpa % 4 === 0;
           ctx.strokeStyle = isLow
             ? isMajor
@@ -1829,9 +1829,13 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.textBaseline = "middle";
         for (const c of synoptic.centers) {
           const p = map.project([c.lon, c.lat]);
-          if (p.x < 24 || p.x > rect.width - 24 || p.y < safeTop + 14 || p.y > safeBottom - 26)
+          const pressure = fmtMapPressure(c.hpa, units);
+          ctx.font = '700 9.5px "JetBrains Mono", monospace';
+          const htw = ctx.measureText(pressure).width + 8;
+          const halfWidth = Math.max(24, htw / 2 + 2);
+          if (p.x < halfWidth || p.x > rect.width - halfWidth || p.y < safeTop + 20 || p.y > safeBottom - 34)
             continue;
-          const box: RectBox = { x0: p.x - 24, y0: p.y - 20, x1: p.x + 24, y1: p.y + 32 };
+          const box: RectBox = { x0: p.x - halfWidth, y0: p.y - 20, x1: p.x + halfWidth, y1: p.y + 34 };
           if (hitsPlaced(box, 6)) continue;
           reserveBox(box);
 
@@ -1866,9 +1870,7 @@ export const SynopticMap: React.FC<Props> = ({
           ctx.fillStyle = col;
           ctx.fillText(c.type, p.x, p.y - 0.5);
 
-          const hpaTxt = `${Math.round(c.hpa)} hPa`;
           ctx.font = '700 9.5px "JetBrains Mono", monospace';
-          const htw = ctx.measureText(hpaTxt).width + 8;
           traceRoundedRect(ctx, p.x - htw / 2, p.y + 18, htw, 13.5, 3);
           ctx.strokeStyle = "rgba(0, 0, 0, 0.92)";
           ctx.lineWidth = 2.6;
@@ -1884,9 +1886,9 @@ export const SynopticMap: React.FC<Props> = ({
 
           ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
           ctx.lineWidth = 2;
-          ctx.strokeText(hpaTxt, p.x, p.y + 25);
+          ctx.strokeText(pressure, p.x, p.y + 25);
           ctx.fillStyle = "#f0f6fc";
-          ctx.fillText(hpaTxt, p.x, p.y + 25);
+          ctx.fillText(pressure, p.x, p.y + 25);
         }
         ctx.restore();
       }
@@ -1900,7 +1902,7 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.lineJoin = "round";
         const candidateFracs = [0.5, 0.32, 0.68, 0.18, 0.82];
         for (const item of pendingIsoLabels) {
-          const label = `${item.hpa}`;
+          const label = fmtMapPressure(item.hpa, units, false);
           const tw = ctx.measureText(label).width + 9;
           for (const frac of candidateFracs) {
             const pt = item.pts[Math.floor((item.pts.length - 1) * frac)];
@@ -2663,7 +2665,8 @@ export const SynopticMap: React.FC<Props> = ({
   const satNote = satellite ? satellite.path === "iem-goes-ir-4km" ? "GOES · latest" : utc(satellite.time * 1000, false)
     : imagery?.satellite.length ? "Stale · hidden" : "No frames";
   const count = (n?: number) => !synoptic ? mesoLoading ? "Loading" : "Unavailable" : n ? String(n) : "None in view";
-  const gridInfo = [source, synoptic?.grid_resolution?.startsWith(activeModelLabel) ? null : synoptic?.grid_resolution, synoptic?.isobar_step_hpa && synoptic.isobar_step_hpa + " hPa"].filter(Boolean).join(" · ");
+  const interval = synoptic?.isobar_step_hpa ? fmtMapPressure(synoptic.isobar_step_hpa, units) : null;
+  const gridInfo = [source, synoptic?.grid_resolution?.startsWith(activeModelLabel) ? null : synoptic?.grid_resolution, interval].filter(Boolean).join(" · ");
   const openPanel = (which: "layers" | "legend" | "route" | null) => {
     setLayerOpen(which === "layers");
     setLegendOpen(which === "legend");
@@ -3204,7 +3207,7 @@ export const SynopticMap: React.FC<Props> = ({
 
         {legendOpen && <SynopticLegend topBarBottom={topBarBottom} onClose={() => setLegendOpen(false)}
           activeModelLabel={activeModelLabel} isHrrrTier={isHrrrTier} isHrrrWarming={isHrrrWarming}
-          step={synoptic?.isobar_step_hpa} />}
+          units={units} interval={interval} />}
 
         {/* Hover Tooltip */}
         {hover && (
