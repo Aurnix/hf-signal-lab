@@ -333,6 +333,10 @@ def test_bounded_cache_eviction_and_stale_fallbacks(monkeypatch):
 
     # 6. synoptic cold-start 429 falls back cleanly to lighter single-batch grid
     synoptic._CACHE.clear()
+    synoptic._RAW_GRIDS.clear()
+    synoptic._OM_COORDS_WINDOW.clear()
+    synoptic._OM_COOLDOWN_UNTIL = 0.0
+    monkeypatch.setattr(synoptic, "USE_GLOBAL_GFS", False)
     call_sizes: list[int] = []
 
     def syn_429_fallback_handler(req: httpx.Request) -> httpx.Response:
@@ -385,7 +389,7 @@ def test_bounded_cache_eviction_and_stale_fallbacks(monkeypatch):
     synoptic._OM_COOLDOWN_UNTIL = 0.0
 
 
-def test_meso_grid_never_disappears_under_sustained_429():
+def test_meso_grid_never_disappears_under_sustained_429(monkeypatch):
     import asyncio
     import httpx
     from backend.providers import synoptic
@@ -394,6 +398,7 @@ def test_meso_grid_never_disappears_under_sustained_429():
     synoptic._RAW_GRIDS.clear()
     synoptic._OM_COORDS_WINDOW.clear()
     synoptic._OM_COOLDOWN_UNTIL = 0.0
+    monkeypatch.setattr(synoptic, "USE_GLOBAL_GFS", False)
 
     # Phase 1: regional fetch succeeds; Phase 2: Open-Meteo returns hard 429 on EVERY request
     state = {"hard_429": False}
@@ -445,6 +450,56 @@ def test_meso_grid_never_disappears_under_sustained_429():
     synoptic._RAW_GRIDS.clear()
     synoptic._OM_COORDS_WINDOW.clear()
     synoptic._OM_COOLDOWN_UNTIL = 0.0
+
+
+def test_gfs_global_idx_parser_and_antimeridian_slicer():
+    import numpy as np
+    from backend.providers import gfs_global
+
+    sample_idx = "\n".join(
+        [
+            "1:0:d=2026123018:PRMSL:mean sea level:anl:",
+            "2:878119:d=2026123018:CLWMR:hybrid level 1:anl:",
+            "579:406500000:d=2026123018:APTMP:2 m above ground:anl:",
+            "580:407363753:d=2026123018:TMP:2 m above ground:anl:",
+            "581:408240048:d=2026123018:SPFH:2 m above ground:anl:",
+            "585:411670805:d=2026123018:UGRD:10 m above ground:anl:",
+            "586:412636922:d=2026123018:VGRD:10 m above ground:anl:",
+            "587:413584253:d=2026123018:GUST:surface:anl:",
+        ]
+    )
+    ranges = gfs_global._parse_idx_ranges(sample_idx)
+    assert set(ranges.keys()) == {"prmsl", "tmp2m", "u10", "v10"}
+    assert ranges["prmsl"] == (0, 878118)
+    assert ranges["tmp2m"] == (407363753, 408240047)
+    assert ranges["u10"] == (411670805, 412636921)
+    assert ranges["v10"] == (412636922, 413584252)
+
+    # Synthetic 721x1440 global grid (lat -90..+90, lon -180..+179.75)
+    lats = np.linspace(-90.0, 90.0, 721, dtype=np.float32)[:, None]
+    lons = np.linspace(-180.0, 179.75, 1440, dtype=np.float32)[None, :]
+    prmsl = (1012.0 + 12.0 * np.cos(np.radians(lats * 2.0)) * np.cos(np.radians(lons))).astype(np.float32)
+    tmp2m = (15.0 - 0.3 * np.abs(lats) + 0.0 * lons).astype(np.float32)
+    u10 = np.full((721, 1440), 10.0, dtype=np.float32)
+    v10 = np.full((721, 1440), -5.0, dtype=np.float32)
+    state = {
+        "cycle_label": "2026-12-30 18Z",
+        "cycle_short": "18Z",
+        "fetched_at": "2026-12-30T18:00:00+00:00",
+        "prmsl": prmsl,
+        "tmp2m": tmp2m,
+        "u10": u10,
+        "v10": v10,
+    }
+
+    # Slice across the antimeridian (170E to 190E = 170W)
+    sl = gfs_global.slice_gfs_region(
+        state, lat_min=20.0, lat_max=45.0, lon_min=170.0, lon_max=190.0, barb_ny=11, barb_nx=13
+    )
+    assert len(sl["barb_pressure"]) == 11
+    assert len(sl["barb_pressure"][0]) == 13
+    assert len(sl["contour_lats"]) >= 21
+    assert sl["native_points"] > 1000
 
 
 def test_atomic_config_save_concurrent(tmp_path, monkeypatch):

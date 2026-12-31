@@ -10,10 +10,12 @@ from typing import Any
 
 import httpx
 
+from . import gfs_global
 from .maidenhead import grayline_terminator
 from .weather import c_to_f, kmh_to_kt
 
 HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
+USE_GLOBAL_GFS = True
 NEXRAD_HD_TILE_URL = (
     "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png"
 )
@@ -1027,18 +1029,147 @@ def _merge_stale_synoptic(stale: dict[str, Any], fresh_out: dict[str, Any]) -> d
     return merged
 
 
+async def _build_from_gfs_global(
+    gfs_state: dict[str, Any],
+    *,
+    center_lat: float,
+    center_lon: float,
+    lat_min: float,
+    lat_max: float,
+    lon_min: float,
+    lon_max: float,
+    barb_ny: int,
+    barb_nx: int,
+    step_hpa: int,
+    metar_max: int,
+    metar_dlat: float,
+    metar_dlon: float,
+    metar_prefix: str,
+    derive_fronts: bool,
+    client: httpx.AsyncClient,
+) -> dict[str, Any]:
+    """Slice global 0.25° NOAA GFS arrays locally (<15ms, zero rate limits) + merge live radar & METARs."""
+    rv_res, metar_res = await asyncio.gather(
+        fetch_rainviewer_manifest(client),
+        fetch_bbox_metars(
+            lat_min,
+            lon_min,
+            lat_max,
+            lon_max,
+            client,
+            max_stations=metar_max,
+            min_dlat=metar_dlat,
+            min_dlon=metar_dlon,
+            cache_prefix=metar_prefix,
+        ),
+        return_exceptions=True,
+    )
+    rv_payload = rv_res if isinstance(rv_res, dict) else _empty_rainviewer()
+    if "nexrad_hd_tile_url" not in rv_payload:
+        rv_payload = {**rv_payload, "nexrad_hd_tile_url": NEXRAD_HD_TILE_URL}
+    metar_pins = metar_res if isinstance(metar_res, list) else []
+
+    sl = gfs_global.slice_gfs_region(
+        gfs_state,
+        lat_min=lat_min,
+        lat_max=lat_max,
+        lon_min=lon_min,
+        lon_max=lon_max,
+        barb_ny=barb_ny,
+        barb_nx=barb_nx,
+    )
+
+    c_lats = sl["contour_lats"]
+    c_lons = sl["contour_lons"]
+    c_press = sl["contour_pressure"]
+    b_lats = sl["barb_lats"]
+    b_lons = sl["barb_lons"]
+    b_press = sl["barb_pressure"]
+    b_temp = sl["barb_temp"]
+    b_u = sl["barb_u"]
+    b_v = sl["barb_v"]
+
+    p_min = min(min(r) for r in c_press)
+    p_max = max(max(r) for r in c_press)
+
+    cell_span = min(
+        abs(c_lats[1] - c_lats[0]) if len(c_lats) > 1 else 0.25,
+        abs(c_lons[1] - c_lons[0]) if len(c_lons) > 1 else 0.25,
+    )
+    stitch_eps = max(1e-5, min(1e-3, cell_span * 0.06))
+    decimals = 4 if cell_span < 0.5 else 3
+    min_poly_len = cell_span * 0.5
+
+    start_level = int(math.floor(p_min / float(step_hpa)) * step_hpa)
+    end_level = int(math.ceil(p_max / float(step_hpa)) * step_hpa)
+    isobars: list[dict[str, Any]] = []
+    for level in range(start_level, end_level + 1, step_hpa):
+        segs = _marching_squares_segments(c_lats, c_lons, c_press, float(level))
+        lines = _stitch_segments(segs, eps=stitch_eps, decimals=decimals, min_length=min_poly_len)
+        if lines:
+            isobars.append({"hpa": level, "lines": lines})
+
+    min_prominence = 0.35 if step_hpa >= 4 else 0.25
+    centers = _find_pressure_centers(b_lats, b_lons, b_press, min_prominence=min_prominence)
+    fronts = (
+        _derive_baroclinic_fronts(b_lats, b_lons, b_temp, b_u, b_v, centers)
+        if derive_fronts
+        else []
+    )
+
+    wind_barbs: list[dict[str, Any]] = []
+    for j, lt in enumerate(b_lats):
+        for i, ln in enumerate(b_lons):
+            u = b_u[j][i]
+            v = b_v[j][i]
+            spd = math.hypot(u, v)
+            wdir = (math.degrees(math.atan2(-u, -v)) + 360.0) % 360.0 if spd > 0.1 else 0.0
+            t = b_temp[j][i]
+            wind_barbs.append(
+                {
+                    "lat": round(lt, 3),
+                    "lon": round(((ln + 180.0) % 360.0) - 180.0, 3),
+                    "speed_kt": round(spd, 1),
+                    "dir_deg": round(wdir, 0),
+                    "pressure_hpa": round(b_press[j][i], 1),
+                    "temp_c": round(t, 1),
+                    "temp_f": c_to_f(t),
+                }
+            )
+
+    return {
+        "fetched_at": sl["fetched_at"],
+        "center": {"lat": round(center_lat, 4), "lon": round(center_lon, 4)},
+        "bounds": {
+            "lat_min": round(lat_min, 4),
+            "lat_max": round(lat_max, 4),
+            "lon_min": round(lon_min, 4),
+            "lon_max": round(lon_max, 4),
+        },
+        "data_source": "gfs_0p25_global",
+        "gfs_cycle": sl["cycle_label"],
+        "gfs_cycle_short": sl["cycle_short"],
+        "grid_resolution": f"GFS 0.25° ({sl['cycle_short']})",
+        "grid_points": sl["native_points"],
+        "isobar_step_hpa": step_hpa,
+        "pressure_range": {"min_hpa": round(p_min, 1), "max_hpa": round(p_max, 1)},
+        "isobars": isobars,
+        "centers": centers,
+        "fronts": fronts,
+        "wind_barbs": wind_barbs,
+        "metar_pins": metar_pins,
+        "rainviewer": rv_payload,
+        "grayline": grayline_terminator(),
+    }
+
+
 async def get_synoptic_map(
     lat: float,
     lon: float,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Fetch high-res 13x17 (221-pt) regional synoptic pressure/wind/temp grid, radar loop, satellite, METARs & grayline."""
-    cache_key = f"syn:{round(lat, 1)}:{round(lon, 1)}"
-    cached = _cache_get(cache_key, 360.0)
-    if cached is not None:
-        return {**cached, "grayline": grayline_terminator()}
-
-    # 13x17 regional synoptic grid (221 pts) spanning ±12° lat × ±18° lon
+    """Fetch regional synoptic chart: prefers local NOAA GFS 0.25° global grid, falls back to Open-Meteo."""
+    # 13x17 regional view spanning ±12° lat × ±18° lon
     lat_min = max(-78.0, lat - 12.0)
     lat_max = min(78.0, lat + 12.0)
     lon_min = lon - 18.0
@@ -1048,6 +1179,33 @@ async def get_synoptic_map(
     if client is None:
         client = httpx.AsyncClient(timeout=14.0, headers=HEADERS)
     try:
+        if USE_GLOBAL_GFS:
+            gfs_state = await gfs_global.ensure_global_gfs(client)
+            if gfs_state is not None:
+                return await _build_from_gfs_global(
+                    gfs_state,
+                    center_lat=lat,
+                    center_lon=lon,
+                    lat_min=lat_min,
+                    lat_max=lat_max,
+                    lon_min=lon_min,
+                    lon_max=lon_max,
+                    barb_ny=13,
+                    barb_nx=17,
+                    step_hpa=4,
+                    metar_max=36,
+                    metar_dlat=0.9,
+                    metar_dlon=1.25,
+                    metar_prefix="rmetar",
+                    derive_fronts=True,
+                    client=client,
+                )
+
+        cache_key = f"syn:{round(lat, 1)}:{round(lon, 1)}"
+        cached = _cache_get(cache_key, 360.0)
+        if cached is not None:
+            return {**cached, "grayline": grayline_terminator()}
+
         out, all_ok, hit_rate_limit = await _build_synoptic_payload(
             center_lat=lat,
             center_lon=lon,
@@ -1172,6 +1330,28 @@ async def get_synoptic_viewport(
     if client is None:
         client = httpx.AsyncClient(timeout=14.0, headers=HEADERS)
     try:
+        if USE_GLOBAL_GFS:
+            gfs_state = await gfs_global.ensure_global_gfs(client)
+            if gfs_state is not None:
+                return await _build_from_gfs_global(
+                    gfs_state,
+                    center_lat=c_lat,
+                    center_lon=((c_lon + 180.0) % 360.0) - 180.0,
+                    lat_min=q_lat_min,
+                    lat_max=q_lat_max,
+                    lon_min=q_lon_min,
+                    lon_max=q_lon_max,
+                    barb_ny=11,
+                    barb_nx=13,
+                    step_hpa=step_hpa,
+                    metar_max=metar_max,
+                    metar_dlat=metar_dlat,
+                    metar_dlon=metar_dlon,
+                    metar_prefix="vmetar",
+                    derive_fronts=derive_fronts,
+                    client=client,
+                )
+
         # Check Open-Meteo 60s coord budget & 429 cooldown before hammering upstream
         recent_coords = _om_recent_coords()
         best_cached = _find_best_cached_grid(q_lat_min, q_lat_max, q_lon_min, q_lon_max)

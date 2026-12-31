@@ -342,6 +342,9 @@ export interface SynopticPayload {
   grid_resolution?: string;
   grid_points?: number;
   isobar_step_hpa?: number;
+  data_source?: string;
+  gfs_cycle?: string;
+  gfs_cycle_short?: string;
   pressure_range: { min_hpa: number; max_hpa: number };
   isobars: { hpa: number; lines: number[][][] }[];
   centers: { type: "H" | "L"; lat: number; lon: number; hpa: number }[];

@@ -621,7 +621,7 @@ export const SynopticMap: React.FC<Props> = ({
               setMesoLoading(false);
             }
           });
-      }, 800);
+      }, 240);
     };
 
     const handleZoomLive = () => {
@@ -1257,7 +1257,9 @@ export const SynopticMap: React.FC<Props> = ({
 
   const gridBadgeText = synoptic
     ? mesoLoading
-      ? "UPDATING MESO..."
+      ? "SLICING GRID..."
+      : synoptic.data_source === "gfs_0p25_global"
+      ? `GFS 0.25° ${synoptic.gfs_cycle_short || "LIVE"} · ${synoptic.isobar_step_hpa ?? 4} hPa`
       : isMesoActive
       ? `MESO GRID · ${synoptic.grid_points ?? 143}-PT · ${synoptic.isobar_step_hpa ?? 2} hPa`
       : `HD ${synoptic.grid_points ?? 221}-PT · ${synoptic.isobar_step_hpa ?? 4} hPa`

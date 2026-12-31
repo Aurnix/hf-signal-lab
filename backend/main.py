@@ -24,6 +24,7 @@ from .providers.config_store import (
     save_config,
 )
 from .providers.geocoding import find_nearest_metar_station, search_locations
+from .providers.gfs_global import ensure_global_gfs, get_gfs_status
 from .providers.pws import (
     clear_latest_pws,
     get_latest_pws,
@@ -59,9 +60,13 @@ def _create_http_client() -> httpx.AsyncClient:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.http_client = _create_http_client()
+    # Non-blocking background warm-up of the NOAA GFS 0.25° global surface grid (~3.7 MB, disk cached)
+    warmup_task = asyncio.create_task(ensure_global_gfs(app.state.http_client))
     try:
         yield
     finally:
+        if not warmup_task.done():
+            warmup_task.cancel()
         client = getattr(app.state, "http_client", None)
         app.state.http_client = None
         if client is not None and not client.is_closed:
@@ -107,7 +112,20 @@ class ThemeImport(BaseModel):
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {"status": "ok", "version": "1.0.0-beta.1", "uptime_s": round(time.monotonic() - START_TIME, 1)}
+    return {
+        "status": "ok",
+        "version": "1.0.0-beta.1",
+        "uptime_s": round(time.monotonic() - START_TIME, 1),
+        "gfs": get_gfs_status(),
+    }
+
+
+@app.get("/api/gfs/status")
+async def gfs_status(request: Request, refresh: bool = Query(default=False)) -> dict[str, Any]:
+    if refresh:
+        async with _use_http_client(request) as client:
+            await ensure_global_gfs(client, force_refresh=True)
+    return get_gfs_status()
 
 
 @app.get("/api/system/metrics")
