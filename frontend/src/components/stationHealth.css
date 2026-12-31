@@ -1,0 +1,55 @@
+.station-health {
+  color: var(--text-soft);
+  background: var(--bg);
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-btn);
+  display: grid;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.station-heading, .station-fields, .station-scale, .station-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+}
+.station-heading strong, .station-heading svg, .station-health summary { color: var(--accent); }
+.station-heading strong { font-size: 13px; }
+.station-heading b { margin-left: auto; }
+.station-health dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  gap: 6px;
+  margin: 0;
+}
+.station-health dl div {
+  border-left: 2px solid var(--border-strong);
+  padding-left: 8px;
+}
+.station-health dd { margin: 0; color: var(--text-value); font-weight: 650; overflow-wrap: anywhere; }
+.station-fields { gap: 5px 16px; color: var(--ok); }
+.station-fields .missing { color: var(--warn); }
+.station-arrivals { display: flex; gap: 2px; height: 16px; align-items: end; }
+.station-arrivals i { flex: 1; }
+.station-arrivals .unknown { border-bottom: 2px dotted var(--text-dim); }
+.station-arrivals .received { background: var(--accent); height: 100%; }
+.station-arrivals .quiet { background: var(--warn); height: 30%; }
+.station-scale { justify-content: space-between; margin-top: -5px; font-size: 10px; }
+.station-note { color: var(--text-value); }
+.station-health summary, .station-setup summary { cursor: pointer; font-weight: 600; }
+.station-setup summary { color: var(--text-value); font-size: 12px; padding: 5px 0; }
+.station-setup > div { display: grid; gap: 8px; }
+.station-actions { justify-content: space-between; padding: 8px; border-top: 1px solid var(--border); }
+.station-actions > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.station-body > * { flex-shrink: 0; }
+.station-body .input-field { min-width: 0; width: 100%; }
+.station-compare > div > div { flex-wrap: wrap; }
+@media (max-width: 680px) {
+  .station-body .station-compare,
+  .station-setup > div > div,
+  .station-setup > div > div > div[style*="grid"] { grid-template-columns: minmax(0, 1fr) !important; }
+  .station-setup > div > div > div { flex-wrap: wrap; }
+  .station-actions { max-height: 33vh; overflow-y: auto; }
+}

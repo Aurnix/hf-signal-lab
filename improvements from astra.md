@@ -595,3 +595,26 @@ A simulated personal weather station is marked when its readings contribute to t
 83 Python tests, 54 frontend tests, 12 workspace render checks and the production build passed. The browser checks used simulated WS-2902 readings and an existing simulated WX2 report. Both PWS display fixes passed against the running local server, including the X6100 preview and return to live Home. Easy mode survived a reload and restored the saved layout. Workspace Help and two shared twilight windows across a UTC date boundary were checked in the browser.
 
 Restart the Python process after updating for the additional device, source and polling safeguards. Those cases were covered with local fixtures. No physical station or over-the-air transmission was required.
+
+<a id="field-operations"></a>
+## Field operations, station health and learning the controls
+
+### Field checklist
+
+1. Choose **Field → Field day** for extra contrast or **Field red** for monochrome in low light. Both enlarge the primary controls, hide the waterfall, stop animated diagnostics and shorten map movement. Choose **Desktop** to restore the saved theme and waterfall. Use Day for color legends. Brightness and native OS menus remain under device control.
+2. Open **PWS → Station health · Home**. Look for a recent observation, compare it with the receipt time and check which outdoor values arrived. Battery codes preserve the gateway’s raw convention. When there is no report, check the device configuration and the push destination or polling setup.
+3. Check **Off-grid** before leaving coverage. Verify the actual forecast run and required hours. Cache inventory alone says little about freshness.
+4. Choose a target in **Space** and open **DX notebook**. Record plans, stations heard or contacts with UTC time, band and notes. Compare overlapping twilight for the saved path or recall the destination against the current station. Entries live in this browser only. Clearing site data can erase them.
+
+### Teaching and troubleshooting
+
+- **Help → Quick start** replays a four-step introduction. The optional first-visit invitation can be dismissed. The practice example uses the planner’s sizing math without changing a real request.
+- **?** opens a searchable, locally bundled operator manual with 27 topics. Point at or focus a supported control and press **F1** to open its topic. The device preview keeps its F1–F5 soft keys. Dedicated question buttons beside Station health and GRIB reply also work without a keyboard.
+- **Dispatch → Mail draft** supplies copyable To, Subject and Body fields for a plain-text Saildocs request. The operator reviews and sends in an external mail client. Signal Lab implements no Winlink session, outbound email or RF transmission.
+- Dispatch starts at 2,400 bps. The 4,070 bps preset and fixed 4.07 kbps references use nominal Fireball MCS 6. A timed sample overrides the planner’s effective rate for that profile. Reserve extra seconds only for overhead outside that sample. Request size, GRIB reply size and actual WX2 wire bytes describe different transfers.
+
+### Health history and verification
+
+The read-only health endpoint returns the matching Home reading and 60 one-minute receipt bins. It does not poll providers. History is bounded in memory and can reset on a device change, clear or restart. Repeated cloud receipts can have the same observation timestamp. An old observation no longer becomes fresh when downloaded again.
+
+91 Python and 66 frontend tests passed along with 12 render checks and the production build. Browser checks included the restarted health route, the enabled station waiting for a LAN push, day and red mode, restoring Desktop, the guided airtime exercise, DX save and recall, the mail draft, title-ranked search, F1 and returning from Help to the open PWS settings. Battery reports, observation age and receipt gaps were checked with fixtures. No live sensor packet, external mail or radio contact was required.

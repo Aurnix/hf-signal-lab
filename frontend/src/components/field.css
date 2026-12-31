@@ -1,0 +1,66 @@
+.display-dialog {
+  width: min(445px, 96vw); max-height: 94dvh; margin: auto; padding: 15px;
+  background: var(--bg); color: var(--text-value); border: 1px solid var(--border-strong);
+  border-radius: 8px; white-space: normal; font: 13px/1.45 var(--font-mono); text-align: left;
+}
+.display-dialog::backdrop { background: #000a; }
+.display-dialog header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.display-dialog h2 { font-size: 16px; }
+.display-dialog p { margin: 10px 0 0; color: var(--text-soft); font-size: 12px; }
+.display-option {
+  display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: center;
+  width: 100%; margin-top: 7px; padding: 12px; border-radius: 6px;
+  background: var(--panel); color: var(--text-soft); border: 1px solid var(--border);
+  cursor: pointer; text-align: left; font: inherit;
+}
+.display-option strong { display: block; font-size: 14px; color: var(--text-value); margin-bottom: 2px; }
+.display-option svg { color: var(--accent); }
+.display-option:hover, .display-option[aria-pressed=true], .field .field-picker {
+  border-color: var(--accent); background: var(--sel-bg); color: var(--text-value);
+}
+.app-shell.field {
+  --bg: #020508; --bar: #080f16; --panel: #0d1823; --panel-alt: #132434;
+  --border: #47637a; --border-strong: #83bedd; --text-value: #fff;
+  --text: #f1f8ff; --text-soft: #dceaf4; --text-dim: #c2d6e6;
+  --text-mute: #afc8db; --text-head: #eaf7ff; --accent: #81e3ff; --accent-soft: #9cdfef;
+  --ok: #86f7a8; --ok-bg: #092418; --warn: #ffda73; --warn-bg: #2b210d;
+  --err: #ff9991; --err-bg: #331213; --info: #8eddff; --sel-bg: #193f59; --sel-border: #abebff;
+  --btn: #112537; --btn-border: #5d788d; --btn-text: #f1faff; --vfo: #fff;
+  color: var(--text);
+}
+.app-shell.field-red { --bg: #000; --panel: #090909; --bar: #050505; --sel-bg: #383838; }
+/* Top-layer dialogs paint outside the shell's compositing group. */
+.app-shell.field-red, .app-shell.field-red dialog:modal { filter: url(#field-red-channel); }
+.field *, .field *::before, .field *::after {
+  animation: none !important; transition: none !important; scroll-behavior: auto !important;
+}
+.field :focus-visible { outline: 2px solid var(--text-value); outline-offset: 1px; }
+.field .chrome-bar { min-height: 45px; height: auto; flex-wrap: wrap; padding: 4px 7px; gap: 5px; }
+.field .chrome-right { flex-wrap: wrap; gap: 5px; }
+.field .brand-mark, .field .mode-full { display: none; }
+.field .mode-short { display: inline; }
+.field .chrome-bar :is(.mode-tab, .chrome-btn, .chrome-select),
+.field :is(.desk-controls, .wxd-tx-row, .airtime, .modal-actions, .operator-help, .display-dialog, .display-tools) :is(button, input:not([type=checkbox]), select) {
+  min-height: 36px; font-size: 13px; padding-inline: 9px; touch-action: manipulation;
+}
+.field .desk-controls { height: auto; min-height: 43px; }
+.field .chrome-bar .mode-tab.active { border-bottom: 3px solid var(--accent); }
+.field .conditions-rail :is(.kv-val, .kv-label), .field .airtime { font-size: 13px; }
+.field :is(.conditions-rail, .directory-rail) { overflow-y: auto; }
+.field :is(.maplibregl-ctrl-group, .easy-nav) button { min-width: 36px; min-height: 36px; }
+.field .chrome-bar .theme-select, .field .chrome-bar .theme-file { display: none; }
+@media (max-width: 1560px) {
+  .chrome-bar .mode-full { display: none; }
+  .chrome-bar .mode-short { display: inline; }
+}
+@media (max-width: 1390px) { .chrome-bar .brand-mark { display: none; } }
+@media (max-width: 1220px) {
+  .app-shell .chrome-bar { height: auto; padding-block: 4px; flex-wrap: wrap; }
+  .chrome-bar .chrome-right { flex-wrap: wrap; }
+}
+
+
+.mail-line { display: flex; gap: 10px; align-items: center; margin-top: 14px; }
+.mail-line label { min-width: 0; flex: 1; }
+.mail-line textarea { display: block; width: 100%; background: var(--panel); border: 1px solid var(--border); padding: 6px; font: inherit; color: var(--text-value); overflow-wrap: anywhere; resize: vertical; }
+.mail-line button { min-width: 100px; justify-content: center; }

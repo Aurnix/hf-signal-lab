@@ -1,5 +1,6 @@
 import { display, fmtSpeed, fmtDistance, fmtDepth, fmtCeiling } from "../units";
 import { alertStatus, localComfortInputs } from "../feeds";
+import { StationHealth, useStationReport } from "./StationHealth";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -57,6 +58,7 @@ function useEscapeClose(onClose: () => void) {
   onCloseRef.current = onClose;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onCloseRef.current();
@@ -606,7 +608,7 @@ export const LocationModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" data-help="home" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
           <span>HOME &amp; SAVED LOCATIONS · CITY · MAIDENHEAD · ICAO · LAT/LON</span>
@@ -906,7 +908,7 @@ export const PwsModal: React.FC<{
   onClose: () => void;
   onSavePws: (pws: Partial<PwsConfig>) => Promise<void>;
   onReading: (pws: PwsConfig, reading: PwsReading | null) => Promise<void>;
-}> = ({ config, homeReading: pwsLive, viewingPacket, onClose, onSavePws, onReading }) => {
+}> = ({ config, homeReading, viewingPacket, onClose, onSavePws, onReading }) => {
   const [form, setForm] = useState<PwsConfig>({ ...config.pws });
   const [busyAction, setBusyAction] = useState<"save" | "sim" | "clear" | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -916,6 +918,8 @@ export const PwsModal: React.FC<{
   useEscapeClose(onClose);
 
   const busy = busyAction != null;
+  const { report, offline } = useStationReport(homeReading, busy);
+  const pwsLive = report ? report.reading : homeReading;
 
   useEffect(() => {
     if (!pwsLive?.received_at) return;
@@ -993,15 +997,24 @@ export const PwsModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" data-help="health" onClick={onClose}>
+      <div className="modal-card" role="dialog" aria-modal="true" aria-label="Local personal weather station" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
-          <span>LOCAL PERSONAL WEATHER STATION (WS-2902 / ECOWITT / AMBIENT / WU / CUSTOM)</span>
+          <span>LOCAL PERSONAL WEATHER STATION</span>
           <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
             <X size={12} />
           </button>
         </div>
-        <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="panel-body station-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {viewingPacket && (
+            <div style={{ color: "var(--text-soft)", fontSize: 11 }}>
+              These controls affect Home. Your WX2 packet stays open until you choose Return to live.
+            </div>
+          )}
+          <StationHealth report={report} offline={offline} config={config.pws} reading={pwsLive} now={nowMs} />
+          <details className="station-setup" open={!config.pws.enabled}>
+            <summary>Setup · Source and surface fusion</summary>
+            <div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
             <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
               <input
@@ -1026,6 +1039,7 @@ export const PwsModal: React.FC<{
               <div style={{ fontSize: 10, color: "var(--text-dim)", marginBottom: 3 }}>STATION LABEL</div>
               <input
                 className="input-field"
+                aria-label="Station label"
                 value={form.station_name}
                 onChange={(e) => setForm({ ...form, station_name: e.target.value })}
               />
@@ -1034,6 +1048,7 @@ export const PwsModal: React.FC<{
               <div style={{ fontSize: 10, color: "var(--text-dim)", marginBottom: 3 }}>INGEST MODE</div>
               <select
                 className="input-field"
+                aria-label="Ingest mode"
                 value={form.mode}
                 onChange={(e) => setForm({ ...form, mode: e.target.value as PwsConfig["mode"] })}
               >
@@ -1133,12 +1148,16 @@ export const PwsModal: React.FC<{
               <input
                 className="input-field"
                 placeholder="Ambient API Key"
+                aria-label="Ambient API key"
+                type="password"
                 value={form.ambient_api_key}
                 onChange={(e) => setForm({ ...form, ambient_api_key: e.target.value })}
               />
               <input
                 className="input-field"
                 placeholder="Application Key"
+                aria-label="Application key"
+                type="password"
                 value={form.ambient_app_key}
                 onChange={(e) => setForm({ ...form, ambient_app_key: e.target.value })}
               />
@@ -1162,6 +1181,8 @@ export const PwsModal: React.FC<{
               <input
                 className="input-field"
                 placeholder="Weather.com / WU API Key"
+                aria-label="Weather Underground API key"
+                type="password"
                 value={form.wu_api_key}
                 onChange={(e) => setForm({ ...form, wu_api_key: e.target.value })}
               />
@@ -1177,11 +1198,8 @@ export const PwsModal: React.FC<{
             />
           )}
 
-          {viewingPacket && (
-            <div style={{ color: "var(--text-soft)", fontSize: 11 }}>
-              These controls affect Home. Your WX2 packet stays open until you choose Return to live.
             </div>
-          )}
+          </details>
           {pwsLive && (
             <div
               style={{
@@ -1196,18 +1214,18 @@ export const PwsModal: React.FC<{
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: "var(--text-value)" }}>
-                  {pwsLive.source === "simulation" ? "SIMULATED" : "LOCAL"} PWS PACKET · {pwsLive.station_name}
+                  {pwsLive.source === "simulation" ? "SIMULATED" : pwsLive.source === "ecowitt_push" ? "LOCAL" : "POLLED"} PWS PACKET · {pwsLive.station_name}
                   <span style={{ color: "var(--text-dim)", fontWeight: 600 }}> ({pwsLive.source})</span>
                 </div>
                 {ageInfo && (
                   <span className={`pill ${ageInfo.tone}`} style={{ fontSize: 9.5 }}>
-                    Packet age: {ageInfo.label}
+                    Received {ageInfo.label}
                   </span>
                 )}
               </div>
 
               {/* Indoor vs Outdoor Temp / Humidity Comparison Strip */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", gap: 8, alignItems: "stretch" }}>
+              <div className="station-compare" style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", gap: 8, alignItems: "stretch" }}>
                 <div
                   style={{
                     background: "var(--panel)",
@@ -1330,9 +1348,12 @@ export const PwsModal: React.FC<{
 
           {err && <div style={{ color: "var(--err)", fontSize: 11 }}>{err}</div>}
 
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        </div>
+          <div className="station-actions">
             <div style={{ display: "flex", gap: 6 }}>
-              <button className="btn-ghost" disabled={busy} onClick={() => void handleSimulate()}>
+              <button className="btn-ghost" disabled={busy || config.pws.mode !== "ecowitt_push"}
+                title={config.pws.mode === "ecowitt_push" ? "Replace the last local report with test data" : "Save LAN push mode to enable simulation"}
+                onClick={() => void handleSimulate()}>
                 {busyAction === "sim" ? "SIMULATING…" : "Simulate WS-2902 Packet"}
               </button>
               <button className="btn-ghost" disabled={busy} onClick={() => void handleClear()}>
@@ -1348,7 +1369,6 @@ export const PwsModal: React.FC<{
               </button>
             </div>
           </div>
-        </div>
       </div>
     </div>
   );
@@ -1421,7 +1441,7 @@ export const ThemeModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" data-help="field" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
           <span>OPENX6X00 THEME.JSON IMPORT / EXPORT BRIDGE</span>
@@ -1962,6 +1982,7 @@ export const X6100PreviewModal: React.FC<{
   // Keyboard shortcuts: F1–F5 or 1–5 flip softkey pages; Esc closes modal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onCloseRef.current();
@@ -2643,7 +2664,7 @@ export const X6100PreviewModal: React.FC<{
   );
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" data-help="preview" onClick={onClose}>
       <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
           <span>
@@ -2896,7 +2917,7 @@ export const PayloadModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" data-help="binary" onClick={onClose}>
       <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
           <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>

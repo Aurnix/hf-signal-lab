@@ -49,6 +49,7 @@ from .providers.pws import (
     get_latest_pws,
     ingest_ecowitt_payload,
     poll_pws,
+    station_health,
 )
 from .providers.route_weather import ROUTE_PRESETS, compute_route_weather
 from .providers.space_weather import get_space_weather
@@ -545,6 +546,11 @@ async def themes_export(theme_id: str) -> JSONResponse:
         content=t["raw"],
         headers={"Content-Disposition": f'attachment; filename="{safe_id}_theme.json"'},
     )
+
+
+@app.get("/api/pws/health")
+async def pws_health() -> dict[str, Any]:
+    return station_health(load_config().get("pws") or {})
 
 
 @app.api_route("/api/pws/ecowitt", methods=["GET", "POST"])

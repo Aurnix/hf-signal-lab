@@ -1,0 +1,90 @@
+.start-invite,
+.start-guide header,
+.start-guide footer,
+.start-guide nav,
+.start-choices {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.start-invite {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bar));
+  font-size: 11px;
+}
+.start-invite button:first-of-type { margin-left: auto; }
+.start-invite svg, .start-guide header > svg, .start-guide strong { color: var(--accent); }
+.start-invite .chrome-btn { min-height: 26px; }
+.start-guide {
+  width: min(95vw, 560px);
+  max-height: 94dvh;
+  margin: auto;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 14px 50px #0008;
+  font: 13px/1.5 var(--font-mono);
+  color: var(--text);
+}
+.start-guide::backdrop { background: #0009; }
+.start-guide[open] { display: flex; flex-direction: column; }
+.start-guide header, .start-guide footer { background: var(--bar); padding: 9px 14px; }
+.start-guide h2 { font-size: 14px; margin-right: auto; }
+.start-guide h2:focus { outline: none; }
+.start-guide h3 { font-size: 17px; color: var(--text-value); }
+.start-guide nav { padding: 12px 14px 0; gap: 4px; }
+.start-guide .chrome-btn {
+  min-height: 34px;
+  height: auto;
+  justify-content: center;
+  font-size: 12px;
+  white-space: normal;
+}
+.start-guide nav button, .start-choices button { flex: 1 1 0; min-width: 0; }
+.start-guide [aria-pressed="true"], .start-guide [aria-current], .start-guide .start-next {
+  background: var(--sel-bg);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+.start-guide section { padding: 16px; overflow-y: auto; }
+.start-guide p { margin-top: 9px; }
+.start-tip { color: var(--text-soft); }
+.start-grids, .start-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 14px 0;
+}
+.start-grids > div, .start-exercise {
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.start-grids svg { color: var(--accent); vertical-align: middle; }
+.start-grids b { display: block; font-size: 18px; color: var(--text-value); }
+.start-exercise { margin-top: 13px; font-size: 12px; }
+.start-choices { margin: 10px 0; }
+.start-fit { color: var(--ok); }
+.start-over { color: var(--warn); }
+.start-meter { height: 6px; margin-top: 5px; background: var(--border); }
+.start-meter div { height: 100%; background: var(--ok); }
+.start-over ~ .start-meter div { background: var(--warn); }
+.start-guide .start-actions button {
+  flex-direction: column;
+  align-items: start;
+  text-align: left;
+  padding: 10px;
+}
+.start-guide .start-next { margin-left: auto; padding-inline: 16px; }
+@media (max-width: 850px), (max-height: 550px) {
+  .start-invite span { display: none; }
+}
+@media (max-width: 430px) {
+  .start-actions { grid-template-columns: 1fr; }
+  .start-guide nav { padding-inline: 6px; }
+  .start-guide nav button { font-size: 11px; padding-inline: 2px; }
+}

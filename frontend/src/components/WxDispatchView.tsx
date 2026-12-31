@@ -1,3 +1,4 @@
+import { MailDraft } from "./MailDraft";
 import { useInbox } from "../inboxContext";
 import { PacketInbox } from "./PacketInbox";
 import { AirtimePlanner } from "./AirtimePlanner";
@@ -1064,7 +1065,8 @@ export function WxDispatchView({
                     <button type="button" className="chrome-btn accent" onClick={() => void handleCopyCmd()} disabled={!displayCmd}>
                       {cmdCopied ? <Check size={12}/> : <Copy size={12}/>} {cmdCopied ? "Copied" : "Copy query"}
                     </button>
-                    {onStageRequest && <button type="button" className="chrome-btn" disabled={!displayCmd}
+                    <MailDraft key={displayCmd} command={displayCmd} copy={copyText} />
+                  {onStageRequest && <button type="button" className="chrome-btn" disabled={!displayCmd}
                       title="Review in the simulator before adding to a peer draft"
                       onClick={() => onStageRequest(displayCmd)}>Review in Comms</button>}
                   </div>
@@ -1292,7 +1294,7 @@ export function WxDispatchView({
                         {gribResult.v2_binary.grid_dims.join("×")} · {gribResult.v2_binary.wire_bytes ?? gribResult.v2_binary.compressed_bytes} B ·
                         CRC <strong>{gribResult.v2_binary.crc32_hex}</strong> ·{" "}
                         {gribResult.v2_binary.compression_ratio.toFixed(1)}× ·{" "}
-                        {fmtAirtime(gribResult.v2_binary.tx_time_s_4kbps)} @4.07k
+                        {fmtAirtime(gribResult.v2_binary.tx_time_s_4kbps)} · Fireball 4.07 kbps nominal
                       </span>
                     </span>
                     {!gribResult.packet ? (

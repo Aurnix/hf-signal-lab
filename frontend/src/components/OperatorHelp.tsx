@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleHelp, X } from "lucide-react";
 import type { AppMode } from "../types";
 import "./operatorHelp.css";
+import { helpFor, manual, matchingTopics } from "../manual";
 
 interface Props {
   mode: AppMode;
@@ -10,6 +11,7 @@ interface Props {
   testStation: boolean;
   home: string;
   viewed: string;
+  onGuide: () => void;
   onLocations: () => void;
   onPws: () => void;
   onOffline?: () => void;
@@ -96,25 +98,68 @@ export function OperatorHelp(props: Props) {
     : packet && mode === "space" ? guides.packetSpace
     : guides[mode === "pws" ? "weather" : mode];
   const dialog = useRef<HTMLDialogElement>(null);
-  const open = () => dialog.current?.showModal();
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState("");
+  const [nested, setNested] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const results = matchingTopics(query);
+  const article = results.find(t => t.id === selected) ?? (query.trim() ? results[0] : undefined);
+  const choose = (id: string) => {
+    setQuery("");
+    setSelected(id);
+  };
+  const open = (id = "") => {
+    if (dialog.current?.open) return;
+    choose(id);
+    setNested(!!document.querySelector("dialog[open],.modal-backdrop"));
+    dialog.current?.showModal();
+    search.current?.focus();
+  };
+  useEffect(() => {
+    if (!dialog.current?.open) return;
+    body.current?.scrollTo(0, 0);
+    dialog.current.querySelector("nav [aria-current=true]")?.scrollIntoView({ block: "nearest" });
+  }, [article, query, nested]);
   const launch = (action: () => void) => {
     dialog.current?.close();
     action();
   };
 
   useEffect(() => {
+    let pointed: Element | null = null;
+    const point = (e: PointerEvent) => { pointed = e.target instanceof Element ? e.target : null; };
     const shortcut = (e: KeyboardEvent) => {
+      if (e.key === "F1" && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing) {
+        // The device preview reserves F1–F5 for its soft keys.
+        if (document.querySelector('[data-help="preview"]') && !dialog.current?.open) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const modal = document.querySelector("dialog[open],.modal-backdrop");
+        const target = pointed?.isConnected && (!modal || modal.contains(pointed)) ? pointed : null;
+        open(helpFor(target) || (modal && !modal.contains(document.activeElement) ? "" : helpFor(document.activeElement)) || helpFor(modal));
+        return;
+      }
+      pointed = null;
       if (e.key !== "?" || e.repeat || e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input, select, textarea, [role=textbox]"))) return;
       if (document.querySelector("dialog[open], .modal-backdrop")) return;
       e.preventDefault();
       open();
     };
-    window.addEventListener("keydown", shortcut);
-    return () => window.removeEventListener("keydown", shortcut);
+    const explain = (e: Event) => open((e as CustomEvent<string>).detail);
+    window.addEventListener("operator-help", explain);
+    window.addEventListener("pointermove", point);
+    window.addEventListener("keydown", shortcut, true);
+    return () => {
+      window.removeEventListener("operator-help", explain);
+      window.removeEventListener("pointermove", point);
+      window.removeEventListener("keydown", shortcut, true);
+    };
   }, []);
 
   const shortcuts = [
+    ["F1", "Explain the pointed or focused control"],
     ["1 / 2 / 3 / 4", "Weather / Comms / Space / Dispatch"],
     ["M", "Weather · Focus map or restore panels"],
     ["← / →", "Weather · Step through live forecast hours"],
@@ -127,7 +172,7 @@ export function OperatorHelp(props: Props) {
 
   return <>
     <button type="button" className="chrome-btn help-launch" aria-haspopup="dialog" aria-keyshortcuts="?"
-      aria-label="Help and keyboard shortcuts" title="Help and keyboard shortcuts (?)" onClick={open}>
+      aria-label="Help and keyboard shortcuts" title="Help (?) · Point at a control and press F1" onClick={() => open()}>
       <CircleHelp size={14} aria-hidden="true" /><span>Help</span>
     </button>
     <dialog className="operator-help" ref={dialog} aria-labelledby="operator-help-title">
@@ -136,11 +181,41 @@ export function OperatorHelp(props: Props) {
         <h2 id="operator-help-title">{guide.title} help</h2>
         <button className="chrome-btn" type="button" aria-label="Close help" onClick={() => dialog.current?.close()}><X size={15} /></button>
       </header>
-      <div className="help-body">
+      <div className="manual-tools">
+        <input ref={search} className="input-field" type="text" aria-label="Search operator manual"
+          placeholder="Search controls, settings or problems…" value={query}
+          onChange={e => { setQuery(e.target.value); setSelected(""); }} />
+        {query && <button className="chrome-btn" onClick={() => { choose(""); search.current?.focus(); }}>Clear</button>}
+        <span role="status">{results.length} topics · Offline</span>
+        {!nested && <button className="chrome-btn accent" onClick={() => launch(props.onGuide)}>Quick start</button>}
+      </div>
+      <div className="manual-grid">
+      <nav aria-label="Manual topics">
+        <button aria-current={!query.trim() && !article} onClick={() => choose("")}>Workspace overview</button>
+        {results.map((t,i) => <div key={t.id}>
+          {results[i-1]?.group !== t.group && <strong>{t.group}</strong>}
+          <button aria-current={t === article} onClick={() => { setSelected(t.id); body.current?.focus(); }}>{t.title}</button>
+        </div>)}
+      </nav>
+      <div className="help-body" tabIndex={-1} ref={body}>
+        {article ? <article key={article.id}>
+          <span className="manual-path">{article.where}</span>
+          <h3>{article.title}</h3>
+          <p>{article.purpose}</p>
+          <ol>{article.steps.map(s => <li key={s}>{s}</li>)}</ol>
+          <div className="help-source"><strong>Check</strong><p>{article.check}</p></div>
+          <h4>Related topics</h4>
+          {article.related.map(id => <button className="chrome-btn" key={id} onClick={() => choose(id)}>
+            {manual.find(t => t.id === id)?.title}</button>)}
+        </article> : query.trim() ? <>
+          <h3>No matching topics</h3><p>Try one term such as battery, Winlink, airtime or twilight.</p>
+          <button className="chrome-btn" onClick={() => { choose(""); search.current?.focus(); }}>Clear search</button>
+        </> : <>
         <section className="help-source" aria-label="Current weather source">
           <strong>{summary}</strong> · Home {home}{(packet || home !== viewed) && " · Viewing " + viewed}
           <p>{sourceHint(props)}</p>
         </section>
+        <p className="manual-tip">Point at a control or tab to it and press <kbd>F1</kbd> for help. In the X6100 preview, F1–F5 change pages.</p>
         <ol>
           {guide.steps.map(([label, text]) => <li key={label}><strong>{label}</strong><p>{text}</p></li>)}
         </ol>
@@ -157,12 +232,14 @@ export function OperatorHelp(props: Props) {
             <div key={term}><dt>{term}</dt><dd>{text}</dd></div>
           )}</dl>
         </details>
+        </>}
       </div>
-      <footer>
+      </div>
+      {nested ? <footer>Press Esc to return to your open dialog.</footer> : <footer>
         <button className="chrome-btn" type="button" onClick={() => launch(onLocations)}>Home &amp; locations</button>
         <button className="chrome-btn" type="button" onClick={() => launch(onPws)}>Local station (PWS)</button>
         {onOffline && <button className="chrome-btn" type="button" onClick={() => launch(onOffline)}>Off-grid &amp; WX2</button>}
-      </footer>
+      </footer>}
     </dialog>
   </>;
 }

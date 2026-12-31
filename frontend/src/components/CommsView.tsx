@@ -1,3 +1,4 @@
+import { FieldContext } from "./FieldMode";
 import { display } from "../units";
 import { useInbox } from "../inboxContext";
 import { PacketInbox } from "./PacketInbox";
@@ -762,6 +763,7 @@ export const CommsView: React.FC<Props> = ({
   const [diag, setDiag] = useWorkspaceState<boolean | null>("CommsView.diag", null);
   const [compact, setCompact] = useState(false);
   const diagnostics = diag ?? !compact;
+  const fieldDisplay = React.useContext(FieldContext);
   const streamRef = useRef<HTMLDivElement>(null);
   const [following, setFollowing] = useState(true);
   const [sentNotice, setSentNotice] = useState("");
@@ -1199,7 +1201,7 @@ export const CommsView: React.FC<Props> = ({
       stopLoop();
       if (diagnostics && !document.hidden && !unmountedRef.current) {
         render();
-        timer = window.setInterval(render, 90);
+        if (!fieldDisplay) timer = window.setInterval(render, 90);
       }
     };
 
@@ -1218,7 +1220,7 @@ export const CommsView: React.FC<Props> = ({
       styleObserver.disconnect();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [diagnostics]);
+  }, [diagnostics, fieldDisplay]);
 
   const handleSend = () => {
     const { text: txt, rawBytes, estimatedBytes: compBytes } = prepared;

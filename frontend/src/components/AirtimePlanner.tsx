@@ -1,3 +1,4 @@
+import { showTopic } from "../manual";
 import { airtimeBudget, byteLimit, fitOptions, measuredBps, rates, secondsFor, type Area, type RequestShape } from "../airtime";
 import { useWorkspaceState } from "../workspace";
 import "./airtime.css";
@@ -67,6 +68,7 @@ export function AirtimePlanner({ area, resolution, hours, fields, estimate, load
   return <section className="airtime" aria-label="Airtime budget">
     <div className="airtime-row" role="status">
       <strong>GRIB reply</strong>
+      <button type="button" className="chrome-btn topic-help" title="Explain bitrate and airtime" aria-label="Explain bitrate and airtime" onClick={() => showTopic("air")}>?</button>
       {seconds == null || bytes == null
         ? <span>{!area ? "Check area bounds" : loading ? "Estimating…" : "Estimate unavailable"}</span>
         : <span title={bytes.toLocaleString() + " bytes"}>≈ {bytesLabel(bytes)} · {duration(seconds)} nominal</span>}
@@ -89,6 +91,7 @@ export function AirtimePlanner({ area, resolution, hours, fields, estimate, load
           aria-invalid={badReserve} onChange={e => setReserve(e.target.value)} />
       </label>
     </div>
+    <small>{bps === 4070 ? "Fireball MCS 6 · 4,070 bps raw" : bps.toLocaleString() + " bps nominal"} · {profile.active ? "Planning from your sample" : "No modem telemetry"}</small>
     <details className="airtime-options">
       <summary>Measured throughput · {profile.active ? measured == null ? "check inputs" : rateLabel(measured) : "off"}</summary>
       <div>Enter one transfer at {bps} bps. Include retries in the elapsed time. Reserve only extra time outside that sample.</div>

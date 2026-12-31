@@ -2,6 +2,7 @@ import { UnitPicker } from "./UnitPicker";
 import { fmtBaro } from "../units";
 import { FeedStatus } from "./FeedStatus";
 import { OperatorHelp } from "./OperatorHelp";
+import { FieldPicker, type useFieldDisplay } from "./FieldMode";
 import { stationView } from "../station";
 import { feedSummary, simulatedPws } from "../feeds";
 import React, { useEffect, useState } from "react";
@@ -27,6 +28,8 @@ import type {
 } from "../types";
 
 export interface Props {
+  field: ReturnType<typeof useFieldDisplay>;
+  onGuide: () => void;
   mode: AppMode;
   setMode: (m: AppMode) => void;
   config: AppConfig;
@@ -66,6 +69,7 @@ function formatModelLabel(model: string): string {
 }
 
 export const HeaderBar: React.FC<Props> = ({
+  field, onGuide,
   mode,
   setMode,
   config,
@@ -217,6 +221,7 @@ export const HeaderBar: React.FC<Props> = ({
         </div>
 
         <div className="chrome-right">
+          <FieldPicker {...field} />
           <select
             className="chrome-select theme-select"
             value={activeTheme.id}
@@ -232,7 +237,7 @@ export const HeaderBar: React.FC<Props> = ({
           </select>
 
           <button
-            className="chrome-btn"
+            className="chrome-btn theme-file"
             onClick={onOpenThemeModal}
             title="Import / Export OpenX6X00 theme.json"
           >
@@ -299,7 +304,7 @@ export const HeaderBar: React.FC<Props> = ({
             <span>{loading ? "SYNC..." : hfRxMeta ? "INBOX" : "SYNC"}</span>
           </button>
 
-          <OperatorHelp mode={mode} summary={summary} packet={!!hfRxMeta}
+          <OperatorHelp onGuide={onGuide} mode={mode} summary={summary} packet={!!hfRxMeta}
             testStation={simulatedPws(dashboard)} home={homeLocation.grid} viewed={activeLocation.grid}
             onLocations={onOpenLocations} onPws={onOpenPws} onOffline={onOpenOffline} />
         </div>

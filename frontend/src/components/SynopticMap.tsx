@@ -1,4 +1,6 @@
 import { useInbox } from "../inboxContext";
+import { FieldContext, mapDuration } from "./FieldMode";
+import { useContext as useDisplayContext } from "react";
 import "./map.css";
 import { MapLayers } from "./MapLayers";
 import { ForecastTimeline } from "./ForecastTimeline";
@@ -465,6 +467,10 @@ export const SynopticMap: React.FC<Props> = ({
   const [mesoLoading, setMesoLoading] = useState(false);
   const [forecastHour, setForecastHour] = useState<number>(0);
   const [fhrPlaying, setFhrPlaying] = useState(false);
+  const fieldDisplay = useDisplayContext(FieldContext);
+  useEffect(() => {
+    if (fieldDisplay) { setLooping(false); setFhrPlaying(false); }
+  }, [fieldDisplay]);
   const [layerOpen, setLayerOpen] = useState(false);
   const [frameError, setFrameError] = useState("");
   const [requestedTime, setRequestedTime] = useState<number | null>(null);
@@ -1192,17 +1198,17 @@ export const SynopticMap: React.FC<Props> = ({
                   [b.lon_min, b.lat_min],
                   [b.lon_max, b.lat_max],
                 ],
-                { padding: safePad, maxZoom: 7.5, duration: 700 }
+                { padding: safePad, maxZoom: 7.5, duration: mapDuration(700) }
               );
             } catch {
-              map.easeTo({ center: [fallbackLon, fallbackLat], zoom: 5.0, duration: 600 });
+              map.easeTo({ center: [fallbackLon, fallbackLat], zoom: 5.0, duration: mapDuration(600) });
             }
           } else {
-            map.easeTo({ center: [fallbackLon, fallbackLat], zoom: 5.0, duration: 600 });
+            map.easeTo({ center: [fallbackLon, fallbackLat], zoom: 5.0, duration: mapDuration(600) });
           }
         } else if (c && Number.isFinite(c.lat) && Number.isFinite(c.lon)) {
           lastFittedHfRxIdRef.current = fitKey;
-          map.easeTo({ center: [c.lon, c.lat], zoom: 5.5, duration: 700 });
+          map.easeTo({ center: [c.lon, c.lat], zoom: 5.5, duration: mapDuration(700) });
         }
       }
       return;
@@ -1215,7 +1221,7 @@ export const SynopticMap: React.FC<Props> = ({
       map.easeTo({
         center: [locationRef.current.lon, locationRef.current.lat],
         zoom: 4.1,
-        duration: 600,
+        duration: mapDuration(600),
       });
     }
   }, [mapReady, isHfRxActive, hfRxPacketId, dashboardSynoptic]);
@@ -1246,7 +1252,7 @@ export const SynopticMap: React.FC<Props> = ({
     setSelectedBuoy(null);
     setSelectedHfRx(null);
     if (isHfRxActiveRef.current) return;
-    map.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: 700 });
+    map.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: mapDuration(700) });
   }, [location.id, location.lat, location.lon, mapReady]);
 
   // Viewport slicing across ALL zoom levels (z2.0 global -> z18 street) + forecast hour fhr
@@ -2520,14 +2526,14 @@ export const SynopticMap: React.FC<Props> = ({
                 {
                   padding: { top: safeTop, bottom: safeBot, left: safeLeft, right: safeRight },
                   maxZoom: 9.5,
-                  duration: 650,
+                  duration: mapDuration(650),
                 }
               );
             } catch {
               mapRef.current.easeTo({
                 center: [(b.lon_min + b.lon_max) / 2, (b.lat_min + b.lat_max) / 2],
                 zoom: 6.0,
-                duration: 600,
+                duration: mapDuration(600),
               });
             }
           }
@@ -2684,14 +2690,14 @@ export const SynopticMap: React.FC<Props> = ({
             <select aria-label="Map zoom preset" value={currentZoom?.label ?? ""}
               onChange={e => {
                 const p = ZOOM_PRESETS.find(p => p.label === e.target.value);
-                if (p) mapRef.current?.easeTo({ zoom: p.zoom, duration: 420 });
+                if (p) mapRef.current?.easeTo({ zoom: p.zoom, duration: mapDuration(420) });
               }}>
               <option value="" disabled>z{zoomReadout.toFixed(1)}</option>
               {ZOOM_PRESETS.map(p => <option key={p.label} value={p.label}>{p.label} · {p.zoom}</option>)}
             </select>
             <button onClick={() => mapRef.current?.zoomOut()} title="Zoom out"><ZoomOut /></button>
             <button onClick={() => mapRef.current?.zoomIn()} title="Zoom in"><ZoomIn /></button>
-            <button onClick={() => mapRef.current?.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: 450 })}
+            <button onClick={() => mapRef.current?.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: mapDuration(450) })}
               title="Recenter on viewed station"><LocateFixed /></button>
             <button aria-expanded={routeOpen} onClick={() => openPanel(routeOpen ? null : "route")}>
               <Route /> Route
@@ -3088,7 +3094,7 @@ export const SynopticMap: React.FC<Props> = ({
                       <div
                         key={pt.index}
                         onClick={() =>
-                          mapRef.current?.easeTo({ center: [pt.lon, pt.lat], duration: 350 })
+                          mapRef.current?.easeTo({ center: [pt.lon, pt.lat], duration: mapDuration(350) })
                         }
                         title="Click to center map on this point"
                         style={{

@@ -1,3 +1,4 @@
+import { FieldContext } from "./FieldMode";
 import React, { useEffect, useRef, useState } from "react";
 import { Maximize2, Minimize2, PanelLeft, PanelRight, RotateCcw } from "lucide-react";
 import { clamp, geometry, presets, restoreLayout, standard, weatherLayout, type Dock, type Layout } from "../layout";
@@ -45,7 +46,7 @@ export function useWeatherLayout() {
     if (!easy) update({ [side]: value });
     else if (side !== "left") setEasySizes(p => ({ ...p, [side]: value }));
   };
-  return { prefs, update, resize, split: layout.split, easy, setEasy, focus, setFocus, ...geometry(layout, width, focus) };
+  return { startEasy: () => { setEasy(true); setEasyFocus(false); }, prefs, update, resize, split: layout.split, easy, setEasy, focus, setFocus, ...geometry(layout, width, focus) };
 }
 
 export type Desk = ReturnType<typeof useWeatherLayout>;
@@ -99,6 +100,7 @@ export function WeatherLayout({ desk, children, easyActions }: {
 }) {
   const { prefs, update, focus, setFocus, directory, conditions, left, right } = desk;
   const [directoryColumn, centerColumn, conditionsColumn] = React.Children.toArray(children);
+  const field = React.useContext(FieldContext);
   const reset = () => { update(standard); setFocus(false); };
   return <>
     <div className="desk-controls" role="group" aria-label="Weather layout">
@@ -126,13 +128,13 @@ export function WeatherLayout({ desk, children, easyActions }: {
           title={`Apply ${name} layout`}
           onClick={() => { update(preset); setFocus(false); }}>{name === "Forecast" ? "Forecast layout" : name}</button>
       )}
-      <label className="desk-dock">Waterfall
+      {field ? <span title="Switch Field to Desktop to restore your saved waterfall">Waterfall paused</span> : <label className="desk-dock">Waterfall
         <select className="chrome-select" value={focus ? "hidden" : prefs.dock} disabled={focus}
           onChange={e => update({ dock: e.target.value as Dock })}>
           <option value="hidden">Hidden</option><option value="compact">Compact</option>
           <option value="expanded">Expanded</option>
         </select>
-      </label>
+      </label>}
       <button type="button" className="chrome-btn" title="Restore standard layout" aria-label="Reset layout" onClick={reset}>
         <RotateCcw size={12} />
       </button>

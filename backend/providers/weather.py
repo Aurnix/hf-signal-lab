@@ -782,7 +782,8 @@ async def get_station_weather(
     }
     if pws_reading:
         origin = "Simulated PWS" if pws_reading.get("source") == "simulation" else "PWS"
-        health["pws"] = status(origin, parse_utc(pws_reading.get("received_at")), 600)
+        health["pws"] = status(origin, parse_utc(pws_reading.get("received_at")), 600,
+                               observed=parse_utc(pws_reading.get("observed_at")), max_age=600)
         if health["pws"]["state"] != "fresh":
             pws_reading = None
     if health["aviation"]["state"] == "stale" and health["model"]["state"] == "fresh":

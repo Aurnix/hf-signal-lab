@@ -1,6 +1,7 @@
 """Dynamic Personal Weather Station (PWS) ingest: Ecowitt/WS-2902 push, Ambient Cloud, WU, Custom JSON."""
 from __future__ import annotations
 
+from collections import deque
 import math
 import time
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from .health import parse_utc
 from .weather import c_to_f, hpa_to_inhg
 
 # In-memory latest local PWS observation (populated by Ecowitt push or cloud/HTTP poller)
@@ -15,6 +17,92 @@ _LATEST_PWS: dict[str, Any] | None = None
 _LAST_POLL_TS: float = 0.0
 _LAST_POLL_KEY: tuple[str, str] | None = None
 _LOCAL_REVISION = 0
+
+# Keep only a minute and count, never upload bodies, credentials or historical
+# sensor values. One active device, one process, at most 60 occupied minutes.
+_ARRIVALS: deque[tuple[int, int]] = deque(maxlen=60)
+_HISTORY_KEY: tuple[str, str, str] | None = None
+_FIRST_MINUTE: int | None = None
+
+
+def _record(reading: dict[str, Any], device: str = "") -> None:
+    global _FIRST_MINUTE, _HISTORY_KEY
+    minute = int(datetime.fromisoformat(reading["received_at"]).timestamp() // 60)
+    key = (reading["source"], device, reading["station_name"])
+    if key != _HISTORY_KEY or not _ARRIVALS or minute < _ARRIVALS[-1][0]:
+        _HISTORY_KEY = key
+        _FIRST_MINUTE = minute
+        _ARRIVALS.clear()
+    count = _ARRIVALS.pop()[1] if _ARRIVALS and _ARRIVALS[-1][0] == minute else 0
+    _ARRIVALS.append((minute, count + 1))
+
+
+def _poll_key(cfg: dict[str, Any]) -> tuple[str, str] | None:
+    mode = str(cfg.get("mode") or "")
+    field = {"ambient_cloud": "ambient_mac", "wu_pws": "wu_station_id", "custom_json": "custom_url"}.get(mode)
+    if not field:
+        return None
+    target = str(cfg.get(field) or "").strip()
+    return mode, target if mode == "custom_json" else target.upper()
+
+
+def station_health(cfg: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    """Read Home's last matching receipt even if too old for weather fusion."""
+    now = now or datetime.now(timezone.utc)
+    end = int(now.timestamp() // 60)
+    mode = cfg.get("mode") or "ecowitt_push"
+    reading = _LATEST_PWS
+    if reading:
+        if mode == "ecowitt_push":
+            if reading["source"] not in ("ecowitt_push", "simulation"):
+                reading = None
+        elif reading["source"] != mode or _LAST_POLL_KEY != _poll_key(cfg):
+            reading = None
+    counts = dict(_ARRIVALS)
+    bins = [
+        counts.get(m, 0) if reading and _FIRST_MINUTE is not None and m >= _FIRST_MINUTE else None
+        for m in range(end - 59, end + 1)
+    ]
+    return {
+        "mode": mode, "enabled": bool(cfg.get("enabled")),
+        "preferred": bool(cfg.get("prefer_local_surface", True)),
+        "reading": reading, "as_of": now.isoformat(), "arrivals": bins,
+    }
+
+
+def _observed_at(data: dict[str, Any]) -> str | None:
+    # Epoch milliseconds (Ambient), seconds (WU), explicit UTC dates (Ecowitt).
+    for key in ("obsTimeUtc", "dateutc", "epoch", "date"):
+        value = data.get(key)
+        if value is None:
+            continue
+        try:
+            epoch = _flt(value)
+            if epoch is not None:
+                stamp = datetime.fromtimestamp(epoch / 1000 if epoch >= 1e11 else epoch, timezone.utc)
+            elif key == "dateutc":
+                stamp = datetime.fromisoformat(str(value))
+                if not stamp.tzinfo:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+            else:
+                stamp = parse_utc(value)
+            if stamp and 1970 <= stamp.year < 9999:
+                return stamp.astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+    return None
+
+
+def _battery(data: dict[str, Any]) -> dict[str, float]:
+    # Binary flags differ by gateway and model. Keep the received code rather
+    # than inferring voltage, charge or a good/low indication from its polarity.
+    result = {}
+    for key in ("battery_v", "battery_pct", "battout", "wh65batt", "wh80batt", "wh90batt"):
+        value = _flt(data.get(key))
+        if value is None or not (0 <= value <= 100):
+            continue
+        result[key] = value
+    return result
 
 
 def _f_to_c(f: float | None) -> float | None:
@@ -47,7 +135,7 @@ def _flt(val: Any) -> float | None:
         return None
     try:
         out = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return out if math.isfinite(out) else None
 
@@ -66,6 +154,7 @@ def ingest_ecowitt_payload(
     """Publish a local push. A real push replaces any simulator reading."""
     global _LATEST_PWS, _LOCAL_REVISION
     _LATEST_PWS = _parse_ecowitt(payload, station_name, "simulation" if simulated else "ecowitt_push")
+    _record(_LATEST_PWS)
     _LOCAL_REVISION += 1
     return _LATEST_PWS
 
@@ -92,6 +181,8 @@ def _parse_ecowitt(payload: dict[str, Any], station_name: str, source: str) -> d
         "source": source,
         "station_name": resolved_name,
         "received_at": datetime.now(timezone.utc).isoformat(),
+        "observed_at": _observed_at(payload),
+        "battery": _battery(payload),
         "temp_c": temp_c,
         "temp_f": c_to_f(temp_c),
         "dewp_c": dewp_c,
@@ -128,17 +219,10 @@ async def poll_pws(
         return None
 
     # Respect configured poll interval when polling cloud/custom endpoints
-    target = ""
-    if mode == "ambient_cloud":
-        target = (pws_cfg.get("ambient_mac") or "").strip().upper()
-    elif mode == "wu_pws":
-        target = (pws_cfg.get("wu_station_id") or "").strip().upper()
-    elif mode == "custom_json":
-        target = (pws_cfg.get("custom_url") or "").strip()
-    else:
+    poll_key = _poll_key(pws_cfg)
+    if poll_key is None:
         return None
-
-    poll_key = (mode, target)
+    _, target = poll_key
     revision = _LOCAL_REVISION
 
     # Both the fast path and error fallback must belong to this exact station.
@@ -147,7 +231,7 @@ async def poll_pws(
             return _LATEST_PWS
         return None
 
-    def publish(reading: dict[str, Any]) -> dict[str, Any] | None:
+    def publish(reading: dict[str, Any], device: str = target) -> dict[str, Any] | None:
         global _LATEST_PWS, _LAST_POLL_TS, _LAST_POLL_KEY
         # A delayed poll must not undo a local push, simulation or clear.
         if revision != _LOCAL_REVISION:
@@ -155,6 +239,7 @@ async def poll_pws(
         _LATEST_PWS = reading
         _LAST_POLL_TS = time.monotonic()
         _LAST_POLL_KEY = poll_key
+        _record(reading, device)
         return reading
 
     poll_interval_s = max(5.0, float(_flt(pws_cfg.get("poll_interval_s")) or 60.0))
@@ -191,7 +276,8 @@ async def poll_pws(
                     )
                     if chosen and isinstance(chosen.get("lastData"), dict):
                         info = chosen.get("info") if isinstance(chosen.get("info"), dict) else {}
-                        return publish(_parse_ecowitt(chosen["lastData"], info.get("name") or name, mode))
+                        return publish(_parse_ecowitt(chosen["lastData"], info.get("name") or name, mode),
+                                       str(chosen.get("macAddress") or target).strip().upper())
 
         elif mode == "wu_pws":
             sid = (pws_cfg.get("wu_station_id") or "").strip()
@@ -218,6 +304,7 @@ async def poll_pws(
                         "source": "wu_pws",
                         "station_name": sid,
                         "received_at": datetime.now(timezone.utc).isoformat(),
+                        "observed_at": _observed_at(obs),
                         "temp_c": temp_c,
                         "temp_f": c_to_f(temp_c),
                         "dewp_c": dewp_c,
@@ -262,6 +349,10 @@ def get_latest_pws() -> dict[str, Any] | None:
 
 def clear_latest_pws() -> None:
     global _LATEST_PWS, _LAST_POLL_TS, _LAST_POLL_KEY, _LOCAL_REVISION
+    global _FIRST_MINUTE, _HISTORY_KEY
+    _ARRIVALS.clear()
+    _FIRST_MINUTE = None
+    _HISTORY_KEY = None
     _LOCAL_REVISION += 1
     _LATEST_PWS = None
     _LAST_POLL_TS = 0.0

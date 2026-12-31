@@ -3,6 +3,8 @@ import { createInbox, formatUtc, packetTime } from "./inbox";
 import { InboxContext } from "./inboxContext";
 import { useWeatherLayout } from "./components/WeatherLayout";
 import { WorkspaceProvider } from "./workspace";
+import { FirstRun } from "./components/FirstRun";
+import { FieldContext, RedFilter, useFieldDisplay } from "./components/FieldMode";
 import { afterStationUpdate, effectiveState, feedRows, feedSummary, packetLabel, simulatedPws, type ReturnIssue } from "./feeds";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
@@ -72,6 +74,9 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export default function App() {
   const desk = useWeatherLayout();
+  const field = useFieldDisplay();
+  const inField = field.display !== "desk";
+  const [guideRun, setGuideRun] = useState(0);
   const [stagedRequest, setStagedRequest] = useState<StagedRequest | null>(null);
   const [mode, setMode] = useState<AppMode>("weather");
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -618,7 +623,8 @@ export default function App() {
         setShowX6100(true);
       } else if (k === "t") {
         e.preventDefault();
-        if (themes.length > 1 && activeTheme) {
+        if (inField) pushToast("Switch Field to Desktop to change theme", "info");
+        else if (themes.length > 1 && activeTheme) {
           const idx = themes.findIndex((t) => t.id === activeTheme.id);
           const nextTheme = themes[(idx + 1) % themes.length];
           if (nextTheme) void handleSelectTheme(nextTheme.id);
@@ -632,6 +638,8 @@ export default function App() {
     activeTheme,
     mode,
     desk.setFocus,
+    inField,
+    pushToast,
     anyModalOpen,
     activeHfRxId,
     closeAllModals,
@@ -671,11 +679,22 @@ export default function App() {
 
   const viewing = dashboard?.location ?? activeLocation;
   const summary = feedSummary(dashboard, syncFailed, clock);
+  const localSensor = dashboard?.weather.pws;
+  const usingSensor = !activeHfRxId && Object.values(dashboard?.weather.current.sources ?? {}).some(s => s?.startsWith("PWS:"));
+  const sensorStatus = activeHfRxId ? "HOME · PACKET VIEW"
+    : !config.pws.enabled ? "OFF"
+    : !localSensor ? "WAITING"
+    : localSensor.source === "simulation" ? (usingSensor ? "SIMULATED" : "SIM · MONITOR")
+    : usingSensor ? localSensor.station_name : config.pws.prefer_local_surface ? "NOT FUSED" : "MONITOR";
   const refresh = () => activeHfRxId ? setShowOffline(true) : void loadDashboard(activeLocation.id, { notify: true });
   return (
     <InboxContext.Provider value={{ store: inbox, active: activeHfRxId, open: handleLoadHfRxPacket, units: config.units }}>
-    <div className="app-shell">
+    <FieldContext.Provider value={inField}>
+    <RedFilter />
+    <div className={inField ? "app-shell field field-" + field.display : "app-shell"}>
       <HeaderBar
+        field={field}
+        onGuide={() => setGuideRun(n => n + 1)}
         mode={mode}
         setMode={setMode}
         config={config}
@@ -849,6 +868,10 @@ export default function App() {
         </div>
       )}
 
+      <FirstRun run={guideRun} home={activeLocation.grid} viewed={viewing.grid} summary={summary}
+        packet={!!activeHfRxId} onLocations={() => setShowLocations(true)}
+        onEasy={() => { setMode("weather"); desk.startEasy(); }}
+        onDispatch={() => setMode("dispatch")} onOffline={() => setShowOffline(true)} />
       <WorkspaceProvider>
       <div className="workspace">
         {mode === "weather" && (
@@ -916,7 +939,7 @@ export default function App() {
 
       </WorkspaceProvider>
 
-      {!(mode === "weather" && (desk.focus || desk.easy)) && desk.prefs.dock !== "hidden" && (
+      {!inField && !(mode === "weather" && (desk.focus || desk.easy)) && desk.prefs.dock !== "hidden" && (
         <WaterfallStrip station={activeStation} theme={activeTheme} bwHz={rfChips.bwHz}
           compact={desk.prefs.dock === "compact"}
           setCompact={value => desk.update({ dock: value ? "compact" : "expanded" })} />
@@ -934,8 +957,8 @@ export default function App() {
           </span>
           <span>
             PWS:{" "}
-            <strong style={{ color: dashboard?.weather.pws ? "var(--ok)" : "var(--text-mute)" }}>
-              {dashboard?.weather.pws ? dashboard.weather.pws.station_name : "OFF"}
+            <strong style={{ color: usingSensor && localSensor?.source !== "simulation" ? "var(--ok)" : "var(--text-soft)" }}>
+              {sensorStatus}
             </strong>
           </span>
         </div>
@@ -944,7 +967,7 @@ export default function App() {
             CPU: {dashboard?.system.cpu_pct ?? 0}% · RAM: {dashboard?.system.mem_mb ?? 0} MB
           </span>
           <span>RADIO: SIM (PHASE 2 RIGCTLD)</span>
-          <span>{viewing.id !== activeLocation.id ? `VIEW ${viewing.grid}` : activeTheme.name}</span>
+          <span>{viewing.id !== activeLocation.id ? `VIEW ${viewing.grid}` : inField ? "FIELD " + field.display.toUpperCase() : activeTheme.name}</span>
         </div>
       </div>
 
@@ -1079,6 +1102,7 @@ export default function App() {
         </div>
       )}
     </div>
+    </FieldContext.Provider>
     </InboxContext.Provider>
   );
 }

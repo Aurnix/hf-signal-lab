@@ -2,7 +2,7 @@
   .help-launch span { display: none; }
 }
 .operator-help {
-  width: min(530px, 95vw);
+  width: min(850px, 96vw);
   max-height: 92dvh;
   margin: auto;
   padding: 0;
@@ -47,3 +47,27 @@
 .help-body dl > div { display: grid; grid-template-columns: minmax(85px, 26%) 1fr; gap: 5px; margin: 6px 0; }
 .help-body dd { margin: 0; }
 .help-body kbd { font: inherit; }
+
+.operator-help { height: min(650px, 92dvh); }
+.operator-help :is(header,footer,.manual-tools) { flex: none; }
+.manual-tools { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--text-soft); }
+.manual-tools input { flex: 1; min-width: 0; height: 32px; font: inherit; }
+.manual-grid { display: grid; grid-template-columns: 226px minmax(0, 1fr); min-height: 0; flex: 1; }
+.manual-grid nav { background: var(--bg); padding: 8px; overflow: auto; }
+.manual-grid nav strong { display: block; padding: 12px 9px 3px; color: var(--text-soft); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.manual-grid nav button { display: block; text-align: left; background: none; border: 1px solid transparent; border-radius: 4px; padding: 6px 8px; cursor: pointer; width: 100%; font: inherit; color: var(--text); }
+.manual-grid nav button:is(:hover,[aria-current=true]) { color: var(--text-value); background: var(--sel-bg); }
+.manual-grid nav button[aria-current=true] { border-left: 3px solid var(--accent); }
+.manual-grid .help-body { font-size: 13px; line-height: 1.55; padding: 15px 18px; }
+.manual-grid .help-body p { color: var(--text); }
+.manual-grid .help-body li { margin: 13px 0; }
+.manual-grid h3 { margin: 7px 0; font-size: 18px; }
+.manual-grid h4 { margin: 18px 0 6px; }
+.manual-grid article button { margin: 0 6px 5px 0; }
+.manual-grid .manual-path, .manual-grid .help-body .manual-tip { color: var(--accent); font-size: 12px; }
+.manual-grid .manual-tip { padding-top: 12px; }
+@media(max-width:660px) {
+  .manual-grid { grid-template-columns: 1fr; grid-template-rows: 25% 1fr; }
+  .manual-tools span { display: none; }
+  .operator-help footer { padding: 7px; }
+}

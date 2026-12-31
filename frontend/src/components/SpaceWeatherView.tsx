@@ -1,4 +1,6 @@
 import { GraylineComparison } from "./GraylineComparison";
+import { DxNotebook } from "./DxNotebook";
+import { samePoint } from "../notebook";
 import { computeSubsolar, estSolarElevDeg } from "../grayline";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -932,7 +934,9 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
   if (!swx && source) {
     return (
       <section className="panel solar-partial">
-        <div className="panel-head">Space weather · {location.name}</div>
+        <div className="panel-head">Space weather · {location.name}
+          <DxNotebook station={location} nowMs={nowMs} />
+        </div>
         <div className="panel-body">
           <h2>{dashboard?.hf_rx_meta ? "Packet summary" : "Propagation forecast unavailable"}</h2>
           <p>Path estimates require current solar flux, Kp and X-ray measurements.
@@ -953,6 +957,7 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
     return (
       <div className="panel" style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
         Loading live NOAA SWPC space weather &amp; ionospheric propagation data…
+        <DxNotebook station={location} nowMs={nowMs} />
       </div>
     );
   }
@@ -962,6 +967,8 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
   const xrayClass = swx.xray_class || "—";
   const isInvalidGrid = Boolean(pathResult && "error" in pathResult);
   const validPath = pathResult && !("error" in pathResult) ? pathResult : null;
+  const dxTarget = validPath ? { lat: validPath.targetLat, lon: validPath.targetLon,
+    grid: validPath.targetGrid, name: validPath.targetLabel } : undefined;
   const recommendedBand = validPath ? validPath.bestBand : null;
   const bands = swx.propagation.bands;
   const activeBandObj =
@@ -2051,16 +2058,19 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
       >
         {/* Flagship Panel: Interactive World Grayline & Great-Circle DX Map */}
         <div className="panel" style={{ minWidth: 0 }}>
-          <div className="panel-head" style={{ padding: "4px 8px", flexWrap: "nowrap" }}>
+          <div className="panel-head dx-map-head" style={{ padding: "4px 8px" }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               <Globe2 size={12} color="var(--accent)" />
               WORLD GRAYLINE &amp; DX PATH
             </span>
-            {validPath && <GraylineComparison
-              station={location}
-              target={{ lat: validPath.targetLat, lon: validPath.targetLon, grid: validPath.targetGrid, name: validPath.targetLabel }}
-              nowMs={nowMs}
-            />}
+            {dxTarget && <GraylineComparison station={location} target={dxTarget} nowMs={nowMs} />}
+            <DxNotebook station={location} target={dxTarget} nowMs={nowMs} onRecall={target => {
+              // Presets retain their exact coordinates. Grid entries use the cell center.
+              const preset = DX_PRESETS.find(p => samePoint(p, target));
+              if (preset) setSelectedPresetId(preset.id);
+              setGridInput(preset ? "" : target.grid);
+              setSelectedBand(null);
+            }} />
             <span style={{ fontSize: 9.5, color: "var(--text-soft)", whiteSpace: "nowrap", flexShrink: 0 }}>
               {hoverMapCoord
                 ? `${Math.abs(hoverMapCoord.lat).toFixed(1)}°${hoverMapCoord.lat >= 0 ? "N" : "S"} ${Math.abs(hoverMapCoord.lon).toFixed(1)}°${hoverMapCoord.lon >= 0 ? "E" : "W"} · ${hoverMapCoord.grid}`
