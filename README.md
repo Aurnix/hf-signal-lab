@@ -2,6 +2,12 @@
 
 Skywave is a desktop workstation for local weather, HF propagation, off-grid forecasts and simulated communications. It continues HF Signal Lab on the same settings and packet formats. Existing installations still use `~/.hf-signal-lab` and the original browser storage keys. Browser data belongs to a particular host and port.
 
+## Mail & Channels
+
+Open **Mail (5)** and **Channels (6)** to use [Fireball Network](NETWORK.md). Queue callsign mail, chat in threads, send a photo preview, carry a file between stations and collect delivery receipts without a Winlink account. Open **K → Trusted IP mailbox** for a one-time exchange or an optional 15-minute live link with an approved node.
+
+With the app installed, run `.\launch.bat --network-lab --web` to try two disposable stations and a local practice node. Run `.\launch.bat --mail --web` for a focused window using your saved stations. [The messaging guide](NETWORK.md) includes a smaller installation, transfer limits, radio simulation setup and the first contact exercise. [Saved email](MAIL_BRIDGE.md) and [IP mailbox setup](MAILBOX_NODES.md) are optional.
+
 ## Start on Windows
 
 Use Python 3.11 or later. From a fresh checkout, build the frontend with Node 22.18+ or 24. The downloadable Skywave archive includes the production frontend so you can skip the Node step.
@@ -42,9 +48,9 @@ Choose **Fireball → Try 1 second → Compare with Combined** to send a synthet
 
 Press **K** outside an editor or use the search icon to find tools from any workspace. Search for **email**, **reply** or **Fireball**. Arrow keys select a result, Enter opens it and Esc closes search.
 
-- **Write an email** opens a plain draft. Try Check-in, Weather or Supplies. Next blank finds a missing field. The editor shows the body size, checks Winlink Express template compatibility and can replace common typographic punctuation with an undo option. The plain draft stays in the tab until reload.
+- **Write an email** opens a native, autosaved station draft. Try Check-in, Weather or Supplies. Next blank finds a missing field. Use **Queue message** to move it to Outbox, then **Exchange** to transfer it. **Comms → Winlink draft** still provides a separate tab-local template editor.
 - **Read or reply to saved mail** opens up to 24 local B2F messages (8 MiB each, 24 MiB total). Search sender, subject, body or attachment names. Filter by attachments, GRIB or reply drafts. Verify the suggested recipient and choose whether to quote an excerpt. Closing and clearing the reader removes its messages and temporary replies.
-- Copy individual fields or download a template for review in Winlink Express. Skywave does not send mail or connect to an account.
+- Copy individual fields or download a template for review in Winlink Express. The Winlink tools exchange files only. Fireball transfers callsign mail independently. Skywave has no SMTP or Winlink CMS connection.
 
 Open **Dispatch → Fireball** to pin a WX2 packet and test it on a simulated 2.4 kHz channel. **Auto** estimates a burst size from the packet length and SNR. A longer burst reduces acknowledgement traffic but padding can cost more on short messages. Choose **Raw bytes** for previously compressed files. At +20 dB you can try **Fixed MCS 10** to compare against Fireball’s physical-layer benchmark. Adaptive remains the default.
 

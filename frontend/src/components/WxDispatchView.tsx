@@ -410,7 +410,7 @@ export function WxDispatchView({
   const [task, setTask] = useWorkspaceState<"compose" | "bulletins">("dispatch.task", "compose");
   const [inboxSearch, setInboxSearch] = useWorkspaceState("dispatch.inboxSearch", "");
   const [importOpen, setImportOpen] = useWorkspaceState("dispatch.importOpen", false);
-  const { store, packets } = useInbox();
+  const { store, packets, draftWeather } = useInbox();
   const [copyFailed, setCopyFailed] = useState(false);
   // --- Left: NOAA Catalog + Peer Sim ---
   const [catalog, setCatalog] = useState<WinlinkCatalogItem[]>([]);
@@ -1307,6 +1307,13 @@ export function WxDispatchView({
                         {fmtAirtime(gribResult.v2_binary.tx_time_s_4kbps)} · 4.07 kbps nominal
                       </span>
                     </span>
+                    {draftWeather && gribResult.v2_binary.wire_b64 && <button
+                      type="button" className="chrome-btn wxd-chip" disabled={gribBusy}
+                      title="Attach this forecast grid and coordinates in a new Skywave Mail draft"
+                      onClick={() => draftWeather({
+                        title:"GFS forecast · "+gribResult.valid_time, simulated:false,
+                        wire:gribResult.v2_binary.wire_b64, crc:gribResult.v2_binary.crc32_hex,
+                      })}>Mail WX2</button>}
                     {!gribResult.packet ? (
                       <button type="button" className="btn-primary wxd-chip" disabled={gribBusy || !gribResult.v2_binary.wire_b64}
                         onClick={() => void handleLocal(gribResult)}>

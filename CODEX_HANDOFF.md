@@ -2,6 +2,12 @@
 
 ## Resume work
 
+The [Network guide](NETWORK.md) covers native **Mail (5)**, **Channels (6)** and the two dedicated launch modes. The paired Fireball source is on `astra/airtime` in the companion checkout. Keep both development branches separate. Start with `python app.py --network-lab --web` on port 8767. This creates disposable station data and an optional loopback TLS HUB. The focused `--mail` launcher on port 8766 uses saved stations. The full workstation and focused desk share React's NetworkView, the station API and the on-disk mailboxes.
+
+Fireball owns the protocol. Edit its standard-library modules first, then run `python tools/sync_fireball_network.py ../fireball` and `python tools/sync_fireball_network.py ../fireball --check`. The snapshot includes its MIT license. The optional modem runs in its own Python environment via `HF_FIREBALL_PYTHON`. Set `SKYWAVE_TEST_MODEM` to the same executable for integration tests. Build both HTML entries with one frontend build. Test the focused window without network services and verify the normal weather workspace separately.
+
+Station data belongs in `~/.hf-signal-lab/network`. Use a disposable root for tests. A local profile can issue a valid receipt. Keep the last-hop evidence visible. Never imply that a simulated receipt represents a hardware contact. The [mailbox configuration](MAILBOX_NODES.md) is host supplied. Keep it, real keys, station files and messages outside version control. The manual exchange authorizes one poll. A separate 15-minute choice authorizes new traffic to the selected node while the messaging view is visible.
+
 The Fireball loopback lab now defaults to automatic burst sizing. Select **Dispatch → Fireball → Compare controls** with an updated Fireball CLI that accepts `--json` and `--fast-control`. The modem is a separate project. Set `HF_FIREBALL_PYTHON` to its environment before launch. A stock v0.2 installation can still run Standard. At +20 dB, compare adaptive operation and a fixed MCS 10 using the same pinned WX2 file. The 7.21 kbps PHY reference applies to full subframes with a 7% timing allowance. Older v0.2 session reports undercount received control frames by 175 ms each. Use the same modem build for both sides of a timing comparison.
 
 Use `Aurnix/hf-signal-lab` on `astra/improvements`. Check the branch and the working tree before editing. The historical `HANDOFF.md` describes the older baseline. The longer development log is in [improvements from astra.md](improvements%20from%20astra.md).

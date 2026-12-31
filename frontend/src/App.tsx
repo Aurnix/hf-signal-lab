@@ -4,6 +4,10 @@ import { createInbox, formatUtc, packetTime } from "./inbox";
 import { InboxContext } from "./inboxContext";
 import { useWeatherLayout } from "./components/WeatherLayout";
 import { WorkspaceProvider } from "./workspace";
+import { useNetwork } from "./network/useNetwork";
+import { weatherMail, type WeatherSource } from "./network/weather";
+import { bindMailProfile, finishStagedMail, type StagedMail } from "./network/mailModel";
+import type { Content } from "./network/types";
 import { FirstRun } from "./components/FirstRun";
 import { FieldContext, RedFilter, useFieldDisplay } from "./components/FieldMode";
 import { afterStationUpdate, effectiveState, feedRows, feedSummary, packetLabel, simulatedPws, type ReturnIssue } from "./feeds";
@@ -39,6 +43,7 @@ import type {
 const CommsView = React.lazy(() => import("./components/CommsView").then(m => ({ default: m.CommsView })));
 const SpaceWeatherView = React.lazy(() => import("./components/SpaceWeatherView").then(m => ({ default: m.SpaceWeatherView })));
 const WxDispatchView = React.lazy(() => import("./components/WxDispatchView").then(m => ({ default: m.WxDispatchView })));
+const NetworkView = React.lazy(() => import("./network/NetworkView"));
 type ToastTone = "ok" | "info" | "warn" | "err";
 
 interface ToastItem {
@@ -85,6 +90,20 @@ export default function App() {
   const [commsTool, setCommsTool] = useState<CommsTool | null>(null);
   useEffect(() => { if (mode !== "comms") setCommsTool(null); }, [mode]);
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const network = useNetwork(config?.callsign || "", mode === "mail" || mode === "channels");
+  const [stagedMail, setStagedMail] = useState<StagedMail>(() => new Map());
+  const composeMail = network.profile ? stagedMail.get(network.profile) ?? null : null;
+  useEffect(() => {
+    setStagedMail(pending => mode === "mail" ? bindMailProfile(pending, network.profile)
+      : pending.size ? new Map() : pending);
+  }, [mode, network.profile]);
+  const stageMail = (content: Content) => {
+    setStagedMail(pending => new Map(pending).set(network.profile, content));
+    setMode("mail");
+  };
+  const onComposed = useCallback(() => {
+    setStagedMail(pending => finishStagedMail(pending, network.profile, composeMail));
+  }, [network.profile, composeMail]);
   const [activeLocation, setActiveLocation] = useState<SavedLocation | null>(null);
   const [themes, setThemes] = useState<ThemePack[]>([]);
   const [activeTheme, setActiveTheme] = useState<ThemePack | null>(null);
@@ -613,6 +632,9 @@ export default function App() {
       } else if (k === "4") {
         e.preventDefault();
         setMode("dispatch");
+      } else if (k === "5" || k === "6") {
+        e.preventDefault();
+        setMode(k === "5" ? "mail" : "channels");
       } else if (k === "r") {
         e.preventDefault();
         if (activeHfRxId) {
@@ -699,14 +721,30 @@ export default function App() {
     : localSensor.source === "simulation" ? (usingSensor ? "SIMULATED" : "SIM · MONITOR")
     : usingSensor ? localSensor.station_name : config.pws.prefer_local_surface ? "NOT FUSED" : "MONITOR";
   const refresh = () => activeHfRxId ? setShowOffline(true) : void loadDashboard(activeLocation.id, { notify: true });
+  const wx = dashboard?.wx_bundle?.v2_binary;
+  const weather: WeatherSource | undefined = wx?.wire_b64 && !activeHfRxId ? {
+    title: "Weather snapshot · " + viewing.grid,
+    simulated: simulatedPws(dashboard), wire: wx.wire_b64, crc: wx.crc32_hex,
+  } : undefined;
   return (
-    <InboxContext.Provider value={{ store: inbox, active: activeHfRxId, open: handleLoadHfRxPacket, units: config.units }}>
+    <InboxContext.Provider value={{ store: inbox, active: activeHfRxId, open: handleLoadHfRxPacket, units: config.units,
+      weather, draftWeather: source => {
+        closeAllModals();
+        stageMail(weatherMail(source));
+      } }}>
     <FieldContext.Provider value={inField}>
     <RedFilter />
-    <div className={inField ? "app-shell field field-" + field.display : "app-shell"}>
+    <div className={inField ? "app-shell field field-" + field.display : "app-shell"}
+      data-workspace={mode}>
       {briefing && <WeatherIntelligence dashboard={dashboard} units={config.units} syncFailed={syncFailed} onClose={() => setBriefing(false)} />}
       <HeaderBar
+        network={network}
         findTools={findTools}
+        onCompose={() => stageMail({kind:"mail",body:""})}
+        onNetworkTool={page=>{
+          network.setDialog(page);
+          if (mode!=="channels" && mode!=="mail") setMode("mail");
+        }}
         onCommsTool={tool => { setMode("comms"); setCommsTool(tool); }}
         onBriefing={() => setBriefing(true)}
         field={field}
@@ -918,6 +956,10 @@ export default function App() {
           />
         )}
 
+        {(mode === "mail" || mode === "channels") && (
+          <NetworkView key={network.profile} {...network} mode={mode} homeCall={config.callsign} changeView={setMode}
+            notify={pushToast} compose={composeMail} onComposed={onComposed} />
+        )}
         {mode === "comms" && (
           <CommsView
             tool={commsTool} onToolOpened={() => setCommsTool(null)}
@@ -958,13 +1000,17 @@ export default function App() {
 
       </WorkspaceProvider>
 
-      {!inField && !(mode === "weather" && (desk.focus || desk.easy)) && desk.prefs.dock !== "hidden" && (
+      {!inField && mode !== "mail" && mode !== "channels" && !(mode === "weather" && (desk.focus || desk.easy)) && desk.prefs.dock !== "hidden" && (
         <WaterfallStrip station={activeStation} theme={activeTheme} bwHz={rfChips.bwHz}
           compact={desk.prefs.dock === "compact"}
           setCompact={value => desk.update({ dock: value ? "compact" : "expanded" })} />
       )}
 
       <div className="status-bar">
+        {mode === "mail" || mode === "channels" ? <>
+          <span className="network-status"><strong>{network.profile}</strong> · Local station</span>
+          <span>Local storage · No RF</span>
+        </> : <>
         <div style={{ display: "flex", gap: 14 }}>
           <span>
             STATUS <strong style={{color: summary === "LIVE" ? "var(--ok)" : "var(--warn)"}}>
@@ -988,6 +1034,7 @@ export default function App() {
           <span>TX SIM · NO RF</span>
           <span>{viewing.id !== activeLocation.id ? `VIEW ${viewing.grid}` : inField ? "FIELD " + field.display.toUpperCase() : activeTheme.name}</span>
         </div>
+        </>}
       </div>
 
       {showLocations && (

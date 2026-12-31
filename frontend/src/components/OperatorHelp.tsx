@@ -51,6 +51,24 @@ const guides = {
       ["Inspect a frame", "Open Packets and select a row to inspect its contents. The WX2 inbox holds saved weather reports."],
     ],
   },
+  mail: {
+    title: "Skywave Mail",
+    steps: [
+      ["Choose your station", "The station selector opens a separate local mailbox for each callsign. Your weather settings stay the same."],
+      ["Compose", "Enter another station’s callsign, type a message or add a file, then queue it. Drafts save on this computer."],
+      ["Exchange", "Use local profiles for simulations. Choose Files or an approved IP node for another computer. No radio is keyed."],
+      ["Check Sent", "Delivered requires a matching receipt from the destination. Check the last hop label. Relay operators can read stored messages."],
+    ],
+  },
+  channels: {
+    title: "Skywave Channels",
+    steps: [
+      ["Join a channel", "Use the same community and channel names at each station. Both start in skywave/general."],
+      ["Start a conversation", "Post a message, reply in a thread or mention @CALL. Use direct messages for one station."],
+      ["Exchange history", "Local exchange shares missing posts from joined channels. On a file exchange choose which channels to share."],
+      ["Check the time", "Last heard records a past exchange. Direct messages are addressed to one station and are unencrypted."],
+    ],
+  },
   space: {
     title: "Space & propagation",
     steps: [
@@ -164,6 +182,7 @@ export function OperatorHelp(props: Props) {
     ["K", "Find tools, mail and Fireball"],
     ["F1", "Explain the pointed or focused control"],
     ["1 / 2 / 3 / 4", "Weather / Comms / Space / Dispatch"],
+    ["5 / 6", "Skywave Mail / Channels"],
     ["B", "Weather briefing and offline assistant"],
     ["M", "Weather · Focus map or restore panels"],
     ["← / →", "Weather · Step through live forecast hours"],

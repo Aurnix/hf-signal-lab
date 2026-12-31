@@ -1,0 +1,77 @@
+/* The focused window uses system fonts and local assets, including in practice. */
+:root {
+  color-scheme:dark;
+  --sky-face:"Segoe UI",system-ui,sans-serif;
+  --bg:#0b1018; --bar:#0e151f; --panel:#131b26; --panel-alt:#192432;
+  --text:#d7e3ef; --text-value:#f3f7fc; --text-soft:#a5b7c9; --text-dim:#91a6bc;
+  --border:#263548; --border-strong:#384e66; --accent:#67b7ff;
+  --ok:#5ad7a0; --sel-bg:#152e46; --warn:#ffc263;
+}
+#root { display:flex; }
+.sd-main {
+  display:flex; flex-direction:column; min-height:0; min-width:0; width:100%;
+  padding:0 clamp(8px,1.2vw,22px) clamp(8px,1.2vw,22px);
+  font:14px/1.45 var(--sky-face);
+}
+.sd-top,.sd-top nav,.sd-brand,.sd-top button,.sd-practice,.sd-practice button,.sd-guide header,
+.sd-guide label,.sd-guide button,.sd-notice { display:flex; align-items:center; gap:8px; }
+.sd-top { min-height:60px; gap:clamp(12px,3vw,50px); flex:none; border-bottom:1px solid var(--border); margin-bottom:10px; }
+.sd-brand { font-size:23px; color:var(--text-value); font-weight:720; letter-spacing:-.9px; }
+.sd-top button,.sd-practice button,.sd-guide button,.sd-notice {
+  font:inherit; font-weight:600; color:var(--text-soft); padding:8px 14px; border-radius:8px; cursor:pointer;
+  background:transparent; border:1px solid transparent; white-space:nowrap;
+}
+.sd-top button[aria-current],.sd-top button:hover,.sd-guide button:hover {
+  color:var(--accent); background:var(--sel-bg); border-color:color-mix(in srgb,var(--accent) 30%,var(--border));
+}
+.sd-top nav { gap:3px; }
+.sd-top nav b { background:var(--accent); color:var(--bg); font-size:11px; border-radius:30px; padding:1px 5px; }
+.sd-top .sd-search { border-color:var(--border); margin-left:auto; font-size:13px; font-weight:500; padding:6px 10px; }
+.sd-search kbd { color:var(--text-soft); border:1px solid var(--border-strong); line-height:17px; font-size:11px; padding:0 4px; border-radius:4px; }
+.sd-practice {
+  padding:4px 9px; margin-bottom:8px; border-radius:7px; font-size:13px;
+  background:color-mix(in srgb,var(--warn) 9%,var(--bg));
+}
+.sd-practice b,.sd-practice svg { color:var(--warn); }
+.sd-practice span { color:var(--text-soft); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sd-practice button { color:var(--warn); padding:4px 7px; gap:4px; }
+.sd-practice button:first-of-type { margin-left:auto; }
+.sd-practice button:hover { border-color:var(--warn); }
+.sd-practice button+button { border-color:color-mix(in srgb,var(--warn) 38%,transparent); }
+.sd-guide { width:min(92vw,510px); max-height:90dvh; margin:auto; padding:17px; font-size:14px; font-family:var(--sky-face);
+  border:1px solid var(--border-strong); border-radius:14px; background:var(--panel); color:var(--text); }
+.sd-guide::backdrop { background:#020713aa; }
+.sd-guide h2 { font-size:18px; }
+.sd-guide header,.sd-guide nav button { justify-content:space-between; }
+.sd-guide header button { padding:5px; }
+.sd-guide label { color:var(--text-soft); background:var(--bg); padding:8px 10px; margin:12px 0;
+  border:1px solid var(--border-strong); border-radius:8px; }
+.sd-guide input { outline:none; min-width:0; width:100%; color:var(--text-value); background:none; border:none; font:inherit; }
+.sd-guide label:focus-within { border-color:var(--accent); }
+.sd-guide section { margin:10px 0; padding:10px 14px; background:var(--panel-alt); border-radius:9px; }
+.sd-guide p { margin:5px 0; font-size:13px; color:var(--text-soft); line-height:1.5; }
+.sd-guide nav button { width:100%; padding:7px 10px; color:var(--text); }
+.sd-notice { position:fixed; bottom:82px; right:15px; background:var(--bar); color:var(--text-value); white-space:normal;
+  box-shadow:0 6px 22px #0006; max-width:min(450px,92vw); text-align:left; border-color:var(--accent); }
+.sd-notice svg { flex:none; }
+.sd-notice[data-tone=err] { border-color:var(--err); }
+.sd-notice[data-tone=ok] { border-color:var(--ok); }
+@media (max-width:700px) {
+  .sd-brand span,.sd-search span,.sd-search kbd { display:none; }
+  .sd-top { gap:8px; min-height:49px; margin-bottom:6px; }
+  .sd-top button { gap:4px; padding:6px 8px; font-size:13px; }
+  .sd-top .sd-search { border-color:transparent; padding:6px; }
+  .sd-practice span { display:none; }
+  .sd-practice { font-size:12px; gap:4px; margin-bottom:6px; }
+}
+@media (max-width:395px) {
+  .sd-top nav button svg { display:none; }
+  .sd-brand img { width:29px; height:29px; }
+  .sd-top nav { gap:0; }
+  .sd-top button { padding:6px; }
+}
+@media (max-height:500px) {
+  .sd-top { min-height:38px; margin-bottom:3px; }
+  .sd-top button,.sd-practice { padding-block:2px; }
+  .sd-practice { margin-bottom:3px; }
+}

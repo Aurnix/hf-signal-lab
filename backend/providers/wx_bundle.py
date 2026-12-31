@@ -661,7 +661,12 @@ def decode_wx_grid_v2(wire: bytes | str) -> dict[str, Any]:
     comp_body = raw[8 : 8 + len_comp]
     stored_crc = struct.unpack(">I", raw[8 + len_comp : 12 + len_comp])[0]
     try:
-        body = zlib.decompress(comp_body)
+        # An attached WX2 frame declares a 16-bit output size. Decode only
+        # that many bytes plus one to detect a mismatched length.
+        inflater = zlib.decompressobj()
+        body = inflater.decompress(comp_body, len_raw + 1)
+        if not inflater.eof or inflater.unused_data or inflater.unconsumed_tail:
+            raise ValueError("Incomplete or overlong wx_grid_v2 payload")
     except zlib.error as exc:
         raise ValueError(f"Corrupt wx_grid_v2 zlib payload: {exc}") from exc
     if len(body) != len_raw:

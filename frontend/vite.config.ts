@@ -8,7 +8,8 @@ export default defineConfig({
     proxy: {
       "/api": {
         target: "http://127.0.0.1:8765",
-        changeOrigin: true,
+        // Preserve the browser's Host so local-only station API origin checks work.
+        changeOrigin: false,
       },
       "/ws": {
         target: "ws://127.0.0.1:8765",
@@ -20,6 +21,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
+      input: ["index.html", "mail.html"],
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) return;

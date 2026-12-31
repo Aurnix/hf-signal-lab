@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Download, RefreshCw, Trash2 } from "lucide-react";
+import { Download, Mail, RefreshCw, Trash2 } from "lucide-react";
+import { packetSource } from "../network/weather";
 import { fmtBaro, fmtTemp, fmtWind } from "../api";
 import { packetLabel } from "../feeds";
 import { packetMatches, deletionAllowed } from "../dispatch";
@@ -43,7 +44,7 @@ interface Props {
 }
 
 export function PacketInbox({ compact, search, setSearch }: Props) {
-  const { store, packets, loading, opening, deleting, active, units, error, open } = useInbox();
+  const { store, packets, loading, opening, deleting, active, units, error, open, draftWeather } = useInbox();
   const [query, setQuery] = useState("");
   const [source, setSource] = useState("");
   const [confirm, setConfirm] = useState<HfRxPacketRecord | null>(null);
@@ -104,6 +105,9 @@ export function PacketInbox({ compact, search, setSearch }: Props) {
           <div className="wx-actions">
             <button className="chrome-btn accent" aria-label={"Open in Weather · " + identity} disabled={!!opening || deleting === pkt.id} title={identity}
               onClick={() => { setConfirm(null); open(pkt.id); }}>{reading ? "Opening…" : "Open in Weather"}</button>
+            {draftWeather && <button type="button" className="chrome-btn" aria-label={"Mail WX2 " + identity}
+              title="Attach this weather grid and station coordinates to a new Skywave Mail draft"
+              disabled={!pkt.wire_b64} onClick={() => draftWeather(packetSource(pkt))}><Mail size={13}/></button>}
             <button className="chrome-btn" aria-label={"Export WX2 " + identity}
               title={pkt.origin === "simulation" ? "Export simulated .wx2 · Only the filename identifies the simulation" : "Export .wx2"}
               disabled={!pkt.wire_b64} onClick={() => exportWx2File(pkt)}><Download size={12}/></button>

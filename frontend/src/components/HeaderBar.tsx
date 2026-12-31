@@ -1,6 +1,7 @@
 import { UnitPicker } from "./UnitPicker";
+import type { Counts } from "../network/useNetwork";
 import { ToolFinder } from "./ToolFinder";
-import type { CommsTool } from "../tools";
+import { networkPages, type NetworkPage, type CommsTool } from "../tools";
 import { RadioSnapshot } from "./RadioSnapshot";
 import { fmtTemp, fmtSpeed, fmtBaro } from "../units";
 import { FeedStatus } from "./FeedStatus";
@@ -13,7 +14,7 @@ import {
   HardDrive,
   MapPin,
   Palette,
-  CloudSun, MessagesSquare, Orbit, Send, BookOpenText, Settings2, X, Wind, Thermometer,
+  CloudSun, MessagesSquare, Orbit, Send, BookOpenText, Settings2, X, Wind, Thermometer, Mail, Hash,
   RefreshCw,
   Sliders,
   Tv,
@@ -31,10 +32,13 @@ import type {
 } from "../types";
 
 export interface Props {
+  network: {profile:string; counts:Counts};
   field: ReturnType<typeof useFieldDisplay>;
   onBriefing: () => void;
   findTools: React.RefObject<HTMLButtonElement>;
   onCommsTool: (tool: CommsTool) => void;
+  onNetworkTool: (page: NetworkPage) => void;
+  onCompose: () => void;
   onGuide: () => void;
   mode: AppMode;
   setMode: (m: AppMode) => void;
@@ -75,7 +79,7 @@ function formatModelLabel(model: string): string {
 }
 
 export const HeaderBar: React.FC<Props> = ({
-  field, onGuide, onBriefing, findTools, onCommsTool,
+  field, onGuide, onBriefing, findTools, onCommsTool, onNetworkTool, onCompose, network,
   mode,
   setMode,
   config,
@@ -187,6 +191,8 @@ export const HeaderBar: React.FC<Props> = ({
     ["comms", "Comms", MessagesSquare, "Communications simulator"],
     ["space", "Space", Orbit, "Space weather and HF propagation"],
     ["dispatch", "Dispatch", Send, "Weather dispatch and airtime planner"],
+    ["mail", "Mail", Mail, "Skywave Mail and Fireball Network"],
+    ["channels", "Channels", Hash, "Community channels and direct messages"],
   ] as const;
 
   return <>
@@ -194,16 +200,24 @@ export const HeaderBar: React.FC<Props> = ({
       <div className="chrome-left">
         <div className="sky-brand"><img src="/skywave.svg" alt="" />Skywave</div>
         <nav className="mode-tabs" aria-label="Workspace Views">
-          {views.map(([id, label, Icon, title], index) => <button key={id}
+          {views.map(([id, label, Icon, title], index) => {
+            const n = id === "mail" || id === "channels" ? network.counts[id] : 0;
+            return <button key={id}
             aria-pressed={mode === id} className={"mode-tab" + (mode === id ? " active" : "")}
-            onClick={() => setMode(id)} title={title + " (" + (index + 1) + ")"}>
+            onClick={() => setMode(id)} title={title + " (" + (index + 1) + ")" + (n ? " · " + n + " unread at " + network.profile : "")}>
             <Icon size={16} />{label}
-          </button>)}
+            {n > 0 && <span className="sky-unread" aria-label={n+" unread"}>{n > 99 ? "99+" : n}</span>}
+          </button>;})}
         </nav>
       </div>
       <div className="chrome-right">
         <ToolFinder launch={findTools} select={tool => {
           switch (tool) {
+            case "compose": return onCompose();
+            case "mailbox": return setMode("mail");
+            case "exchange": case "transfer": case "ip-node": case "route":
+            case "station-log": case "profiles": case "node": case "speed":
+              return onNetworkTool(networkPages[tool]);
             case "mail": case "winlink-reader": case "fireball": return onCommsTool(tool);
             case "briefing": return onBriefing();
             case "settings": return settings.current?.showModal();
@@ -379,9 +393,9 @@ export const HeaderBar: React.FC<Props> = ({
                 type="button"
                 className="pill clickable"
                 onClick={() => setEditingCall(true)}
-                title="Click to edit your operator callsign"
+                title="Edit your home operator callsign. Mail and Channels use the selected station profile."
               >
-                CALL: <strong style={{ color: "var(--text-value)" }}>{config.callsign}</strong>
+                {mode === "mail" || mode === "channels" ? "Home call " : "CALL: "}<strong style={{ color: "var(--text-value)" }}>{config.callsign}</strong>
               </button>
             )}
         <time className="sky-utc">{utcStr}</time>

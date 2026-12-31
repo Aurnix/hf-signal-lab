@@ -65,6 +65,7 @@ from .providers.winlink_catalog import (
 )
 from .providers.wx_bundle import build_wx_bundle, decode_wx_grid_v2, generate_wx_bulletins
 from .providers.fireball import router as fireball_router
+from .providers.network import router as network_router
 from .providers.rig import router as rig_router
 from .providers.sky_assistant import router as assistant_router
 from .providers.sky_history import router as history_router
@@ -116,6 +117,7 @@ async def _use_http_client(request: Request):
 
 app = FastAPI(title="Aurnix Skywave API", version="1.0.0-beta.1", lifespan=lifespan)
 app.include_router(fireball_router)
+app.include_router(network_router)
 app.include_router(rig_router)
 app.include_router(assistant_router)
 app.include_router(history_router)

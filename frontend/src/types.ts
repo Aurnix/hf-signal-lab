@@ -1,6 +1,6 @@
 import type { UnitSystem } from "./units";
 export type { UnitSystem } from "./units";
-export type AppMode = "weather" | "comms" | "space" | "dispatch" | "pws";
+export type AppMode = "weather" | "comms" | "space" | "dispatch" | "pws" | "mail" | "channels";
 
 export interface SavedLocation {
   id: string;

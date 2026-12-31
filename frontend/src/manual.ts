@@ -5,6 +5,51 @@ function topic(id: string, group: string, title: string, where: string, purpose:
 }
 
 export const manual = [
+  topic("wx-mail","Mail","Weather attachments","Mail or Channels → Attach WX2",
+    "Send the weather snapshot or a saved packet without pasting Base64.",
+    ["Select the cloud icon to attach a WX2 grid. Review the location and timestamp before sending.",
+     "On receipt, choose Verify WX2. Check the decoded conditions, grid and packet time before saving it to your weather inbox."],
+    "The frame contains coordinates. A checksum verifies intact bytes. The sender and forecast quality still need independent checks.", ["native-mail","channels","exchange"], ".fn-wx,.fn-wx-open"),
+  topic("native-mail","Mail","Skywave Mail","5 → Mail",
+    "Send callsign-to-callsign mail with an optional subject and up to four files totaling 1 MiB.",
+    ["Choose Compose. Drafts save locally. Ctrl+S saves immediately. If another window changed a draft, compare both versions and choose Keep both.",
+     "Choose Import mail to review an EML file, a saved B2F message or a template. Set a callsign before queueing.",
+     "Queue the message to store it in the Outbox. Open Exchange to transfer it. Use Sent to check the receipt and its last hop."],
+    "Relays can read plaintext. A receipt confirms a matching copy at the destination. It does not indicate that a person read it.", ["channels","exchange","mail","wx-mail"], ".sm-mail"),
+  topic("channels","Channels","Channels and direct messages","6 → Channels",
+    "Keep community conversations and one-to-one messages across intermittent connections.",
+    ["Join the same community/channel on each station. Exchange to share missing posts and reactions.",
+     "Reply to open a thread. Mention another operator with @CALL. Use the directory for a direct message."],
+    "Messages are unencrypted. A last-heard timestamp describes a previous exchange.", ["exchange","native-mail"], ".ch-shell"),
+  topic("exchange","Mail","Fireball Network","Mail or Channels → Exchange",
+    "Carry station mail without opening an outside mail service.",
+    ["Use two test profiles for a local copy or a software simulation. The preview covers eligible outbound traffic and first-attempt HF link acknowledgments.",
+     "For separate computers, use Files or an approved IP node. Exchange now is for local profiles.",
+     "For a relay, enable relaying at the middle station. Set the route at the source and exchange at each hop in both directions."],
+    "A matching destination receipt updates Sent. A local profile can also issue a receipt. Check the last hop label.", ["native-mail","channels","sync-files","ip-node","speed","photos"], ".fn-dialog,.fn-bar"),
+  topic("sync-files","Mail","HF resume and exchange files","Exchange → Files or Link → HF resume",
+    "Continue a transfer over multiple sessions. HF resume uses simulated passband packets between local profiles.",
+    ["For a second computer, choose the peer and channels to include. Export an FBN file, inspect the recipient at the other station and import it.",
+     "Export a return file for progress and receipts. Repeat in both directions. If the return is lost, replay the last data file.",
+     "For a local HF simulation over 32 KiB, choose HF resume. Run up to four rounds at a time. Continue until the final receipt returns."],
+    "Files are readable. Verify the source independently. Incoming progress counts stored bytes. Outgoing progress counts acknowledged bytes.", ["exchange","ip-node","photos"]),
+  topic("ip-node","Mail","IP node and courier setup","Exchange → IP node or Node",
+    "Use a station-approved mailbox for an actual network exchange, or check the last local file worker report.",
+    ["The station operator sets SKYWAVE_MAILBOX_CONFIG and supplies certificates. Select the approved peer and choose Review exchange.",
+     "Check the station pair, channels and transfer allowance. Connect and exchange makes one connection. Review again to collect or return receipts.",
+     "For a conversation, choose Keep linked for 15 minutes. Start the link to exchange current and new eligible traffic automatically with this node. Checks pause while the tab is hidden. Stop, switch stations or leave Mail and Channels to end the link.",
+     "Node shows local courier health. It never starts a worker or transmits."],
+    "TLS protects the IP connection. Relay operators can read stored messages. Consult MAILBOX_NODES.md for setup.", ["exchange","sync-files"]),
+  topic("speed","Mail","Wideband speed lab","Exchange → Speed lab",
+    "Measure one verified packet on six simulated IQ links from 25 kHz to 2 MHz.",
+    ["Select packet size, signal strength, channel and frequency offset. Run six profiles with the configured Fireball environment.",
+     "Select a row to inspect timing, occupied bandwidth and verification. Save the results as JSON."],
+    "The table shows bit/s and decimal kB/s. Packet times exclude switching and return traffic. Hardware performance can differ.", ["exchange","fireball"]),
+  topic("photos","Mail","Photo previews","Mail or Channels → Photo",
+    "Prepare a JPEG or PNG for limited bandwidth.",
+    ["Choose a file, paste or drop a photo. Compare the HF estimate for Preview, HF photo and Original before attaching.",
+     "Open a received copy locally. Request original stages a reply for you to review. The other station chooses what to send."],
+    "An original can contain location metadata. The 1 MiB total applies to all attachments together.", ["native-mail","channels","sync-files"]),
   topic("briefing","Weather","Weather briefing & offline assistant","B → Briefing",
     "Read the selected location, source and timestamp before interpreting a trend.",
     ["Choose a time window and select temperature, wind, rain or pressure to inspect the readings. Gaps indicate missing hours.",
@@ -175,7 +220,7 @@ export const manual = [
     "A raw compressed modem stream, an email in EML format and a bare GRIB file are different inputs. The reader does not open an online mailbox or decode forecast grids.", ["mail","request"]),
   topic("mail","Dispatch","Winlink email handoff","Dispatch → Mail draft or Comms → Winlink draft",
     "Prepare a Saildocs query or plain message. Winlink Express handles the session and outbox.",
-    ["Press K and search for email to start a plain draft from any workspace. Try a check-in, weather or supply template and fill each prompt. Review the byte count and any punctuation changes.",
+    ["Press K and search for Winlink email draft. Try a check-in, weather or supply template and fill each prompt. Review the byte count and any punctuation changes.",
      "Use Download template to save a .txt file in your callsign’s Templates folder. In Winlink Express start a new message, select the template and review the populated fields.",
      "For manual transfer, copy To, Subject and Body into their matching fields.",
      "For Saildocs, keep only the generated command in the body. Confirm the area, hours and recipient. Sending and retrieving replies happen in the external client."],
@@ -213,7 +258,8 @@ export function matchingTopics(query: string) {
   return manual.filter(t => {
     const text = [t.title,t.group,t.where,t.purpose,...t.steps,t.check].join(" ").toLowerCase();
     return words.every(word => text.includes(word));
-  }).sort((a,b) => priority(b.title) - priority(a.title));
+  }).sort((a,b) => priority(b.title) - priority(a.title) ||
+    Number(b.id === words.join(" ")) - Number(a.id === words.join(" ")));
 }
 
 export function showTopic(id: string) {
