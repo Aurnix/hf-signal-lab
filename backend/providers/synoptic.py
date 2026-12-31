@@ -20,6 +20,249 @@ NEXRAD_HD_TILE_URL = (
 _CACHE_MAX_ENTRIES = 128
 _CACHE: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 
+# Bounded store of raw 2D synoptic grids for zero-API-cost local mesoscale re-contouring on 429/zoom
+_RAW_GRID_MAX = 32
+_RAW_GRIDS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+# Rolling 60-second Open-Meteo coordinate budget tracker (free tier ~600 coords/min)
+_OM_COORDS_WINDOW: list[tuple[float, int]] = []
+_OM_COOLDOWN_UNTIL: float = 0.0
+
+
+def _om_recent_coords() -> int:
+    now = time.monotonic()
+    cutoff = now - 60.0
+    while _OM_COORDS_WINDOW and _OM_COORDS_WINDOW[0][0] < cutoff:
+        _OM_COORDS_WINDOW.pop(0)
+    return sum(n for _, n in _OM_COORDS_WINDOW)
+
+
+def _om_record_coords(n: int) -> None:
+    _OM_COORDS_WINDOW.append((time.monotonic(), n))
+    _om_recent_coords()
+
+
+def _om_in_cooldown() -> bool:
+    return time.monotonic() < _OM_COOLDOWN_UNTIL
+
+
+def _om_trip_cooldown(seconds: float = 25.0) -> None:
+    global _OM_COOLDOWN_UNTIL
+    _OM_COOLDOWN_UNTIL = max(_OM_COOLDOWN_UNTIL, time.monotonic() + seconds)
+
+
+def _store_raw_grid(
+    key: str,
+    lats: list[float],
+    lons: list[float],
+    pressure: list[list[float]],
+    temp: list[list[float]],
+    u: list[list[float]],
+    v: list[list[float]],
+) -> None:
+    _RAW_GRIDS[key] = {
+        "stored_at": time.monotonic(),
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "lat_min": min(lats),
+        "lat_max": max(lats),
+        "lon_min": min(lons),
+        "lon_max": max(lons),
+        "lats": list(lats),
+        "lons": list(lons),
+        "pressure": [list(r) for r in pressure],
+        "temp": [list(r) for r in temp],
+        "u": [list(r) for r in u],
+        "v": [list(r) for r in v],
+    }
+    _RAW_GRIDS.move_to_end(key)
+    while len(_RAW_GRIDS) > _RAW_GRID_MAX:
+        _RAW_GRIDS.popitem(last=False)
+
+
+def _sample_bilinear(
+    lats: list[float], lons: list[float], grid: list[list[float]], lat: float, lon: float
+) -> float:
+    ny, nx = len(lats), len(lons)
+    # Clamp coordinates cleanly inside cached domain
+    if lat <= lats[0]:
+        j0, ty = 0, 0.0
+    elif lat >= lats[-1]:
+        j0, ty = ny - 2, 1.0
+    else:
+        j0 = 0
+        for j in range(ny - 1):
+            if lats[j] <= lat <= lats[j + 1]:
+                j0 = j
+                break
+        denom = max(1e-9, lats[j0 + 1] - lats[j0])
+        ty = (lat - lats[j0]) / denom
+
+    if lon <= lons[0]:
+        i0, tx = 0, 0.0
+    elif lon >= lons[-1]:
+        i0, tx = nx - 2, 1.0
+    else:
+        i0 = 0
+        for i in range(nx - 1):
+            if lons[i] <= lon <= lons[i + 1]:
+                i0 = i
+                break
+        denom = max(1e-9, lons[i0 + 1] - lons[i0])
+        tx = (lon - lons[i0]) / denom
+
+    v00 = grid[j0][i0]
+    v10 = grid[j0][i0 + 1]
+    v01 = grid[j0 + 1][i0]
+    v11 = grid[j0 + 1][i0 + 1]
+    bot = v00 * (1.0 - tx) + v10 * tx
+    top = v01 * (1.0 - tx) + v11 * tx
+    return bot * (1.0 - ty) + top * ty
+
+
+def _find_best_cached_grid(
+    lat_min: float, lat_max: float, lon_min: float, lon_max: float
+) -> dict[str, Any] | None:
+    """Return the freshest cached raw grid with best spatial coverage of the requested viewport."""
+    best: dict[str, Any] | None = None
+    best_score = 0.0
+    req_area = max(1e-4, (lat_max - lat_min) * (lon_max - lon_min))
+    now = time.monotonic()
+
+    for entry in reversed(_RAW_GRIDS.values()):
+        # Ignore grids older than 45 minutes
+        if (now - entry["stored_at"]) > 2700.0:
+            continue
+        ov_lat = max(0.0, min(lat_max, entry["lat_max"]) - max(lat_min, entry["lat_min"]))
+        ov_lon = max(0.0, min(lon_max, entry["lon_max"]) - max(lon_min, entry["lon_min"]))
+        if ov_lat <= 0.0 or ov_lon <= 0.0:
+            continue
+        cov = (ov_lat * ov_lon) / req_area
+        if cov < 0.25:
+            continue
+        # Prefer higher coverage, then finer native grid spacing
+        cell_deg = max(
+            1e-3,
+            (entry["lat_max"] - entry["lat_min"]) / max(1, len(entry["lats"]) - 1),
+        )
+        score = cov * 100.0 + min(25.0, 4.0 / cell_deg)
+        if score > best_score:
+            best_score = score
+            best = entry
+    return best
+
+
+def _slice_cached_synoptic(
+    cached_grid: dict[str, Any],
+    *,
+    center_lat: float,
+    center_lon: float,
+    lat_min: float,
+    lat_max: float,
+    lon_min: float,
+    lon_max: float,
+    step_hpa: int,
+    derive_fronts: bool,
+    rv_payload: dict[str, Any],
+    metar_pins: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Synthesize a smooth high-res mesoscale synoptic payload locally from an overlapping cached grid."""
+    # Intersect requested viewport with cached grid domain so we never extrapolate garbage
+    s_lat_min = max(lat_min, cached_grid["lat_min"])
+    s_lat_max = min(lat_max, cached_grid["lat_max"])
+    s_lon_min = max(lon_min, cached_grid["lon_min"])
+    s_lon_max = min(lon_max, cached_grid["lon_max"])
+    if s_lat_max - s_lat_min < 0.1 or s_lon_max - s_lon_min < 0.1:
+        s_lat_min, s_lat_max = cached_grid["lat_min"], cached_grid["lat_max"]
+        s_lon_min, s_lon_max = cached_grid["lon_min"], cached_grid["lon_max"]
+
+    ny, nx = 11, 13
+    lats = [round(s_lat_min + j * (s_lat_max - s_lat_min) / (ny - 1), 4) for j in range(ny)]
+    lons = [round(s_lon_min + i * (s_lon_max - s_lon_min) / (nx - 1), 4) for i in range(nx)]
+
+    c_lats = cached_grid["lats"]
+    c_lons = cached_grid["lons"]
+    pressure_grid: list[list[float]] = [[1013.2] * nx for _ in range(ny)]
+    temp_grid: list[list[float]] = [[10.0] * nx for _ in range(ny)]
+    u_grid: list[list[float]] = [[0.0] * nx for _ in range(ny)]
+    v_grid: list[list[float]] = [[0.0] * nx for _ in range(ny)]
+    wind_barbs: list[dict[str, Any]] = []
+
+    for j, lt in enumerate(lats):
+        for i, ln in enumerate(lons):
+            p = _sample_bilinear(c_lats, c_lons, cached_grid["pressure"], lt, ln)
+            t = _sample_bilinear(c_lats, c_lons, cached_grid["temp"], lt, ln)
+            u = _sample_bilinear(c_lats, c_lons, cached_grid["u"], lt, ln)
+            v = _sample_bilinear(c_lats, c_lons, cached_grid["v"], lt, ln)
+            pressure_grid[j][i] = p
+            temp_grid[j][i] = t
+            u_grid[j][i] = u
+            v_grid[j][i] = v
+            spd = math.hypot(u, v)
+            wdir = (math.degrees(math.atan2(-u, -v)) + 360.0) % 360.0 if spd > 0.1 else 0.0
+            wind_barbs.append(
+                {
+                    "lat": round(lt, 3),
+                    "lon": round(((ln + 180.0) % 360.0) - 180.0, 3),
+                    "speed_kt": round(spd, 1),
+                    "dir_deg": round(wdir, 0),
+                    "pressure_hpa": round(p, 1),
+                    "temp_c": round(t, 1),
+                    "temp_f": c_to_f(t),
+                }
+            )
+
+    p_min = min(min(r) for r in pressure_grid)
+    p_max = max(max(r) for r in pressure_grid)
+    up_lats, up_lons, up_pressure = _upsample_grid_bilinear(lats, lons, pressure_grid, factor=2)
+    cell_span = min(
+        abs(up_lats[1] - up_lats[0]) if len(up_lats) > 1 else 1.0,
+        abs(up_lons[1] - up_lons[0]) if len(up_lons) > 1 else 1.0,
+    )
+    stitch_eps = max(1e-5, min(1e-3, cell_span * 0.05))
+    decimals = 4 if cell_span < 0.5 else 3
+    min_poly_len = cell_span * 0.5
+
+    start_level = int(math.floor(p_min / float(step_hpa)) * step_hpa)
+    end_level = int(math.ceil(p_max / float(step_hpa)) * step_hpa)
+    isobars: list[dict[str, Any]] = []
+    for level in range(start_level, end_level + 1, step_hpa):
+        segs = _marching_squares_segments(up_lats, up_lons, up_pressure, float(level))
+        lines = _stitch_segments(segs, eps=stitch_eps, decimals=decimals, min_length=min_poly_len)
+        if lines:
+            isobars.append({"hpa": level, "lines": lines})
+
+    min_prominence = 0.35 if step_hpa >= 4 else 0.25
+    centers = _find_pressure_centers(lats, lons, pressure_grid, min_prominence=min_prominence)
+    fronts = (
+        _derive_baroclinic_fronts(lats, lons, temp_grid, u_grid, v_grid, centers)
+        if derive_fronts
+        else []
+    )
+    if "nexrad_hd_tile_url" not in rv_payload:
+        rv_payload = {**rv_payload, "nexrad_hd_tile_url": NEXRAD_HD_TILE_URL}
+
+    return {
+        "fetched_at": cached_grid["fetched_at"],
+        "center": {"lat": round(center_lat, 4), "lon": round(center_lon, 4)},
+        "bounds": {
+            "lat_min": round(s_lat_min, 4),
+            "lat_max": round(s_lat_max, 4),
+            "lon_min": round(s_lon_min, 4),
+            "lon_max": round(s_lon_max, 4),
+        },
+        "grid_resolution": f"{ny}x{nx} (cached)",
+        "grid_points": ny * nx,
+        "isobar_step_hpa": step_hpa,
+        "pressure_range": {"min_hpa": round(p_min, 1), "max_hpa": round(p_max, 1)},
+        "isobars": isobars,
+        "centers": centers,
+        "fronts": fronts,
+        "wind_barbs": wind_barbs,
+        "metar_pins": metar_pins,
+        "rainviewer": rv_payload,
+        "grayline": grayline_terminator(),
+    }
+
 
 def _cache_get(key: str, ttl_s: float) -> Any | None:
     entry = _CACHE.get(key)
@@ -589,6 +832,7 @@ async def _build_synoptic_payload(
     lats = [round(lat_min + j * (lat_max - lat_min) / (ny - 1), 3) for j in range(ny)]
     lons = [round(lon_min + i * (lon_max - lon_min) / (nx - 1), 3) for i in range(nx)]
     batches = _chunk_open_meteo_coords(lats, lons, num_batches=num_batches)
+    _om_record_coords(ny * nx)
 
     close_client = client is None
     if client is None:
@@ -647,6 +891,7 @@ async def _build_synoptic_payload(
     for (start_idx, b_lats, _), resp in zip(batches, grid_resps):
         if isinstance(resp, httpx.Response) and resp.status_code == 429:
             hit_rate_limit = True
+            _om_trip_cooldown(25.0)
             continue
         if not (isinstance(resp, httpx.Response) and resp.status_code == 200):
             continue
@@ -697,6 +942,15 @@ async def _build_synoptic_payload(
 
     all_ok = ok_batches == len(batches)
     if all_ok:
+        _store_raw_grid(
+            f"{ny}x{nx}:{round(lat_min, 2)}:{round(lat_max, 2)}:{round(lon_min, 2)}:{round(lon_max, 2)}",
+            lats,
+            lons,
+            pressure_grid,
+            temp_grid,
+            u_grid,
+            v_grid,
+        )
         p_min = min(min(r) for r in pressure_grid)
         p_max = max(max(r) for r in pressure_grid)
 
@@ -918,6 +1172,43 @@ async def get_synoptic_viewport(
     if client is None:
         client = httpx.AsyncClient(timeout=14.0, headers=HEADERS)
     try:
+        # Check Open-Meteo 60s coord budget & 429 cooldown before hammering upstream
+        recent_coords = _om_recent_coords()
+        best_cached = _find_best_cached_grid(q_lat_min, q_lat_max, q_lon_min, q_lon_max)
+        if (_om_in_cooldown() or recent_coords >= 500) and best_cached is not None:
+            rv_res, metar_res = await asyncio.gather(
+                fetch_rainviewer_manifest(client),
+                fetch_bbox_metars(
+                    q_lat_min,
+                    q_lon_min,
+                    q_lat_max,
+                    q_lon_max,
+                    client,
+                    max_stations=metar_max,
+                    min_dlat=metar_dlat,
+                    min_dlon=metar_dlon,
+                    cache_prefix="vmetar",
+                ),
+                return_exceptions=True,
+            )
+            rv_p = rv_res if isinstance(rv_res, dict) else _empty_rainviewer()
+            mp = metar_res if isinstance(metar_res, list) else []
+            return _slice_cached_synoptic(
+                best_cached,
+                center_lat=c_lat,
+                center_lon=((c_lon + 180.0) % 360.0) - 180.0,
+                lat_min=q_lat_min,
+                lat_max=q_lat_max,
+                lon_min=q_lon_min,
+                lon_max=q_lon_max,
+                step_hpa=step_hpa,
+                derive_fronts=derive_fronts,
+                rv_payload=rv_p,
+                metar_pins=mp,
+            )
+
+        # Adaptive mesoscale resolution: 9x11 (99 pts, 1 batch) normally, 7x9 (63 pts) when budget tight
+        vp_ny, vp_nx = (7, 9) if recent_coords >= 360 else (9, 11)
         out, all_ok, hit_rate_limit = await _build_synoptic_payload(
             center_lat=c_lat,
             center_lon=((c_lon + 180.0) % 360.0) - 180.0,
@@ -925,14 +1216,14 @@ async def get_synoptic_viewport(
             lat_max=q_lat_max,
             lon_min=q_lon_min,
             lon_max=q_lon_max,
-            ny=11,
-            nx=13,
+            ny=vp_ny,
+            nx=vp_nx,
             step_hpa=step_hpa,
             metar_max=metar_max,
             metar_dlat=metar_dlat,
             metar_dlon=metar_dlon,
             metar_prefix="vmetar",
-            num_batches=2,
+            num_batches=1,
             upsample_factor=2,
             derive_fronts=derive_fronts,
             client=client,
@@ -945,8 +1236,24 @@ async def get_synoptic_viewport(
         if stale is not None:
             return _merge_stale_synoptic(stale, out)
 
+        # Fallback to local re-contouring from best overlapping cached grid (ZERO Open-Meteo cost!)
+        if best_cached is not None:
+            return _slice_cached_synoptic(
+                best_cached,
+                center_lat=c_lat,
+                center_lon=((c_lon + 180.0) % 360.0) - 180.0,
+                lat_min=q_lat_min,
+                lat_max=q_lat_max,
+                lon_min=q_lon_min,
+                lon_max=q_lon_max,
+                step_hpa=step_hpa,
+                derive_fronts=derive_fronts,
+                rv_payload=out["rainviewer"],
+                metar_pins=out["metar_pins"],
+            )
+
         if hit_rate_limit:
-            # Cold-start 429 on 143-pt viewport grid: retry once with a lighter 5x7 single-batch grid
+            # Cold-start 429 with no overlapping cached grid yet: try one tiny 5x7 single-batch grid
             lite_out, lite_ok, _ = await _build_synoptic_payload(
                 center_lat=c_lat,
                 center_lon=((c_lon + 180.0) % 360.0) - 180.0,

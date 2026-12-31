@@ -587,9 +587,11 @@ export const SynopticMap: React.FC<Props> = ({
       if (
         vpSynRef.current &&
         vpSynRef.current.isobar_step_hpa === step &&
-        !outsideCur &&
-        refSpan >= 0.6
+        !outsideCur
       ) {
+        // Once we already have a 1 hPa local mesoscale grid covering this viewport,
+        // zooming deeper (z10..z18) doesn't need new Open-Meteo fetches (model res is ~3-13 km).
+        if (step === 1 && refSpan < 2.2) return;
         const curLatSpan = curSyn ? curSyn.bounds.lat_max - curSyn.bounds.lat_min : 999;
         if (latSpan > curLatSpan * 0.62) return;
       }
@@ -603,6 +605,10 @@ export const SynopticMap: React.FC<Props> = ({
           .synopticViewport(latMin, latMax, lonMin, lonMax, zoom, ctrl.signal)
           .then((data) => {
             if (ctrl.signal.aborted) return;
+            // Never overwrite a working mesoscale/regional grid with an empty rate-limited payload
+            const hasGrid =
+              (data.wind_barbs?.length ?? 0) > 0 || (data.isobars?.length ?? 0) > 0;
+            if (!hasGrid) return;
             lastVpKeyRef.current = key;
             setViewportSynoptic(data);
           })
@@ -615,7 +621,7 @@ export const SynopticMap: React.FC<Props> = ({
               setMesoLoading(false);
             }
           });
-      }, 550);
+      }, 800);
     };
 
     const handleZoomLive = () => {

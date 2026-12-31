@@ -368,15 +368,83 @@ def test_bounded_cache_eviction_and_stale_fallbacks(monkeypatch):
                 for line in iso["lines"]:
                     assert len(line) >= 3
 
-            # Small mesoscale viewport (<6 deg) also falls back to 5x7 and suppresses fronts
+            # Small mesoscale viewport (<6 deg) serves locally re-contoured cached slice during cooldown
+            # with 1 hPa isobars & zero empty-grid disappearance, and suppresses synoptic fronts
             vp = await synoptic.get_synoptic_viewport(39.0, 42.0, -79.0, -76.0, zoom=8.0, client=c)
-            assert vp["grid_resolution"] in ("11x13", "5x7")
+            assert vp["grid_resolution"] in ("11x13 (cached)", "9x11", "7x9", "5x7")
+            assert len(vp["wind_barbs"]) >= 35
+            assert len(vp["isobars"]) >= 1
             assert vp["fronts"] == []
 
     asyncio.run(run_syn_checks())
     assert any(s > 70 for s in call_sizes)
     assert 63 in call_sizes
     synoptic._CACHE.clear()
+    synoptic._RAW_GRIDS.clear()
+    synoptic._OM_COORDS_WINDOW.clear()
+    synoptic._OM_COOLDOWN_UNTIL = 0.0
+
+
+def test_meso_grid_never_disappears_under_sustained_429():
+    import asyncio
+    import httpx
+    from backend.providers import synoptic
+
+    synoptic._CACHE.clear()
+    synoptic._RAW_GRIDS.clear()
+    synoptic._OM_COORDS_WINDOW.clear()
+    synoptic._OM_COOLDOWN_UNTIL = 0.0
+
+    # Phase 1: regional fetch succeeds; Phase 2: Open-Meteo returns hard 429 on EVERY request
+    state = {"hard_429": False}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "open-meteo.com" in str(req.url):
+            if state["hard_429"]:
+                return httpx.Response(429, json={"error": True, "reason": "Minutely API request limit exceeded"})
+            lats = [float(x) for x in req.url.params["latitude"].split(",")]
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "current": {
+                            "pressure_msl": 1008.0 + (i % 17) * 1.1 + (i // 17) * 0.4,
+                            "wind_speed_10m": 14.0 + (i % 5),
+                            "wind_direction_10m": 285.0,
+                            "temperature_2m": 3.0 + (i // 17) * 0.6,
+                        }
+                    }
+                    for i in range(len(lats))
+                ],
+            )
+        if "rainviewer.com" in str(req.url):
+            return httpx.Response(200, json={"host": "https://tilecache.rainviewer.com", "radar": {"past": [], "nowcast": []}})
+        return httpx.Response(200, json=[])
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            reg = await synoptic.get_synoptic_map(40.8, -77.9, client=c)
+            assert len(reg["wind_barbs"]) == 221
+            assert len(reg["isobars"]) >= 2
+
+            # Now simulate aggressive map panning after hitting Open-Meteo 429
+            state["hard_429"] = True
+            for bbox in [
+                (39.2, 42.4, -80.2, -75.4, 7.2),
+                (40.1, 41.5, -78.9, -76.8, 9.8),
+                (40.5, 41.1, -78.3, -77.3, 12.5),
+                (38.5, 41.8, -79.5, -75.0, 6.8),
+            ]:
+                vp = await synoptic.get_synoptic_viewport(*bbox, client=c)
+                assert len(vp["wind_barbs"]) == 143
+                assert len(vp["isobars"]) >= 1
+                assert vp["grid_resolution"] == "11x13 (cached)"
+
+    asyncio.run(run())
+    synoptic._CACHE.clear()
+    synoptic._RAW_GRIDS.clear()
+    synoptic._OM_COORDS_WINDOW.clear()
+    synoptic._OM_COOLDOWN_UNTIL = 0.0
 
 
 def test_atomic_config_save_concurrent(tmp_path, monkeypatch):
