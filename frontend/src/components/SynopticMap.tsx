@@ -1,3 +1,4 @@
+import { useWorkspaceState } from "../workspace";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import {
@@ -457,16 +458,29 @@ export const SynopticMap: React.FC<Props> = ({
   const [topBarBottom, setTopBarBottom] = useState(42);
 
   // Passage Route Weather Planner state
-  const [routeOpen, setRouteOpen] = useState(false);
+  const [routeOpen, setRouteOpen] = useWorkspaceState("SynopticMap.routeOpen", false);
   const [routePresets, setRoutePresets] = useState<Record<string, RoutePreset>>({});
-  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
-  const [activeRouteLabel, setActiveRouteLabel] = useState<string>("");
-  const [routeWaypoints, setRouteWaypoints] = useState<RouteWaypoint[]>([]);
-  const [routeSpeedKt, setRouteSpeedKt] = useState<number>(8);
+  const [selectedPresetId, setSelectedPresetId] = useWorkspaceState<string>("SynopticMap.selectedPresetId", "");
+  const [activeRouteLabel, setActiveRouteLabel] = useWorkspaceState<string>("SynopticMap.activeRouteLabel", "");
+  const [routeWaypoints, setRouteWaypoints] = useWorkspaceState<RouteWaypoint[]>("SynopticMap.routeWaypoints", []);
+  const [routeSpeedKt, setRouteSpeedKt] = useWorkspaceState<number>("SynopticMap.routeSpeedKt", 8);
   const [routeAddWpMode, setRouteAddWpMode] = useState(false);
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
+  const routeRequest = useRef(0);
   const [routeResult, setRouteResult] = useState<RouteWeatherPayload | null>(null);
+
+  const invalidateRoute = useCallback(() => {
+    ++routeRequest.current;
+    setRouteLoading(false);
+    setRouteResult(null);
+    setRouteError(null);
+  }, []);
+  const changeSpeed = (value: number) => {
+    invalidateRoute();
+    setRouteSpeedKt(value);
+  };
+  useEffect(() => () => { ++routeRequest.current; }, []);
 
   const hfRxMeta = dashboard?.hf_rx_meta ?? null;
   const isHfRxActive = Boolean(hfRxMeta?.active);
@@ -553,7 +567,7 @@ export const SynopticMap: React.FC<Props> = ({
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector(".modal-backdrop,dialog[open]")) {
         if (selectedHfRx) {
           setSelectedHfRx(null);
         } else if (selectedBuoy) {
@@ -785,7 +799,8 @@ export const SynopticMap: React.FC<Props> = ({
       if (isHfRxActiveRef.current) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditable(e.target) || isEditable(document.activeElement)) return;
-      if (document.querySelector(".modal-backdrop")) return;
+      if (e.defaultPrevented || document.querySelector(".modal-backdrop,dialog[open]")) return;
+      if (e.target instanceof Element && e.target.closest('button,a,[role="separator"],[role="tab"],[role="slider"]')) return;
 
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
@@ -965,7 +980,7 @@ export const SynopticMap: React.FC<Props> = ({
           ...prev,
           { name: `WP${prev.length + 1}`, lat, lon },
         ]);
-        setRouteResult(null);
+        invalidateRoute();
         setRouteError(null);
         setSelectedBuoy(null);
         setSelectedHfRx(null);
@@ -2436,10 +2451,13 @@ export const SynopticMap: React.FC<Props> = ({
         return;
       }
       const clampedSpeed = Math.max(1, Math.min(60, Number.isFinite(speedKt) ? speedKt : 8));
+      const request = ++routeRequest.current;
+      setRouteResult(null);
       setRouteLoading(true);
       setRouteError(null);
       try {
         const res = await api.routeWeather({ waypoints: wps, speed_kt: clampedSpeed });
+        if (request !== routeRequest.current) return;
         setRouteResult(res);
         if (fitMap && mapRef.current && res.summary?.bounds) {
           const b = res.summary.bounds;
@@ -2479,9 +2497,9 @@ export const SynopticMap: React.FC<Props> = ({
           }
         }
       } catch (err) {
-        setRouteError(err instanceof Error ? err.message : "Failed to compute passage weather.");
+        if (request === routeRequest.current) setRouteError(err instanceof Error ? err.message : "Failed to compute passage weather.");
       } finally {
-        setRouteLoading(false);
+        if (request === routeRequest.current) setRouteLoading(false);
       }
     },
     [topBarBottom]
@@ -2495,7 +2513,7 @@ export const SynopticMap: React.FC<Props> = ({
     const nextWps = preset.waypoints.map((w) => ({ ...w }));
     const nextSpeed = preset.default_speed_kt || 8;
     setRouteWaypoints(nextWps);
-    setRouteSpeedKt(nextSpeed);
+    changeSpeed(nextSpeed);
     setActiveRouteLabel(preset.label);
     setRouteAddWpMode(false);
     setRouteError(null);
@@ -2506,7 +2524,7 @@ export const SynopticMap: React.FC<Props> = ({
     setSelectedPresetId("");
     setActiveRouteLabel("");
     setRouteWaypoints([]);
-    setRouteResult(null);
+    invalidateRoute();
     setRouteError(null);
     setRouteAddWpMode(false);
   };
@@ -3149,7 +3167,7 @@ export const SynopticMap: React.FC<Props> = ({
                   <button
                     key={spd}
                     className={`bracket-btn ${routeSpeedKt === spd ? "active" : ""}`}
-                    onClick={() => setRouteSpeedKt(spd)}
+                    onClick={() => changeSpeed(spd)}
                     style={{ padding: "1px 5px", fontSize: 9.5 }}
                   >
                     {spd}kt
@@ -3163,7 +3181,7 @@ export const SynopticMap: React.FC<Props> = ({
                   value={routeSpeedKt}
                   onChange={(e) => {
                     const n = parseFloat(e.target.value);
-                    if (Number.isFinite(n)) setRouteSpeedKt(n);
+                    if (Number.isFinite(n)) changeSpeed(n);
                   }}
                   aria-label="Custom vessel speed in knots"
                   style={{
@@ -3237,7 +3255,7 @@ export const SynopticMap: React.FC<Props> = ({
                     <button
                       onClick={() => {
                         setRouteWaypoints((prev) => prev.filter((_, i) => i !== idx));
-                        setRouteResult(null);
+                        invalidateRoute();
                       }}
                       aria-label={`Remove waypoint ${idx + 1}`}
                       style={{
@@ -3442,7 +3460,7 @@ export const SynopticMap: React.FC<Props> = ({
                 <button
                   className="bracket-btn ok-active"
                   onClick={handlePackRoute}
-                  title="Bundle this passage bounding box as a compact wx_grid_v2 HF packet"
+                  title="Save a single local GFS f00 snapshot of this area. This excludes the waypoint timeline."
                   style={{
                     width: "100%",
                     display: "inline-flex",
@@ -3458,7 +3476,7 @@ export const SynopticMap: React.FC<Props> = ({
                   }}
                 >
                   <Package size={11} />
-                  [PACK ROUTE WX_V2]
+                  [SAVE AREA · GFS f00]
                 </button>
               </div>
             )}

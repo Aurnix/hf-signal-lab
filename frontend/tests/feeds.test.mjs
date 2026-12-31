@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alertStatus, feedSummary } from "../src/feeds.ts";
+import { alertStatus, feedSummary, marineSafety } from "../src/feeds.ts";
 
 const now = Date.parse("2026-01-01T00:00:00Z");
 const fresh = { state: "fresh", expires_at: new Date(now + 1).toISOString() };
@@ -36,4 +36,14 @@ test("packet identity takes precedence over live status", () => {
     assert.equal(feedSummary(d, false, now), label);
     assert.equal(alertStatus(d, now).clear, false);
   }
+});
+
+test("an expired advisory invalidates an earlier favorable marine rating", () => {
+  const d = data();
+  d.marine = { available: true, wave_health: fresh, safety: { rating: "GO" } };
+  assert.equal(marineSafety(d, now).rating, "GO");
+  d.weather.health.alerts = { state: "unavailable" };
+  assert.equal(marineSafety(d, now).rating, "INSUFFICIENT DATA");
+  d.marine.safety.rating = "NO-GO";
+  assert.equal(marineSafety(d, now).rating, "NO-GO");
 });

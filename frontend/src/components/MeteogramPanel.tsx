@@ -1,3 +1,5 @@
+import { marineSafety } from "../feeds";
+import { useWorkspaceState } from "../workspace";
 import React, { useEffect, useId, useMemo, useState } from "react";
 import { fmtTemp, fmtWind } from "../api";
 import type {
@@ -479,7 +481,7 @@ function deriveSafetyFallback(
   if (level === 1) {
     return { rating: "CAUTION", tone: "warn", summary: notes.join(" · ") || "Marginal marine conditions." };
   }
-  return { rating: "GO", tone: "ok", summary: "Favorable sea state & wind snapshot." };
+  return { rating: "INSUFFICIENT DATA", tone: "warn", summary: "Current marine advisory coverage unavailable." };
 }
 
 function safetyColors(tone: string | undefined, rating: string | undefined): {
@@ -656,7 +658,7 @@ export const MeteogramPanel: React.FC<Props> = ({
   const rawUid = useId();
   const gid = useMemo(() => rawUid.replace(/[^a-zA-Z0-9_-]/g, ""), [rawUid]);
 
-  const [tab, setTab] = useState<ChartTab>("24h");
+  const [tab, setTab] = useWorkspaceState<ChartTab>("MeteogramPanel.tab", "24h");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
@@ -665,7 +667,7 @@ export const MeteogramPanel: React.FC<Props> = ({
   useEffect(() => {
     if (pinnedIdx === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector(".modal-backdrop,dialog[open]")) {
         setPinnedIdx(null);
       }
     };
@@ -693,6 +695,7 @@ export const MeteogramPanel: React.FC<Props> = ({
   }, [hfRxMeta?.packet_id, dashboard?.location.id]);
   const marine = dashboard?.marine ?? null;
   const marineAvailable = Boolean(marine?.available);
+  const currentSafety = marineSafety(dashboard);
   const marineCur = (marine?.current ?? null) as MarineCurrentRaw | null;
   const marineHourlyRaw = (marine?.hourly_48h ?? EMPTY_MARINE_HOURLY) as MarineHourlyRaw[];
   const utcOffsetSeconds = finiteOr(dashboard?.weather.utc_offset_seconds, 0);
@@ -786,7 +789,7 @@ export const MeteogramPanel: React.FC<Props> = ({
 
     const beaufort = marineCur?.beaufort ?? beaufortFromWindKt(effWindKt);
     const douglas = marineCur?.douglas ?? douglasFromWaveM(waveM);
-    const rawSafety = marine?.safety;
+    const rawSafety = currentSafety;
     const safety =
       rawSafety && rawSafety.rating && rawSafety.rating !== "N/A"
         ? rawSafety
@@ -817,7 +820,7 @@ export const MeteogramPanel: React.FC<Props> = ({
       douglasLabel,
       safety,
     };
-  }, [marine?.safety, marineCur, marinePoints, cur?.wind_kt, cur?.gust_kt]);
+  }, [currentSafety, marineCur, marinePoints, cur?.wind_kt, cur?.gust_kt]);
 
   const parsedSunrise = useMemo(
     () => parseStrictHourOfDay(cur?.sunrise),
@@ -3219,6 +3222,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                     : dt
                         .toLocaleDateString("en-US", { weekday: "short" })
                         .toUpperCase();
+                const hasRange = d.temp_min_c != null && d.temp_max_c != null;
                 const loC = toTempC(d.temp_min_c, d.temp_min_f) ?? daySpan.minC;
                 const hiC = toTempC(d.temp_max_c, d.temp_max_f) ?? daySpan.maxC;
                 const leftPct = clamp(
@@ -3267,17 +3271,11 @@ export const MeteogramPanel: React.FC<Props> = ({
                   : null;
 
                 const pop = Math.round(clamp(finiteOr(d.precip_prob_max, 0), 0, 100));
-                const precipSum = finiteOr(d.precip_sum_mm, 0);
-                const snowSum = finiteOr(d.snowfall_sum_cm, 0);
-                const precipTitle =
-                  snowSum > 0
-                    ? `${pop}% max · Rain ${precipSum.toFixed(1)}mm · Snow ${snowSum.toFixed(1)}cm`
-                    : `${pop}% max · Total ${precipSum.toFixed(1)}mm`;
+                const popLabel = d.precip_prob_max == null ? "—" : pop + "%";
+                const precipTitle = `${popLabel} max · Total ${d.precip_sum_mm?.toFixed(1) ?? "—"}mm · Snow ${d.snowfall_sum_cm?.toFixed(1) ?? "—"}cm`;
 
-                const windVal =
-                  units === "metric"
-                    ? Math.round(finiteOr(d.wind_max_kt, 0) * 1.852)
-                    : Math.round(finiteOr(d.wind_max_kt, 0));
+                const windVal = d.wind_max_kt == null ? null
+                  : Math.round(d.wind_max_kt * (units === "metric" ? 1.852 : 1));
                 const gustVal =
                   d.gust_max_kt != null
                     ? units === "metric"
@@ -3285,10 +3283,10 @@ export const MeteogramPanel: React.FC<Props> = ({
                       : Math.round(d.gust_max_kt)
                     : null;
                 const gustDeltaMin = units === "metric" ? 7 : 4;
-                const showGust = gustVal !== null && gustVal > windVal + gustDeltaMin;
+                const showGust = gustVal !== null && (windVal == null || gustVal > windVal + gustDeltaMin);
 
                 const uv = finiteOr(d.uv_max, 0);
-                const uvColor =
+                const uvColor = d.uv_max == null ? "var(--text-soft)" :
                   uv >= 8
                     ? "var(--err)"
                     : uv >= 6
@@ -3432,7 +3430,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                           style={{
                             position: "absolute",
                             left: `${leftPct}%`,
-                            width: `${widthPct}%`,
+                            width: hasRange ? `${widthPct}%` : 0,
                             top: -0.5,
                             bottom: -0.5,
                             borderRadius: 999,
@@ -3441,7 +3439,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                             )}, ${relColorAt(midC)}, ${relColorAt(hiC)})`,
                           }}
                         />
-                        {curDotPct !== null && (
+                        {hasRange && curDotPct !== null && (
                           <div
                             title={`Now: ${fmtTemp(cur?.temp_f, cur?.temp_c, units)}`}
                             style={{
@@ -3528,7 +3526,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                             opacity={pop >= 20 ? 0.92 : 0.45}
                           />
                         </svg>
-                        {pop}%
+                        {popLabel}
                       </span>
                     </div>
 
@@ -3542,12 +3540,12 @@ export const MeteogramPanel: React.FC<Props> = ({
                       }}
                       title={
                         showGust
-                          ? `Max wind ${d.wind_dir_card} ${windVal} ${windUnit}, gusts to ${gustVal} ${windUnit}`
-                          : `Max wind ${d.wind_dir_card} ${windVal} ${windUnit}`
+                          ? `Max wind ${d.wind_dir_card} ${windVal ?? "—"} ${windUnit}, gusts to ${gustVal} ${windUnit}`
+                          : `Max wind ${d.wind_dir_card} ${windVal ?? "—"} ${windUnit}`
                       }
                     >
                       <span style={{ color: "var(--text-value)", fontWeight: 600 }}>
-                        {d.wind_dir_card} {windVal}
+                        {d.wind_dir_card} {windVal ?? "—"}
                       </span>
                       <span style={{ fontSize: 8.5, marginLeft: 1 }}>
                         {windUnit}
@@ -3574,7 +3572,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                         justifyContent: "flex-end",
                         gap: 4,
                       }}
-                      title={`Peak UV Index: ${uv.toFixed(1)} (scale 0–11+)`}
+                      title={`Peak UV Index: ${d.uv_max?.toFixed(1) ?? "—"} (scale 0–11+)`}
                     >
                       <span
                         style={{
@@ -3584,7 +3582,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                           whiteSpace: "nowrap",
                         }}
                       >
-                        UV{Math.round(uv)}
+                        UV{d.uv_max == null ? "—" : Math.round(uv)}
                       </span>
                       <div
                         style={{

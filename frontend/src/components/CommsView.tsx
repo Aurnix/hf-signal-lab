@@ -1,3 +1,4 @@
+import { useWorkspaceState, useWorkspaceRef } from "../workspace";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -727,17 +728,19 @@ export const CommsView: React.FC<Props> = ({
   onInspectPayload,
   onLoadHfRxDashboard,
 }) => {
-  const [streamTab, setStreamTab] = useState<StreamTab>("session");
-  const [hexSource, setHexSource] = useState<"v1" | "v2">("v2");
-  const [dirFilter, setDirFilter] = useState<DirFilter>("ALL");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [streamTab, setStreamTab] = useWorkspaceState<StreamTab>("CommsView.streamTab", "session");
+  const [hexSource, setHexSource] = useWorkspaceState<"v1" | "v2">("CommsView.hexSource", "v2");
+  const [dirFilter, setDirFilter] = useWorkspaceState<DirFilter>("CommsView.dirFilter", "ALL");
+  const [searchQuery, setSearchQuery] = useWorkspaceState("CommsView.searchQuery", "");
   const [clearArmed, setClearArmed] = useState(false);
 
-  const [activePeer, setActivePeer] = useState(contacts[0]?.callsign || "W1AW-10");
-  const [draft, setDraft] = useState("");
-  const [txCount, setTxCount] = useState(14);
-  const [messages, setMessages] = useState<StreamMsg[]>([]);
-  const [frames, setFrames] = useState<ArqFrame[]>([]);
+  const [activePeer, setActivePeer] = useWorkspaceState("CommsView.activePeer", contacts[0]?.callsign || "W1AW-10");
+  const [drafts, setDrafts] = useWorkspaceState<Record<string, string>>("CommsView.drafts", {});
+  const draft = drafts[activePeer] ?? "";
+  const setDraft = (value: string) => setDrafts(prev => ({ ...prev, [activePeer]: value }));
+  const [txCount, setTxCount] = useWorkspaceState("CommsView.txCount", 14);
+  const [messages, setMessages] = useWorkspaceState<StreamMsg[]>("CommsView.messages", []);
+  const [frames, setFrames] = useWorkspaceState<ArqFrame[]>("CommsView.frames", []);
   const [evmReadout, setEvmReadout] = useState(4.2);
   const [phaseErr, setPhaseErr] = useState(1.2);
   const [txBurstActive, setTxBurstActive] = useState(false);
@@ -759,15 +762,15 @@ export const CommsView: React.FC<Props> = ({
 
   const constRef = useRef<HTMLCanvasElement | null>(null);
   const wx2FileInputRef = useRef<HTMLInputElement | null>(null);
-  const seqRef = useRef(0);
-  const msgIdRef = useRef(0);
+  const seqRef = useWorkspaceRef("CommsView.seqRef", 0);
+  const msgIdRef = useWorkspaceRef("CommsView.msgIdRef", 0);
   const burstRef = useRef<TxBurstState | null>(null);
   const txTimeoutsRef = useRef<number[]>([]);
   const clearArmTimerRef = useRef<number | null>(null);
   const decodeReqIdRef = useRef(0);
   const unmountedRef = useRef(false);
-  const seededRef = useRef(false);
-  const lastLocIdRef = useRef<string | null>(null);
+  const seededRef = useWorkspaceRef("CommsView.seededRef", false);
+  const lastLocIdRef = useWorkspaceRef<string | null>("CommsView.lastLocIdRef", null);
 
   const bulletins: BulletinItem[] = dashboard?.bulletins ?? [];
   const bundle = dashboard?.wx_bundle;
@@ -1529,11 +1532,6 @@ export const CommsView: React.FC<Props> = ({
     }
   };
 
-  const getActivePeerFreqHz = () =>
-    contacts.find((c) => c.callsign === activePeer)?.freq_hz ??
-    contacts[0]?.freq_hz ??
-    7074000;
-
   const populateVerifiedWxV2FromIngest = (
     res: { packet: HfRxPacketRecord; decoded: WxGridV2Decoded; dashboard: DashboardPayload },
     sourceLabel: string,
@@ -1571,19 +1569,14 @@ export const CommsView: React.FC<Props> = ({
     return { wb, rb, tx4k, tx1200, ratio, crc };
   };
 
-  /**
-   * 1-Click end-to-end ingestion of the live dashboard `wx_grid_v2` frame into the off-grid RX store,
-   * logs an RX frame/message, and immediately drives the main Weather Station offline.
-   */
+  // Archive this dashboard locally without attributing it to a radio peer.
   const ingestAndLoadLiveWxV2 = async () => {
     setStreamTab("wxv2");
     if (!v2Info?.wire_b64) return;
     const reqId = ++decodeReqIdRef.current;
     setIngestingLive(true);
-    const freqHz = getActivePeerFreqHz();
     const wireB64 = v2Info.wire_b64;
 
-    triggerTxBurst(`RX INGEST ${v2WireBytes ?? ""}B`, "RV0", 1400, "RX");
     setWxV2State((prev) => ({
       ...prev,
       status: "decoding",
@@ -1595,36 +1588,21 @@ export const CommsView: React.FC<Props> = ({
     try {
       const res = await api.ingestWxPacket({
         wire_b64: wireB64,
-        from_callsign: activePeer,
-        freq_hz: freqHz,
-        mode: "FIREBALL MCS 6",
-        snr_db: 12.1,
+        from_callsign: config.callsign || "LOCAL",
+        origin: "local_weather",
+        mode: "LOCAL WX",
       });
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
-      const { wb, rb, tx4k, ratio, crc } = populateVerifiedWxV2FromIngest(
+      const { wb, crc } = populateVerifiedWxV2FromIngest(
         res,
-        "IMPORTED PACKET",
+        "LOCAL WEATHER",
         true
       );
       const qthGrid = res.decoded.qth?.grid || location.grid;
-      const frame = appendFrame(
-        "RX",
-        res.packet.from_callsign,
-        "WX_GRID_V2",
-        "MCS 6",
-        rb,
-        wb,
-        "RV0",
-        `INGESTED WX_GRID_V2 → LOADED INTO WEATHER STATION\nFrom: ${res.packet.from_callsign} (${(freqHz / 1e6).toFixed(3)} MHz)\nQTH: ${qthGrid} (${res.decoded.qth?.icao || "—"})\nWire: ${wb} B / Raw: ${rb} B (${ratio.toFixed(1)}x) · ${tx4k.toFixed(2)}s @ 4.07k\nCRC-32: 0x${crc}\n\nwire_b64:\n${wireB64}`,
-        res.packet.snr_db ?? 12.1,
-        { crc32: crc, ok: true, ratio }
-      );
       pushMsg(
-        "RX",
-        res.packet.from_callsign,
-        `[WX_GRID_V2] Ingested ${wb} B (${rb} B raw, ${ratio.toFixed(1)}x) · QTH ${qthGrid} — Loaded into Weather Station offline`,
-        `#${frame.seq} · 0x${crc} · ${(freqHz / 1e6).toFixed(3)} MHz`,
-        true
+        "SYS", res.packet.from_callsign,
+        `Saved local WX2 · ${qthGrid} · ${wb} B · loaded in Weather`,
+        `CRC ${crc}`, true
       );
       onLoadHfRxDashboard?.(res.dashboard);
     } catch (err) {
@@ -1659,12 +1637,10 @@ export const CommsView: React.FC<Props> = ({
       setImportError("Paste a base64 wire payload or import a .wx2 file first.");
       return;
     }
-    const callsign = (importCallsign.trim() || activePeer || "EXT-WX").toUpperCase();
-    const freqHz = getActivePeerFreqHz();
+    const callsign = (importCallsign.trim() || "EXT-WX").toUpperCase();
     const reqId = ++decodeReqIdRef.current;
     setImportError(null);
     setImportBusy(true);
-    triggerTxBurst(`RX IMPORT ${callsign}`, "RV0", 1450, "RX");
 
     setWxV2State((prev) => ({
       ...prev,
@@ -1678,35 +1654,19 @@ export const CommsView: React.FC<Props> = ({
       const res = await api.ingestWxPacket({
         wire_b64: cleanB64,
         from_callsign: callsign,
-        freq_hz: freqHz,
         mode: "WX_V2 IMPORT",
-        snr_db: 11.4,
       });
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
-      const { wb, rb, tx4k, ratio, crc } = populateVerifiedWxV2FromIngest(
+      const { wb, crc } = populateVerifiedWxV2FromIngest(
         res,
         `IMPORTED FROM ${res.packet.from_callsign}`,
         true
       );
       const qthGrid = res.decoded.qth?.grid || "—";
-      const frame = appendFrame(
-        "RX",
-        res.packet.from_callsign,
-        "WX_GRID_V2",
-        "MCS 6",
-        rb,
-        wb,
-        "RV0",
-        `EXTERNAL WX_GRID_V2 IMPORT → WEATHER STATION\nSender: ${res.packet.from_callsign}\nQTH: ${qthGrid} (${res.decoded.qth?.icao || "—"})\nWire: ${wb} B / Raw: ${rb} B (${ratio.toFixed(1)}x) · ${tx4k.toFixed(2)}s @ 4.07k\nCRC-32: 0x${crc}\n\nwire_b64:\n${cleanB64}`,
-        res.packet.snr_db ?? 11.4,
-        { crc32: crc, ok: true, ratio }
-      );
       pushMsg(
-        "RX",
-        res.packet.from_callsign,
-        `[WX_GRID_V2 IMPORT] Decoded ${wb} B external packet for QTH ${qthGrid} — Loaded into Weather Station`,
-        `#${frame.seq} · 0x${crc}`,
-        true
+        "SYS", res.packet.from_callsign,
+        `Imported WX2 · ${qthGrid} · ${wb} B · loaded in Weather`,
+        `CRC ${crc}`, true
       );
       onLoadHfRxDashboard?.(res.dashboard);
     } catch (err) {
@@ -1827,14 +1787,11 @@ export const CommsView: React.FC<Props> = ({
     }
     setIngestingLive(true);
     try {
-      const call = wxV2State.sourceCallsign || activePeer;
-      const freqHz = getActivePeerFreqHz();
+      const call = wxV2State.sourceCallsign || "EXT-WX";
       const res = await api.ingestWxPacket({
         wire_b64: wxV2State.wireB64,
         from_callsign: call,
-        freq_hz: freqHz,
-        mode: "FIREBALL MCS 6",
-        snr_db: 12.1,
+        mode: "WX_V2 IMPORT",
       });
       if (unmountedRef.current) return;
       populateVerifiedWxV2FromIngest(
@@ -2622,7 +2579,7 @@ export const CommsView: React.FC<Props> = ({
                         }}
                       >
                         <Download size={11} />
-                        {ingestingLive ? "INGESTING…" : "INGEST & LOAD INTO WEATHER STATION"}
+                        {ingestingLive ? "INGESTING…" : "SAVE LOCAL WX & LOAD"}
                       </button>
 
                       <button
@@ -2801,7 +2758,7 @@ export const CommsView: React.FC<Props> = ({
                             <input
                               className="input-field"
                               style={{ width: 110, padding: "2px 6px", fontSize: 10 }}
-                              placeholder={activePeer}
+                              placeholder="EXT-WX"
                               value={importCallsign}
                               onChange={(e) => setImportCallsign(e.target.value)}
                             />

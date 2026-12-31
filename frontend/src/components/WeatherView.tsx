@@ -1,4 +1,6 @@
-import { alertStatus, feedSummary } from "../feeds";
+import { Divider, WeatherLayout, type Desk } from "./WeatherLayout";
+import { useWorkspaceState } from "../workspace";
+import { alertStatus, feedSummary, marineSafety, packetLabel } from "../feeds";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Compass, FileText, Plus, Radio, Search, Tv, Waves, X } from "lucide-react";
 import { fmtBaro, fmtFreqMHz, fmtTemp, fmtVis, fmtWind } from "../api";
@@ -20,6 +22,7 @@ import { MeteogramPanel } from "./MeteogramPanel";
 import { SynopticMap } from "./SynopticMap";
 
 interface Props {
+  desk: Desk;
   config: AppConfig;
   activeLocation: SavedLocation;
   activeStation: HFStation;
@@ -350,6 +353,7 @@ function buildMarineInspectorText(
 }
 
 export const WeatherView: React.FC<Props> = ({
+  desk,
   config,
   activeLocation,
   activeStation,
@@ -371,15 +375,15 @@ export const WeatherView: React.FC<Props> = ({
   onOpenOffline,
   bwHz,
 }) => {
-  const [leftTab, setLeftTab] = useState<"locations" | "stations" | "hfrx">("locations");
-  const [listFilter, setListFilter] = useState("");
+  const [leftTab, setLeftTab] = useWorkspaceState<"locations" | "stations" | "hfrx">("WeatherView.leftTab", "locations");
+  const [listFilter, setListFilter] = useWorkspaceState("WeatherView.listFilter", "");
   const [activeFhr, setActiveFhr] = useState(0);
   const [activeSynoptic, setActiveSynoptic] = useState<SynopticPayload | null>(null);
-  const [rfGain, setRfGain] = useState(14); // 0..18 LEDs
-  const [vol, setVol] = useState(11);
-  const [agc, setAgc] = useState("FAST");
-  const [nrOn, setNrOn] = useState(true);
-  const [nbOn, setNbOn] = useState(false);
+  const [rfGain, setRfGain] = useWorkspaceState("WeatherView.rfGain", 14); // 0..18 LEDs
+  const [vol, setVol] = useWorkspaceState("WeatherView.vol", 11);
+  const [agc, setAgc] = useWorkspaceState("WeatherView.agc", "FAST");
+  const [nrOn, setNrOn] = useWorkspaceState("WeatherView.nrOn", true);
+  const [nbOn, setNbOn] = useWorkspaceState("WeatherView.nbOn", false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showListFade, setShowListFade] = useState(false);
 
@@ -421,7 +425,8 @@ export const WeatherView: React.FC<Props> = ({
   const alerts: WeatherAlert[] = dashboard?.weather.alerts ?? [];
   const swx = dashboard?.space_weather;
   const bundle = dashboard?.wx_bundle;
-  const marine = dashboard?.marine ?? null;
+  const marine = useMemo(() => dashboard?.marine
+    ? { ...dashboard.marine, safety: marineSafety(dashboard, nowMs) } : null, [dashboard, nowMs]);
   const hfRxPackets = useMemo(() => dashboard?.hf_rx_packets ?? [], [dashboard?.hf_rx_packets]);
   const activeHfRxPacketId = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta.packet_id : null;
   const liveSyn = activeSynoptic ?? dashboard?.synoptic ?? null;
@@ -632,9 +637,9 @@ export const WeatherView: React.FC<Props> = ({
   }, [viewed, marine, onInspectPayload, units]);
 
   return (
-    <div className="grid-3col">
+    <WeatherLayout desk={desk}>
       {/* LEFT RAIL: Locations / HF Stations / HF-RX + RF Controls + Decode Queue */}
-      <div className="col-stack">
+      <div className="col-stack directory-rail">
         {/* Saved Locations / HF Station / HF-RX Selector */}
         <div className="panel" style={{ flex: "1.15 1 0", minHeight: 0 }}>
           <div className="panel-head">
@@ -960,7 +965,7 @@ export const WeatherView: React.FC<Props> = ({
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {pkt.from_callsign} · {pkt.station_name || pkt.qth?.icao || "HF-RX"}
+                            {packetLabel(pkt)} · {pkt.from_callsign} · {pkt.station_name || pkt.qth?.icao || "HF-RX"}
                           </span>
                         </div>
                         <div className="list-sub" style={{ paddingLeft: 11 }}>
@@ -1213,7 +1218,7 @@ export const WeatherView: React.FC<Props> = ({
       </div>
 
       {/* CENTER STAGE: Interactive Synoptic Map + 24h/48h Meteogram */}
-      <div className="col-stack">
+      <div className="col-stack desk-center">
         <SynopticMap
           location={
             dashboard?.hf_rx_meta?.active && dashboard.location
@@ -1228,6 +1233,7 @@ export const WeatherView: React.FC<Props> = ({
           onLoadHfRxPacket={onLoadHfRxPacket}
           onPackRouteWx={onPackRouteWx}
         />
+        <Divider desk={desk} side="split" />
         <MeteogramPanel
           dashboard={dashboard}
           units={units}
@@ -1239,7 +1245,7 @@ export const WeatherView: React.FC<Props> = ({
 
       {/* RIGHT RAIL: METAR/Surface Telemetry + Marine/Buoys/Tides + Space Weather + NWS Alerts & X6100 Bundle */}
       <div
-        className="col-stack"
+        className="col-stack conditions-rail"
         style={marine?.available ? { overflowY: "auto", paddingRight: 2 } : undefined}
       >
         {/* METAR & Surface Telemetry */}
@@ -1833,6 +1839,6 @@ export const WeatherView: React.FC<Props> = ({
           </div>
         </div>
       </div>
-    </div>
+    </WeatherLayout>
   );
 };

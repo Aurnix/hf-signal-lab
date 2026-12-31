@@ -1,7 +1,7 @@
 import type { DashboardPayload, FeedHealth, HfRxMeta } from "./types";
 
 export const packetLabel = (meta: Pick<HfRxMeta, "origin">) =>
-  meta.origin === "local_gfs" ? "LOCAL GFS" : meta.origin === "simulation" ? "SIMULATED" :
+  meta.origin === "local_weather" ? "LOCAL WX" : meta.origin === "local_gfs" ? "LOCAL GFS" : meta.origin === "simulation" ? "SIMULATED" :
   meta.origin === "import" ? "IMPORTED" : "HF-RX";
 
 export function effectiveState(h: FeedHealth | undefined, now = Date.now()) {
@@ -12,7 +12,8 @@ export function effectiveState(h: FeedHealth | undefined, now = Date.now()) {
 }
 
 export function feedRows(d: DashboardPayload) {
-  return Object.entries({ ...d.weather.health, ...d.space_weather.health });
+  const waves = d.marine?.available && d.marine.wave_health;
+  return Object.entries({ ...d.weather.health, ...d.space_weather.health, ...(waves ? { waves } : {}) });
 }
 
 export function feedSummary(d: DashboardPayload | null, failed = false, now = Date.now()) {
@@ -38,4 +39,13 @@ export function alertStatus(d: DashboardPayload | null, now = Date.now()) {
     ? "NWS coverage unavailable for this location" : state === "stale" ? "Alert feed stale. Current status unknown."
     : clear ? "No active NWS advisories for " + d?.location.name : "Alert feed unavailable";
   return { clear, label, text };
+}
+
+export function marineSafety(d: DashboardPayload | null, now = Date.now()) {
+  const safety = d?.marine?.safety;
+  if (!safety || safety.rating !== "GO") return safety;
+  const sources = [d?.weather.health?.surface, d?.weather.health?.alerts, d?.marine?.wave_health];
+  if (!d?.hf_rx_meta?.active && sources.every(h => effectiveState(h, now) === "fresh")) return safety;
+  return { rating: "INSUFFICIENT DATA", tone: "warn" as const,
+    summary: "Current waves, surface wind and advisory coverage required.", reasons: [] };
 }

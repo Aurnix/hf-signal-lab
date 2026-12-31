@@ -3,7 +3,7 @@ import type { DashboardPayload } from "../types";
 import { effectiveState, feedRows, feedSummary } from "../feeds";
 
 const names: Record<string, string> = {
-  surface: "Surface", model: "Weather model", forecast: "Forecast", alerts: "Advisories",
+  waves: "Waves", surface: "Surface", model: "Weather model", forecast: "Forecast", alerts: "Advisories",
   aviation: "Aviation", air: "Air quality", pws: "Local station", sfi: "Solar flux", kp: "Planetary Kp",
   xray: "X-ray", wind: "Solar wind", mag: "Magnetic field", sunspots: "Sunspots", scales: "NOAA scales",
 };

@@ -65,6 +65,7 @@ export const api = {
     from_callsign?: string;
     freq_hz?: number;
     mode?: string;
+    origin?: "import" | "local_weather";
     snr_db?: number;
     station_name?: string;
   }) =>
@@ -138,9 +139,13 @@ export const api = {
     from_callsign?: string;
     station_name?: string;
     ingest?: boolean;
+    expected_wire_b64?: string;
   }) =>
     jsonReq<{
       saildocs_cmd: string;
+      fhr: number;
+      valid_time: string;
+      cycle_label: string;
       v2_binary: import("./types").WxGridV2Info;
       packet?: import("./types").HfRxPacketRecord;
       dashboard?: DashboardPayload;

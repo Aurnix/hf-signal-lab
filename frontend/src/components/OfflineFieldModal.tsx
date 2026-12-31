@@ -1,3 +1,4 @@
+import { packetLabel } from "../feeds";
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -445,7 +446,7 @@ export function OfflineFieldModal({
             <HardDrive size={13} color="var(--accent)" />
             <span>OFF-GRID FIELD TOOLKIT &amp; HF-RX PACKET MANAGER</span>
             {hfRxMeta && (
-              <span className="pill hfrx-pill-tag">HF-RX · {hfRxMeta.from_callsign}</span>
+              <span className="pill hfrx-pill-tag">{packetLabel(hfRxMeta)} · {hfRxMeta.from_callsign}</span>
             )}
           </span>
           <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
@@ -706,7 +707,7 @@ export function OfflineFieldModal({
                     >
                       <div className="hfrx-pkt-top">
                         <div className="hfrx-pkt-id-group">
-                          <strong className="hfrx-pkt-call">{pkt.from_callsign}</strong>
+                          <strong className="hfrx-pkt-call">{packetLabel(pkt)} · {pkt.from_callsign}</strong>
                           <span className="hfrx-pkt-station">{pkt.station_name}</span>
                           <span className="pill info">{pkt.qth?.grid || "—"}</span>
                           {pkt.summary?.has_marine && (

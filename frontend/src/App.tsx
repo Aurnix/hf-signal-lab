@@ -1,3 +1,5 @@
+import { useWeatherLayout } from "./components/WeatherLayout";
+import { WorkspaceProvider } from "./workspace";
 import { effectiveState, feedRows, feedSummary, packetLabel } from "./feeds";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
@@ -81,6 +83,7 @@ function formatUtcShort(iso: string | undefined): string {
 }
 
 export default function App() {
+  const desk = useWeatherLayout();
   const [mode, setMode] = useState<AppMode>("weather");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [activeLocation, setActiveLocation] = useState<SavedLocation | null>(null);
@@ -229,7 +232,7 @@ export default function App() {
       setError(null);
       setShowOffline(false);
       const callsign = dash.hf_rx_meta?.from_callsign || dash.location?.name || "HF-RX";
-      pushToast(`Off-Grid HF-RX loaded from ${callsign}`, "ok");
+      pushToast(`${dash.hf_rx_meta ? packetLabel(dash.hf_rx_meta) : "WX2"} · ${callsign} · ${dash.location.grid}`, "ok");
     },
     [pushToast]
   );
@@ -310,7 +313,7 @@ export default function App() {
           res.v2_binary?.compressed_bytes ??
           0;
         const crcHex = res.packet?.crc32_hex ?? res.v2_binary?.crc32_hex ?? "—";
-        pushToast(`Route WX packed: ${wireBytes} B · CRC ${crcHex}`, "ok");
+        pushToast(`Local GFS area saved · f00 · ${wireBytes} B · CRC ${crcHex}`, "ok");
       } catch (e) {
         pushToast(
           `Route WX pack failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -444,7 +447,7 @@ export default function App() {
       activeLocationRef.current = optimisticLoc;
       setConfig((prev) => (prev ? { ...prev, active_location_id: locId } : prev));
     }
-    const dashPromise = loadDashboard(locId);
+    const dashPromise = loadDashboard(locId, { requireLive: !!activeHfRxId });
     try {
       const res = await api.patchConfig({ active_location_id: locId });
       if (reqId !== locSelectReqIdRef.current) return;
@@ -553,7 +556,10 @@ export default function App() {
 
       if (anyModalOpen) return;
 
-      if (k === "1") {
+      if (k === "m" && mode === "weather" && !e.repeat) {
+        e.preventDefault();
+        desk.setFocus(f => !f);
+      } else if (k === "1") {
         e.preventDefault();
         setMode("weather");
       } else if (k === "2") {
@@ -599,6 +605,8 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     activeTheme,
+    mode,
+    desk.setFocus,
     anyModalOpen,
     activeHfRxId,
     closeAllModals,
@@ -741,7 +749,7 @@ export default function App() {
               </strong>
             </span>
             <span style={{ color: "var(--text-dim)", whiteSpace: "nowrap" }}>
-              RX {formatUtcShort(dashboard.hf_rx_meta.received_at)}
+              Saved {formatUtcShort(dashboard.hf_rx_meta.received_at)}
             </span>
           </div>
           <div
@@ -807,9 +815,11 @@ export default function App() {
         </div>
       )}
 
+      <WorkspaceProvider>
       <div className="workspace">
         {mode === "weather" && (
           <WeatherView
+            desk={desk}
             config={config}
             activeLocation={viewing}
             activeStation={activeStation}
@@ -862,7 +872,13 @@ export default function App() {
         )}
       </div>
 
-      <WaterfallStrip station={activeStation} theme={activeTheme} bwHz={rfChips.bwHz} />
+      </WorkspaceProvider>
+
+      {!(mode === "weather" && desk.focus) && desk.prefs.dock !== "hidden" && (
+        <WaterfallStrip station={activeStation} theme={activeTheme} bwHz={rfChips.bwHz}
+          compact={desk.prefs.dock === "compact"}
+          setCompact={value => desk.update({ dock: value ? "compact" : "expanded" })} />
+      )}
 
       <div className="status-bar">
         <div style={{ display: "flex", gap: 14 }}>
@@ -903,7 +919,7 @@ export default function App() {
             if (loc) {
               setActiveLocation(loc);
               activeLocationRef.current = loc;
-              void loadDashboard(loc.id);
+              void loadDashboard(loc.id, { requireLive: !!activeHfRxId });
             }
             if (added) {
               pushToast(`QTH added → ${added.name} (${added.grid})`, "ok");
@@ -919,7 +935,7 @@ export default function App() {
             if (loc && loc.id !== activeLocation.id) {
               setActiveLocation(loc);
               activeLocationRef.current = loc;
-              void loadDashboard(loc.id);
+              void loadDashboard(loc.id, { requireLive: !!activeHfRxId });
             }
             if (removed) {
               pushToast(`QTH removed: ${removed.name}`, "warn");

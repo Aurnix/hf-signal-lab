@@ -55,7 +55,8 @@ const HOTKEY_HINTS: { key: string; desc: string }[] = [
   { key: "4", desc: "WX Dispatch (GRIB & Bulletins)" },
   { key: "← / →", desc: "Scrub GFS Forecast Hour" },
   { key: "Space", desc: "Play / Pause GFS Loop" },
-  { key: "R", desc: "Force Sync Feeds" },
+  { key: "M", desc: "Focus map / restore panels" },
+  { key: "R", desc: "Refresh feeds / open packet inbox" },
   { key: "L", desc: "QTH Locations Modal" },
   { key: "P", desc: "Local PWS Config" },
   { key: "O", desc: "Off-Grid / HF-RX Manager" },
@@ -214,42 +215,38 @@ export const HeaderBar: React.FC<Props> = ({
             <span className="brand-ver">v1.0.0-beta</span>
           </div>
 
-          <div className="mode-tabs" role="tablist" aria-label="Workspace Views">
+          <div className="mode-tabs" role="group" aria-label="Workspace Views">
             <button
-              role="tab"
-              aria-selected={mode === "weather"}
+              aria-pressed={mode === "weather"}
               className={`mode-tab ${mode === "weather" ? "active" : ""}`}
               onClick={() => setMode("weather")}
               title="Weather Station View (1)"
             >
-              [WEATHER STATION]
+              <span className="mode-full">[WEATHER STATION]</span><span className="mode-short">Weather</span>
             </button>
             <button
-              role="tab"
-              aria-selected={mode === "comms"}
+              aria-pressed={mode === "comms"}
               className={`mode-tab ${mode === "comms" ? "active" : ""}`}
               onClick={() => setMode("comms")}
               title="Comms Terminal View (2)"
             >
-              [COMMS TERMINAL]
+              <span className="mode-full">[COMMS TERMINAL]</span><span className="mode-short">Comms</span>
             </button>
             <button
-              role="tab"
-              aria-selected={mode === "space"}
+              aria-pressed={mode === "space"}
               className={`mode-tab ${mode === "space" ? "active" : ""}`}
               onClick={() => setMode("space")}
               title="Space Weather & Propagation View (3)"
             >
-              [SPACE &amp; PROP]
+              <span className="mode-full">[SPACE &amp; PROP]</span><span className="mode-short">Space</span>
             </button>
             <button
-              role="tab"
-              aria-selected={mode === "dispatch"}
+              aria-pressed={mode === "dispatch"}
               className={`mode-tab ${mode === "dispatch" ? "active" : ""}`}
               onClick={() => setMode("dispatch")}
               title="HF WX Dispatch — Saildocs GRIB Composer & NOAA Marine Catalog (4)"
             >
-              [WX DISPATCH]
+              <span className="mode-full">[WX DISPATCH]</span><span className="mode-short">Dispatch</span>
             </button>
           </div>
         </div>

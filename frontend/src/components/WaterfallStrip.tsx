@@ -6,6 +6,8 @@ export interface Props {
   station: HFStation;
   theme: ThemePack;
   bwHz: number;
+  compact: boolean;
+  setCompact: (value: boolean) => void;
 }
 
 const COMPACT_STORAGE_KEY = "hf_waterfall_compact";
@@ -16,15 +18,6 @@ const DB_MIN = -120;
 const DB_MAX = -60;
 const GAIN_STEPS = [-6, 0, 6] as const;
 type GainDb = (typeof GAIN_STEPS)[number];
-
-function readInitialCompact(): boolean {
-  try {
-    const raw = window.localStorage.getItem(COMPACT_STORAGE_KEY);
-    return raw === "1" || raw === "true";
-  } catch {
-    return false;
-  }
-}
 
 function getSignalModeBadge(profile: HFStation["signal_profile"]): {
   label: string;
@@ -198,12 +191,11 @@ function synthRow(
   return row;
 }
 
-export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
+export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact, setCompact }) => {
   const specRef = useRef<HTMLCanvasElement | null>(null);
   const wfRef = useRef<HTMLCanvasElement | null>(null);
   const sparkRef = useRef<HTMLCanvasElement | null>(null);
 
-  const [compact, setCompact] = useState<boolean>(readInitialCompact);
   const [paused, setPaused] = useState(false);
   const [speed, setSpeed] = useState<1 | 2>(1);
   const [gainDb, setGainDb] = useState<GainDb>(0);

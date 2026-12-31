@@ -230,15 +230,15 @@ export interface DailyPoint {
   temp_min_c: number | null;
   temp_max_f: number | null;
   temp_min_f: number | null;
-  precip_prob_max: number;
-  precip_sum_mm: number;
-  snowfall_sum_cm: number;
+  precip_prob_max: number | null;
+  precip_sum_mm: number | null;
+  snowfall_sum_cm: number | null;
   wind_max_kt: number | null;
   gust_max_kt: number | null;
   wind_dir_card: string;
   sunrise: string;
   sunset: string;
-  uv_max: number;
+  uv_max: number | null;
 }
 
 export interface FeedHealth {
@@ -553,7 +553,8 @@ export interface MarineTidePrediction {
 
 export interface MarinePayload {
   available: boolean;
-  fetched_at?: string;
+  wave_health?: FeedHealth;
+  fetched_at?: string | null;
   current?: {
     wave_m: number | null;
     wave_ft: number | null;
@@ -608,7 +609,7 @@ export interface HfRxPacketRecord {
   from_callsign: string;
   station_name: string;
   received_at: string;
-  origin?: "import" | "simulation" | "local_gfs" | "legacy";
+  origin?: "import" | "simulation" | "local_gfs" | "local_weather" | "legacy";
   freq_hz: number | null;
   mode: string;
   snr_db: number | null;
@@ -652,7 +653,7 @@ export interface HfRxMeta {
   packet_id: string;
   from_callsign: string;
   received_at: string;
-  origin?: "import" | "simulation" | "local_gfs" | "legacy";
+  origin?: "import" | "simulation" | "local_gfs" | "local_weather" | "legacy";
   freq_hz: number | null;
   mode: string;
   snr_db: number | null;

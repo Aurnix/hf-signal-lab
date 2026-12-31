@@ -1,3 +1,5 @@
+import { packetLabel } from "../feeds";
+import { useWorkspaceState } from "../workspace";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -72,8 +74,11 @@ interface SaildocsEstimate {
   grib_tx_time_s_1200bps: number;
 }
 
-interface GribTxResult {
-  saildocs_cmd: string;
+interface LocalResult {
+  inputKey: string;
+  fhr: number;
+  valid_time: string;
+  cycle_label: string;
   v2_binary: WxGridV2Info;
   packet?: HfRxPacketRecord;
   dashboard?: DashboardPayload;
@@ -422,6 +427,9 @@ function parseBoxInputs(
   lonMinStr: string,
   lonMaxStr: string
 ): { box: BoxCoords | null; error: string | null } {
+  if ([latMinStr, latMaxStr, lonMinStr, lonMaxStr].some(v => !v.trim())) {
+    return { box: null, error: "Enter all four coordinates." };
+  }
   const la0 = Number(latMinStr);
   const la1 = Number(latMaxStr);
   const lo0 = Number(lonMinStr);
@@ -502,6 +510,8 @@ const SCOPED_CSS = `
   min-height: 0;
 }
 
+.wxd-col:nth-child(2) { overflow-y: auto; }
+.wxd-col:nth-child(2) .wxd-panel-grow { min-height: 165px; }
 .wxd-panel-fixed {
   flex: 0 0 auto;
 }
@@ -1155,7 +1165,7 @@ export function WxDispatchView({
   const [catalog, setCatalog] = useState<WinlinkCatalogItem[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogErr, setCatalogErr] = useState<string | null>(null);
-  const [category, setCategory] = useState<CatalogCategory>("ALL");
+  const [category, setCategory] = useWorkspaceState<CatalogCategory>("WxDispatchView.category", "ALL");
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [product, setProduct] = useState<WinlinkProductPayload | null>(null);
@@ -1170,21 +1180,22 @@ export function WxDispatchView({
 
   // --- Center: Saildocs / Winlink GRIB Composer ---
   const initialBox = useMemo(() => makeQthBox(location), []); // eslint-disable-line react-hooks/exhaustive-deps
-  const [latMinStr, setLatMinStr] = useState(String(initialBox.lat_min));
-  const [latMaxStr, setLatMaxStr] = useState(String(initialBox.lat_max));
-  const [lonMinStr, setLonMinStr] = useState(String(initialBox.lon_min));
-  const [lonMaxStr, setLonMaxStr] = useState(String(initialBox.lon_max));
-  const [resDeg, setResDeg] = useState<number>(0.5);
-  const [hours, setHours] = useState<number[]>([0, 12, 24, 48]);
-  const [fields, setFields] = useState<string[]>(["PRMSL", "WIND", "TMP"]);
+  const [latMinStr, setLatMinStr] = useWorkspaceState("WxDispatchView.latMinStr", String(initialBox.lat_min));
+  const [latMaxStr, setLatMaxStr] = useWorkspaceState("WxDispatchView.latMaxStr", String(initialBox.lat_max));
+  const [lonMinStr, setLonMinStr] = useWorkspaceState("WxDispatchView.lonMinStr", String(initialBox.lon_min));
+  const [lonMaxStr, setLonMaxStr] = useWorkspaceState("WxDispatchView.lonMaxStr", String(initialBox.lon_max));
+  const [resDeg, setResDeg] = useWorkspaceState<number>("WxDispatchView.resDeg", 0.5);
+  const [hours, setHours] = useWorkspaceState<number[]>("WxDispatchView.hours", [0, 12, 24, 48]);
+  const [fields, setFields] = useWorkspaceState<string[]>("WxDispatchView.fields", ["PRMSL", "WIND", "TMP"]);
 
-  const [estimate, setEstimate] = useState<SaildocsEstimate | null>(null);
+  const [quote, setQuote] = useState<{ key: string; value: SaildocsEstimate } | null>(null);
+  const [localHour, setLocalHour] = useWorkspaceState("dispatch.localHour", 0);
   const [estLoading, setEstLoading] = useState(false);
-  const [cmdCopied, setCmdCopied] = useState(false);
+  const [copied, setCopied] = useState("");
 
   const [gribBusy, setGribBusy] = useState(false);
   const [gribErr, setGribErr] = useState<string | null>(null);
-  const [gribResult, setGribResult] = useState<GribTxResult | null>(null);
+  const [saved, setSaved] = useState<LocalResult | null>(null);
 
   const [coastPaths, setCoastPaths] = useState<string[]>(() => _coastlinePathsCache ?? []);
 
@@ -1302,7 +1313,12 @@ export function WxDispatchView({
   }, [parsedBox.box, resDeg, hours, fields]);
 
   useEffect(() => {
-    if (!parsedBox.box) return;
+    setQuote(null);
+    setCopied("");
+    if (!parsedBox.box) {
+      setEstLoading(false);
+      return;
+    }
     const box = parsedBox.box;
     let cancelled = false;
     setEstLoading(true);
@@ -1318,10 +1334,10 @@ export function WxDispatchView({
           fields,
         })
         .then((raw) => {
-          if (!cancelled) setEstimate(parseSaildocsEstimate(raw));
+          if (!cancelled) setQuote({ key: localCmd, value: parseSaildocsEstimate(raw) });
         })
         .catch(() => {
-          // keep previous estimate visible if transient error occurs
+          if (!cancelled) setQuote(null);
         })
         .finally(() => {
           if (!cancelled) setEstLoading(false);
@@ -1334,7 +1350,12 @@ export function WxDispatchView({
   }, [parsedBox.box, resDeg, hours, fields]);
 
   const activeBox: BoxCoords = parsedBox.box ?? initialBox;
+  const estimate = quote?.key === localCmd ? quote.value : null;
   const displayCmd = estimate?.saildocs_cmd || localCmd;
+  const cmdCopied = !!displayCmd && displayCmd === copied;
+  const inputKey = JSON.stringify([parsedBox.box, localHour, config.callsign]);
+  const gribResult = saved?.inputKey === inputKey ? saved : null;
+  useEffect(() => { setGribErr(null); }, [inputKey]);
 
   const applyPreset = (preset: OceanPreset) => {
     const b = preset.id === "qth" ? makeQthBox(location) : preset.bounds;
@@ -1379,8 +1400,8 @@ export function WxDispatchView({
     if (!displayCmd) return;
     const ok = await copyText(displayCmd);
     if (ok) {
-      setCmdCopied(true);
-      window.setTimeout(() => setCmdCopied(false), 1800);
+      setCopied(displayCmd);
+      window.setTimeout(() => setCopied(""), 1800);
     }
   };
 
@@ -1394,38 +1415,38 @@ export function WxDispatchView({
     }
   };
 
-  const handleTxGribRequest = async () => {
+  const handleLocal = async (preview?: LocalResult) => {
     if (!parsedBox.box) {
       setGribErr(parsedBox.error || "Invalid bounding box.");
       return;
     }
     const box = parsedBox.box;
     const callsign = (config.callsign || "W1AW-10").trim().toUpperCase();
-    const label = `GRIB ${fmtLatShort(box.lat_min)}–${fmtLatShort(box.lat_max)} ${fmtLonShort(box.lon_min)}–${fmtLonShort(box.lon_max)}`;
+    const label = `GFS f${String(localHour).padStart(2, "0")} ${fmtLatShort(box.lat_min)}–${fmtLatShort(box.lat_max)} ${fmtLonShort(box.lon_min)}–${fmtLonShort(box.lon_max)}`;
     setGribBusy(true);
     setGribErr(null);
-    setGribResult(null);
+    setSaved(null);
     try {
       const res = await api.winlinkGribRequest({
         lat_min: box.lat_min,
         lat_max: box.lat_max,
         lon_min: box.lon_min,
         lon_max: box.lon_max,
-        res_deg: resDeg,
-        hours,
-        fields,
-        fhr: hours[0] ?? 0,
+        fhr: localHour,
         from_callsign: callsign,
         station_name: label,
-        ingest: true,
+        ingest: !!preview,
+        expected_wire_b64: preview?.v2_binary.wire_b64,
       });
-      setGribResult({
-        saildocs_cmd: res.saildocs_cmd,
+      if (preview && !res.packet) throw new Error("GFS was encoded but the inbox did not confirm a save.");
+      setSaved({
+        inputKey, fhr: res.fhr, valid_time: res.valid_time, cycle_label: res.cycle_label,
         v2_binary: res.v2_binary,
         packet: res.packet,
         dashboard: res.dashboard,
         bounds: res.bounds,
       });
+      if (!preview) return;
       if (res.dashboard?.hf_rx_packets) {
         setPackets(res.dashboard.hf_rx_packets);
       } else {
@@ -1462,7 +1483,7 @@ export function WxDispatchView({
       const res = await api.deleteHfRxPacket(pktId);
       setPackets(res.packets || []);
       if (simToast?.packet.id === pktId) setSimToast(null);
-      if (gribResult?.packet?.id === pktId) setGribResult(null);
+      if (gribResult?.packet?.id === pktId) setSaved(null);
     } catch (e) {
       setInboxErr(extractErrorMessage(e));
     } finally {
@@ -1733,7 +1754,7 @@ export function WxDispatchView({
             <span className="wxd-head-group">
               <Send size={12} color="var(--warn)" />
               <span className="wxd-head-title">
-                HF GRIB REQUEST COMPOSER (SAILDOCS / WINLINK / FIREBALL)
+                SAILDOCS QUERY & LOCAL GFS
               </span>
             </span>
             <span className="wxd-head-actions">
@@ -1869,9 +1890,10 @@ export function WxDispatchView({
                   </div>
                 )}
 
+                <span className="wxd-field-lbl">SAILDOCS · Copy for query@saildocs.com</span>
                 <div className="wxd-cmd-bar">
-                  <code className="wxd-cmd-text" title={displayCmd || "send gfs:..."}>
-                    {displayCmd || "send gfs:..."}
+                  <code className="wxd-cmd-text" title={displayCmd || "Check area bounds"}>
+                    {displayCmd || "Check area bounds"}
                   </code>
                   <button
                     type="button"
@@ -1885,11 +1907,20 @@ export function WxDispatchView({
                   </button>
                 </div>
 
+                <div style={{ borderTop: "1px solid var(--border)", paddingTop: 6, fontSize: 11 }}>
+                  <strong>LOCAL GFS</strong> · Same area, one time. Pressure, wind and temperature on a 13×17 grid. No message sent.
+                </div>
                 <div className="wxd-tx-row">
+                  <select aria-label="Local GFS forecast hour" className="chrome-select"
+                    value={localHour} onChange={e => setLocalHour(Number(e.target.value))}>
+                    {[0, 6, 12, 18, 24, 36, 48, 72].map(h =>
+                      <option key={h} value={h}>{h === 0 ? "f00" : "+" + h + "h"}</option>
+                    )}
+                  </select>
                   <button
                     type="button"
                     className="btn-primary wxd-tx-btn"
-                    onClick={() => void handleTxGribRequest()}
+                    onClick={() => void handleLocal()}
                     disabled={gribBusy || Boolean(parsedBox.error)}
                   >
                     {gribBusy ? (
@@ -1900,12 +1931,9 @@ export function WxDispatchView({
                     <span>
                       {gribBusy
                         ? "SLICING GFS & ENCODING..."
-                        : "[TX GRIB REQ → RECEIVE & LOAD]"}
+                        : "[PREVIEW WX2]"}
                     </span>
                   </button>
-                  <span style={{ fontSize: 9.5, color: "var(--text-dim)" }}>
-                    TO: query@saildocs.com · f{String(hours[0] ?? 0).padStart(2, "0")}
-                  </span>
                 </div>
 
                 {gribErr && (
@@ -1920,14 +1948,19 @@ export function WxDispatchView({
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                       <ShieldCheck size={12} color="var(--ok)" />
                       <span>
-                        <strong>WX_V2 VERIFIED</strong> ·{" "}
-                        {gribResult.v2_binary.wire_bytes ?? gribResult.v2_binary.compressed_bytes} B ·
+                        <strong>{gribResult.packet ? "SAVED" : "PREVIEW"} · f{gribResult.fhr}</strong> · {gribResult.cycle_label} · Valid {gribResult.valid_time} ·{" "}
+                        {gribResult.v2_binary.grid_dims.join("×")} · {gribResult.v2_binary.wire_bytes ?? gribResult.v2_binary.compressed_bytes} B ·
                         CRC <strong>{gribResult.v2_binary.crc32_hex}</strong> ·{" "}
                         {gribResult.v2_binary.compression_ratio.toFixed(1)}× ·{" "}
                         {fmtAirtime(gribResult.v2_binary.tx_time_s_4kbps)} @4.07k
                       </span>
                     </span>
-                    <button
+                    {!gribResult.packet ? (
+                      <button type="button" className="btn-primary wxd-chip" disabled={gribBusy || !gribResult.v2_binary.wire_b64}
+                        onClick={() => void handleLocal(gribResult)}>
+                        [SAVE TO INBOX]
+                      </button>
+                    ) : <button
                       type="button"
                       className="btn-primary wxd-chip"
                       onClick={() => {
@@ -1939,7 +1972,7 @@ export function WxDispatchView({
                       }}
                     >
                       [LOAD INTO WEATHER STATION]
-                    </button>
+                    </button>}
                   </div>
                 )}
               </div>
@@ -1947,7 +1980,7 @@ export function WxDispatchView({
               {/* Right (~42%): Live SVG Bounding-Box Preview Mini-Map + Byte/Airtime Readout */}
               <div className="wxd-comp-right">
                 <div className="wxd-map-frame">
-                  <svg
+                  {!parsedBox.box ? <span>Enter valid bounds for preview</span> : <svg
                     viewBox={`0 0 ${MAP_W} ${MAP_H}`}
                     className="wxd-map-svg"
                     role="img"
@@ -2110,14 +2143,14 @@ export function WxDispatchView({
                     >
                       {latSpan.toFixed(1)}° × {lonSpan.toFixed(1)}° BOX
                     </text>
-                  </svg>
+                  </svg>}
                 </div>
 
                 {/* Byte & HF Airtime Comparison */}
                 <div className="wxd-est-box">
                   <div className="wxd-est-top">
                     <span>
-                      GRID{" "}
+                      QUERY EST.{" "}
                       <strong style={{ color: "var(--text-value)" }}>
                         {estimate ? `${estimate.ny}×${estimate.nx}` : "—"}
                       </strong>{" "}
@@ -2365,7 +2398,7 @@ export function WxDispatchView({
                     >
                       <div className="wxd-pkt-row">
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
-                          <span className="wxd-pkt-call">{pkt.from_callsign}</span>
+                          <span className="wxd-pkt-call">{packetLabel(pkt)} · {pkt.from_callsign}</span>
                           {pkt.qth?.grid && (
                             <span className="pill info wxd-mini-pill">{pkt.qth.grid}</span>
                           )}
