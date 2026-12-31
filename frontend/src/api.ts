@@ -4,6 +4,7 @@ import type {
   DashboardPayload,
   SavedLocation,
   SearchCandidate,
+  SynopticPayload,
   ThemePack,
   UnitSystem,
 } from "./types";
@@ -24,6 +25,25 @@ export const api = {
     if (locationId) qs.set("location_id", locationId);
     qs.set("include_synoptic", String(includeSynoptic));
     return jsonReq<DashboardPayload>(`/api/dashboard?${qs.toString()}`);
+  },
+  synopticViewport: (
+    latMin: number,
+    latMax: number,
+    lonMin: number,
+    lonMax: number,
+    zoom: number,
+    signal?: AbortSignal
+  ) => {
+    const qs = new URLSearchParams({
+      lat_min: latMin.toFixed(4),
+      lat_max: latMax.toFixed(4),
+      lon_min: lonMin.toFixed(4),
+      lon_max: lonMax.toFixed(4),
+      zoom: zoom.toFixed(2),
+    });
+    return jsonReq<SynopticPayload>(`/api/synoptic/viewport?${qs.toString()}`, {
+      signal,
+    });
   },
   searchLocations: (q: string) =>
     jsonReq<{ query: string; results: SearchCandidate[] }>(

@@ -32,6 +32,13 @@ function applyThemeCss(theme: ThemePack) {
   }
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable;
+}
+
 export default function App() {
   const [mode, setMode] = useState<AppMode>("weather");
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -100,21 +107,30 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [activeLocation, loadDashboard]);
 
-  const handleSelectTheme = async (themeId: string) => {
-    const t = themes.find((x) => x.id === themeId);
-    if (t) {
-      setActiveTheme(t);
-      applyThemeCss(t);
-    }
-    const res = await api.patchConfig({ theme_id: themeId });
-    setConfig(res.config);
-    setActiveTheme(res.active_theme);
-    applyThemeCss(res.active_theme);
-  };
+  const handleSelectTheme = useCallback(
+    async (themeId: string) => {
+      const t = themes.find((x) => x.id === themeId);
+      if (t) {
+        setActiveTheme(t);
+        applyThemeCss(t);
+      }
+      const res = await api.patchConfig({ theme_id: themeId });
+      setConfig(res.config);
+      setActiveTheme(res.active_theme);
+      applyThemeCss(res.active_theme);
+    },
+    [themes]
+  );
 
   const handleSelectUnits = async (units: UnitSystem) => {
     const res = await api.patchConfig({ units });
     setConfig(res.config);
+  };
+
+  const handleChangeModel = async (forecast_model: string) => {
+    const res = await api.patchConfig({ forecast_model });
+    setConfig(res.config);
+    if (activeLocation) await loadDashboard(activeLocation.id);
   };
 
   const handleSelectLocation = async (locId: string) => {
@@ -153,6 +169,82 @@ export default function App() {
     setConfig(res.config);
     if (activeLocation) await loadDashboard(activeLocation.id);
   };
+
+  const closeAllModals = useCallback(() => {
+    setShowLocations(false);
+    setShowPws(false);
+    setShowThemeModal(false);
+    setShowX6100(false);
+    setInspect(null);
+  }, []);
+
+  // Global keyboard shortcuts (ignored when focused inside inputs/textareas/selects)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (showLocations || showPws || showThemeModal || showX6100 || inspect) {
+          e.preventDefault();
+          closeAllModals();
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
+
+      const k = e.key.toLowerCase();
+      if (k === "1") {
+        e.preventDefault();
+        setMode("weather");
+      } else if (k === "2") {
+        e.preventDefault();
+        setMode("comms");
+      } else if (k === "3") {
+        e.preventDefault();
+        setMode("space");
+      } else if (k === "r") {
+        e.preventDefault();
+        if (activeLocation) loadDashboard(activeLocation.id);
+      } else if (k === "l") {
+        e.preventDefault();
+        const next = !showLocations;
+        closeAllModals();
+        setShowLocations(next);
+      } else if (k === "p") {
+        e.preventDefault();
+        const next = !showPws;
+        closeAllModals();
+        setShowPws(next);
+      } else if (k === "x") {
+        e.preventDefault();
+        const next = !showX6100;
+        closeAllModals();
+        setShowX6100(next);
+      } else if (k === "t") {
+        e.preventDefault();
+        if (themes.length > 1 && activeTheme) {
+          const idx = themes.findIndex((t) => t.id === activeTheme.id);
+          const nextTheme = themes[(idx + 1) % themes.length];
+          if (nextTheme) void handleSelectTheme(nextTheme.id);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeLocation,
+    activeTheme,
+    closeAllModals,
+    handleSelectTheme,
+    inspect,
+    loadDashboard,
+    showLocations,
+    showPws,
+    showThemeModal,
+    showX6100,
+    themes,
+  ]);
 
   if (!config || !activeLocation || !activeTheme || !activeStation) {
     return (
@@ -221,6 +313,7 @@ export default function App() {
             onSelectStation={handleSelectStation}
             onStepFreq={handleStepFreq}
             onChangeBw={(bwHz) => setRfChips((c) => ({ ...c, bwHz }))}
+            onChangeModel={handleChangeModel}
             onOpenLocations={() => setShowLocations(true)}
             onOpenX6100Preview={() => setShowX6100(true)}
             onInspectPayload={(title, content) => setInspect({ title, content })}

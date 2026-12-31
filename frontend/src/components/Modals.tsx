@@ -1,15 +1,18 @@
-import React, { useState } from "react";
-import { Download, Plus, Search, Trash2, Upload, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, Copy, Download, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { api, fmtBaro, fmtTemp, fmtWind } from "../api";
 import type {
   AppConfig,
   DashboardPayload,
+  HourlyPoint,
   PwsConfig,
   SavedLocation,
   SearchCandidate,
   ThemePack,
   UnitSystem,
 } from "../types";
+
+const LOCATION_EXAMPLES = ["FN10bs", "CM96bo", "EGLL", "Tokyo"];
 
 /* 1. Dynamic Universal Location Search & Manager Modal */
 export const LocationModal: React.FC<{
@@ -24,12 +27,13 @@ export const LocationModal: React.FC<{
   const [results, setResults] = useState<SearchCandidate[]>([]);
   const [err, setErr] = useState<string | null>(null);
 
-  const runSearch = async () => {
-    if (query.trim().length < 2) return;
+  const runSearch = async (override?: string) => {
+    const q = (override ?? query).trim();
+    if (q.length < 2) return;
     setSearching(true);
     setErr(null);
     try {
-      const res = await api.searchLocations(query.trim());
+      const res = await api.searchLocations(q);
       setResults(res.results);
       if (res.results.length === 0) setErr("No matching city, ICAO station, Maidenhead grid, or coordinates found.");
     } catch (e) {
@@ -68,24 +72,44 @@ export const LocationModal: React.FC<{
           </button>
         </div>
         <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ display: "flex", gap: 6 }}>
-            <input
-              className="input-field"
-              placeholder='Try "Monterey", "FN10bs", "CM96bo", "KMRY", "EGLL", "Tokyo", or "40.79, -77.86"…'
-              value={query}
-              autoFocus
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && runSearch()}
-            />
-            <button
-              className="btn-primary"
-              onClick={runSearch}
-              disabled={searching}
-              style={{ display: "inline-flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" }}
-            >
-              <Search size={12} />
-              {searching ? "SEARCHING…" : "SEARCH"}
-            </button>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="input-field"
+                placeholder='Try "Monterey", "FN10bs", "CM96bo", "KMRY", "EGLL", "Tokyo", or "40.79, -77.86"…'
+                value={query}
+                autoFocus
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && runSearch()}
+              />
+              <button
+                className="btn-primary"
+                onClick={() => runSearch()}
+                disabled={searching}
+                style={{ display: "inline-flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" }}
+              >
+                <Search size={12} />
+                {searching ? "SEARCHING…" : "SEARCH"}
+              </button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", fontSize: 10 }}>
+              <span style={{ color: "var(--text-mute)", fontWeight: 700 }}>
+                USE CURRENT MAP / PRESET EXAMPLES:
+              </span>
+              {LOCATION_EXAMPLES.map((ex) => (
+                <button
+                  key={ex}
+                  className="bracket-btn"
+                  style={{ fontSize: 10, padding: "1px 6px" }}
+                  onClick={() => {
+                    setQuery(ex);
+                    void runSearch(ex);
+                  }}
+                >
+                  {ex}
+                </button>
+              ))}
+            </div>
           </div>
 
           {err && <div style={{ color: "var(--err)", fontSize: 11 }}>{err}</div>}
@@ -418,6 +442,188 @@ export const ThemeModal: React.FC<{
   );
 };
 
+/* Helper: Live 24h mini-temperature sparkline inside X6100 F1 OBS card */
+const MiniTempSparkline: React.FC<{ hourly: HourlyPoint[]; units: UnitSystem }> = ({
+  hourly,
+  units,
+}) => {
+  const pts = hourly
+    .slice(0, 24)
+    .map((h, i) => ({
+      i,
+      val: units === "imperial" ? h.temp_f : h.temp_c,
+      pop: h.precip_prob ?? 0,
+    }))
+    .filter((p): p is { i: number; val: number; pop: number } => p.val != null);
+
+  if (pts.length < 2) {
+    return (
+      <div
+        style={{
+          padding: 10,
+          background: "var(--bg)",
+          border: "1px solid var(--border)",
+          borderRadius: 3,
+          fontSize: 10,
+          color: "var(--text-mute)",
+          textAlign: "center",
+        }}
+      >
+        24H temperature curve unavailable
+      </div>
+    );
+  }
+
+  const unitChar = units === "imperial" ? "°F" : "°C";
+  const vals = pts.map((p) => p.val);
+  const minT = Math.min(...vals);
+  const maxT = Math.max(...vals);
+  const span = Math.max(1, maxT - minT);
+
+  const w = 340;
+  const h = 112;
+  const padL = 8;
+  const padR = 8;
+  const padT = 16;
+  const padB = 22;
+  const pw = w - padL - padR;
+  const ph = h - padT - padB;
+
+  const xOf = (idx: number) => padL + (idx / Math.max(1, pts.length - 1)) * pw;
+  const yOf = (val: number) => padT + ((maxT - val) / span) * ph;
+
+  const lineD = pts
+    .map((p, idx) => `${idx === 0 ? "M" : "L"}${xOf(idx).toFixed(1)},${yOf(p.val).toFixed(1)}`)
+    .join(" ");
+  const areaD = `${lineD} L${xOf(pts.length - 1).toFixed(1)},${(h - padB).toFixed(1)} L${xOf(0).toFixed(1)},${(h - padB).toFixed(1)} Z`;
+
+  const hiIdx = pts.findIndex((p) => p.val === maxT);
+  const loIdx = pts.findIndex((p) => p.val === minT);
+
+  return (
+    <div
+      style={{
+        marginTop: 10,
+        padding: "8px 10px 6px",
+        background: "var(--bg)",
+        border: "1px solid var(--border)",
+        borderRadius: 3,
+        display: "flex",
+        flexDirection: "column",
+        gap: 4,
+        flex: 1,
+        minHeight: 138,
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, fontWeight: 700 }}>
+        <span style={{ color: "var(--text-head)" }}>24H TEMP TREND</span>
+        <span style={{ color: "var(--text-soft)" }}>
+          LO <span style={{ color: "var(--accent)" }}>{Math.round(minT)}{unitChar}</span>
+          {" · "}
+          HI <span style={{ color: "var(--warn)" }}>{Math.round(maxT)}{unitChar}</span>
+        </span>
+      </div>
+
+      <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", flex: 1, display: "block" }}>
+        <defs>
+          <linearGradient id="x6100SparkGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.32" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+
+        {/* Mid reference dashed line */}
+        <line
+          x1={padL}
+          x2={w - padR}
+          y1={padT + ph / 2}
+          y2={padT + ph / 2}
+          stroke="var(--border)"
+          strokeDasharray="3 3"
+          opacity={0.7}
+        />
+
+        {/* Precip probability micro-bars */}
+        {pts.map((p, idx) =>
+          p.pop > 0 ? (
+            <rect
+              key={idx}
+              x={xOf(idx) - 3}
+              y={h - padB - (p.pop / 100) * 18}
+              width={6}
+              height={(p.pop / 100) * 18}
+              fill="var(--info)"
+              opacity={0.28}
+              rx={1}
+            />
+          ) : null
+        )}
+
+        {/* Temperature curve & translucent fill */}
+        <path d={areaD} fill="url(#x6100SparkGrad)" />
+        <path d={lineD} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinejoin="round" />
+
+        {/* Hi / Lo markers */}
+        {hiIdx >= 0 && (
+          <g>
+            <circle cx={xOf(hiIdx)} cy={yOf(pts[hiIdx].val)} r={2.8} fill="var(--warn)" />
+            <text
+              x={xOf(hiIdx)}
+              y={Math.max(10, yOf(pts[hiIdx].val) - 5)}
+              textAnchor={hiIdx < 2 ? "start" : hiIdx > pts.length - 3 ? "end" : "middle"}
+              fontSize="9"
+              fontWeight="700"
+              fill="var(--warn)"
+            >
+              {Math.round(maxT)}°
+            </text>
+          </g>
+        )}
+        {loIdx >= 0 && loIdx !== hiIdx && (
+          <g>
+            <circle cx={xOf(loIdx)} cy={yOf(pts[loIdx].val)} r={2.8} fill="var(--accent)" />
+            <text
+              x={xOf(loIdx)}
+              y={Math.min(h - padB + 2, yOf(pts[loIdx].val) + 11)}
+              textAnchor={loIdx < 2 ? "start" : loIdx > pts.length - 3 ? "end" : "middle"}
+              fontSize="9"
+              fontWeight="700"
+              fill="var(--accent)"
+            >
+              {Math.round(minT)}°
+            </text>
+          </g>
+        )}
+
+        {/* NOW marker */}
+        <circle cx={xOf(0)} cy={yOf(pts[0].val)} r={4.5} fill="var(--ok)" opacity={0.28} />
+        <circle cx={xOf(0)} cy={yOf(pts[0].val)} r={2.6} fill="var(--ok)" />
+
+        {/* Axis time ticks */}
+        {[
+          { idx: 0, lbl: "NOW", anchor: "start" as const },
+          { idx: Math.round((pts.length - 1) * 0.25), lbl: "+6H", anchor: "middle" as const },
+          { idx: Math.round((pts.length - 1) * 0.5), lbl: "+12H", anchor: "middle" as const },
+          { idx: Math.round((pts.length - 1) * 0.75), lbl: "+18H", anchor: "middle" as const },
+          { idx: pts.length - 1, lbl: "+24H", anchor: "end" as const },
+        ].map((tk) => (
+          <text
+            key={tk.lbl}
+            x={xOf(tk.idx)}
+            y={h - 6}
+            textAnchor={tk.anchor}
+            fontSize="9"
+            fontWeight="700"
+            fill="var(--text-mute)"
+          >
+            {tk.lbl}
+          </text>
+        ))}
+      </svg>
+    </div>
+  );
+};
+
 /* 4. Live X6100 800×480 On-Device Weather App Companion Simulator Modal */
 export const X6100PreviewModal: React.FC<{
   dashboard: DashboardPayload | null;
@@ -426,11 +632,70 @@ export const X6100PreviewModal: React.FC<{
   onClose: () => void;
 }> = ({ dashboard, activeTheme, units, onClose }) => {
   const [page, setPage] = useState<"obs" | "f48" | "swx" | "alrt" | "wire">("obs");
+  const [copied, setCopied] = useState(false);
+
   const cur = dashboard?.weather.current;
   const loc = dashboard?.location;
   const swx = dashboard?.space_weather;
   const alerts = dashboard?.weather.alerts ?? [];
   const bundle = dashboard?.wx_bundle;
+  const wireJson = JSON.stringify(bundle?.bundle ?? {}, null, 2);
+
+  // Keyboard shortcuts: F1–F5 or 1–5 flip softkey pages; Esc closes modal
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      const keyMap: Record<string, typeof page> = {
+        F1: "obs",
+        "1": "obs",
+        F2: "f48",
+        "2": "f48",
+        F3: "swx",
+        "3": "swx",
+        F4: "alrt",
+        "4": "alrt",
+        F5: "wire",
+        "5": "wire",
+      };
+      const next = keyMap[e.key];
+      if (next) {
+        e.preventDefault();
+        setPage(next);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const handleDownloadBundle = () => {
+    const blob = new Blob([wireJson], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "wx_bundle.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyBundle = async () => {
+    try {
+      await navigator.clipboard.writeText(wireJson);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Ignore clipboard failures in restricted webviews
+    }
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -484,23 +749,25 @@ export const X6100PreviewModal: React.FC<{
             </div>
 
             {/* 800x480 Content Body */}
-            <div style={{ flex: 1, padding: 12, overflow: "auto" }}>
+            <div style={{ flex: 1, padding: 12, overflow: "auto", minHeight: 0 }}>
               {page === "obs" && cur && (
                 <div style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 12, height: "100%" }}>
-                  <div className="panel" style={{ padding: 12, justifyContent: "space-between" }}>
+                  <div className="panel" style={{ padding: 12, display: "flex", flexDirection: "column" }}>
                     <div style={{ fontSize: 11, color: "var(--text-head)", fontWeight: 700 }}>
                       SURFACE CONDITIONS [{cur.flight_cat}]
                     </div>
-                    <div style={{ fontSize: 44, fontWeight: 800, color: "var(--text-value)", lineHeight: 1.05 }}>
+                    <div style={{ fontSize: 44, fontWeight: 800, color: "var(--text-value)", lineHeight: 1.05, marginTop: 4 }}>
                       {fmtTemp(cur.temp_f, cur.temp_c, units)}
                     </div>
-                    <div style={{ fontSize: 16, fontWeight: 700, color: "var(--warn)" }}>
+                    <div style={{ fontSize: 16, fontWeight: 700, color: "var(--warn)", marginTop: 2 }}>
                       {cur.condition.toUpperCase()}
                     </div>
-                    <div style={{ fontSize: 13, color: "var(--text-soft)" }}>
+                    <div style={{ fontSize: 12.5, color: "var(--text-soft)", marginTop: 2 }}>
                       FEELS {fmtTemp(cur.feels_f, cur.feels_c, units)} · DP{" "}
                       {fmtTemp(cur.dewp_f, cur.dewp_c, units)} · RH {cur.humidity}%
                     </div>
+
+                    <MiniTempSparkline hourly={dashboard?.weather.hourly ?? []} units={units} />
                   </div>
                   <div className="panel" style={{ padding: 12, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                     <div>
@@ -627,9 +894,50 @@ export const X6100PreviewModal: React.FC<{
               )}
 
               {page === "wire" && (
-                <pre className="code-pre" style={{ height: "100%", fontSize: 10.5 }}>
-                  {JSON.stringify(bundle?.bundle ?? {}, null, 2)}
-                </pre>
+                <div style={{ display: "flex", flexDirection: "column", height: "100%", gap: 8 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "6px 9px",
+                      background: "var(--panel)",
+                      border: "1px solid var(--border)",
+                      borderRadius: 3,
+                      fontSize: 10.5,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span style={{ color: "var(--text-soft)" }}>
+                      <strong style={{ color: "var(--text-head)" }}>CANONICAL wx_bundle_v1</strong> ·{" "}
+                      {bundle?.metrics.compact_json_bytes ?? "—"} B compact ·{" "}
+                      <span style={{ color: "var(--ok)" }}>
+                        {bundle?.metrics.fireball_l4_est_bytes ?? "—"} B L4 ({bundle?.metrics.effective_ratio ?? "—"}x)
+                      </span>
+                    </span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        className="btn-ghost"
+                        style={{ padding: "3px 8px", fontSize: 10, display: "inline-flex", alignItems: "center", gap: 4 }}
+                        onClick={handleCopyBundle}
+                      >
+                        {copied ? <Check size={11} /> : <Copy size={11} />}
+                        {copied ? "COPIED" : "COPY"}
+                      </button>
+                      <button
+                        className="btn-primary"
+                        style={{ padding: "3px 9px", fontSize: 10, display: "inline-flex", alignItems: "center", gap: 4 }}
+                        onClick={handleDownloadBundle}
+                      >
+                        <Download size={11} />
+                        Download wx_bundle.json
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="code-pre" style={{ flex: 1, minHeight: 0, fontSize: 10.5 }}>
+                    {wireJson}
+                  </pre>
+                </div>
               )}
             </div>
 
@@ -672,8 +980,9 @@ export const X6100PreviewModal: React.FC<{
           </div>
 
           <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
-            Renders live from the canonical <code>wx_bundle_v1</code> wire schema using your active OpenX6X00{" "}
-            <code>theme.json</code> tokens — ready for LVGL port to OpenX6X00.
+            Renders live from canonical <code>wx_bundle_v1</code> using active OpenX6X00{" "}
+            <code>theme.json</code> tokens · Keys <code>F1</code>–<code>F5</code> /{" "}
+            <code>1</code>–<code>5</code> switch pages · <code>Esc</code> closes.
           </div>
         </div>
       </div>

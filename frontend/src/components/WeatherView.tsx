@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { AlertTriangle, FileText, Plus, Radio, Tv } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Compass, FileText, Plus, Radio, Tv } from "lucide-react";
 import { fmtBaro, fmtFreqMHz, fmtTemp, fmtVis, fmtWind } from "../api";
 import type {
   AppConfig,
@@ -26,6 +26,7 @@ interface Props {
   onSelectStation: (station: HFStation) => void;
   onStepFreq: (deltaHz: number) => void;
   onChangeBw: (bwHz: number) => void;
+  onChangeModel: (model: string) => void;
   onOpenLocations: () => void;
   onOpenX6100Preview: () => void;
   onInspectPayload: (title: string, content: string) => void;
@@ -37,6 +38,38 @@ function srcBadge(src: string | undefined): { label: string; cls: string } {
   if (src.startsWith("PWS:")) return { label: "PWS", cls: "pws" };
   if (src.startsWith("METAR:")) return { label: src.replace("METAR:", ""), cls: "metar" };
   return { label: "MODEL", cls: "" };
+}
+
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
+function alertSeverityClass(severity: string): "sev-severe" | "sev-moderate" | "sev-minor" {
+  const s = (severity || "").toLowerCase();
+  if (s === "extreme" || s === "severe") return "sev-severe";
+  if (s === "moderate") return "sev-moderate";
+  return "sev-minor";
+}
+
+function formatExpiresCountdown(expiresIso: string | undefined, nowMs: number): string | null {
+  if (!expiresIso) return null;
+  const expMs = Date.parse(expiresIso);
+  if (!Number.isFinite(expMs)) return null;
+  const diffMin = Math.round((expMs - nowMs) / 60_000);
+  if (diffMin <= 0) return "expiring";
+  if (diffMin < 60) return `exp in ${diffMin}m`;
+  const days = Math.floor(diffMin / 1440);
+  const hours = Math.floor((diffMin % 1440) / 60);
+  const mins = diffMin % 60;
+  if (days > 0) return `exp in ${days}d ${hours}h`;
+  return `exp in ${hours}h ${mins}m`;
 }
 
 export const WeatherView: React.FC<Props> = ({
@@ -52,6 +85,7 @@ export const WeatherView: React.FC<Props> = ({
   onSelectStation,
   onStepFreq,
   onChangeBw,
+  onChangeModel,
   onOpenLocations,
   onOpenX6100Preview,
   onInspectPayload,
@@ -63,6 +97,31 @@ export const WeatherView: React.FC<Props> = ({
   const [agc, setAgc] = useState("FAST");
   const [nrOn, setNrOn] = useState(true);
   const [nbOn, setNbOn] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showListFade, setShowListFade] = useState(false);
+
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const updateListFade = useCallback(() => {
+    const el = listScrollRef.current;
+    if (!el) return;
+    const hasMoreBelow = el.scrollHeight - el.scrollTop - el.clientHeight > 6;
+    setShowListFade(hasMoreBelow);
+  }, []);
+
+  useEffect(() => {
+    updateListFade();
+    const el = listScrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => updateListFade());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [updateListFade, leftTab, config.locations.length, stations.length]);
 
   const cur = dashboard?.weather.current;
   const metar = dashboard?.weather.metar;
@@ -74,6 +133,38 @@ export const WeatherView: React.FC<Props> = ({
   const coreBands = (swx?.propagation.bands ?? []).filter((b) =>
     ["80m", "40m", "30m", "20m", "15m", "10m"].includes(b.band)
   );
+
+  // Geographically nearest HF WX station to activeLocation
+  const nearestSuggestion = useMemo(() => {
+    if (!stations.length) return null;
+    const wxPool = stations.filter((s) => s.signal_profile !== "fireball");
+    const candidates = wxPool.length ? wxPool : stations;
+    let best: HFStation | null = null;
+    let bestKm = Infinity;
+    for (const st of candidates) {
+      const d = haversineKm(activeLocation.lat, activeLocation.lon, st.lat, st.lon);
+      if (d < bestKm) {
+        bestKm = d;
+        best = st;
+      }
+    }
+    if (!best) return null;
+    const activeKm = haversineKm(
+      activeLocation.lat,
+      activeLocation.lon,
+      activeStation.lat,
+      activeStation.lon
+    );
+    const shouldSuggest =
+      best.id !== activeStation.id &&
+      activeStation.region !== best.region &&
+      activeKm > bestKm + 250;
+    return {
+      station: best,
+      distKm: Math.round(bestKm),
+      shouldSuggest,
+    };
+  }, [stations, activeLocation, activeStation]);
 
   // Live Feed / Decode Queue artifacts (real payloads inspectable on click!)
   const queueItems = [
@@ -129,7 +220,7 @@ export const WeatherView: React.FC<Props> = ({
       {/* LEFT RAIL: Locations / HF Stations + RF Controls + Decode Queue */}
       <div className="col-stack">
         {/* Saved Locations / HF Station Selector */}
-        <div className="panel" style={{ flex: 1.15 }}>
+        <div className="panel" style={{ flex: 1.4, minHeight: 0 }}>
           <div className="panel-head">
             <div className="bracket-bar">
               <button
@@ -149,7 +240,7 @@ export const WeatherView: React.FC<Props> = ({
               <button
                 className="bracket-btn ok-active"
                 onClick={onOpenLocations}
-                title="Add any City, Maidenhead Grid, ICAO, or Coordinates"
+                title="Add any City, Maidenhead Grid, ICAO, or Coordinates (L)"
                 style={{ display: "inline-flex", alignItems: "center", gap: 2 }}
               >
                 <Plus size={10} />
@@ -158,76 +249,122 @@ export const WeatherView: React.FC<Props> = ({
             )}
           </div>
 
-          <div className="panel-body tight">
-            {leftTab === "locations"
-              ? config.locations.map((loc) => {
-                  const isActive = loc.id === activeLocation.id;
-                  return (
-                    <div
-                      key={loc.id}
-                      className={`list-row ${isActive ? "active" : ""}`}
-                      onClick={() => onSelectLocation(loc.id)}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div className="list-title">{loc.name}</div>
-                        <div className="list-sub">
-                          {loc.grid} · {loc.icao || "AUTO-METAR"} ·{" "}
-                          {loc.lat.toFixed(2)}, {loc.lon.toFixed(2)}
-                        </div>
-                      </div>
-                      <span className={`pill ${isActive ? "ok" : ""}`}>
-                        {isActive ? "ACTIVE" : "QTH"}
-                      </span>
-                    </div>
-                  );
-                })
-              : stations.map((st) => {
-                  const isActive = st.id === activeStation.id;
-                  return (
-                    <div
-                      key={st.id}
-                      className={`list-row ${isActive ? "active" : ""}`}
-                      onClick={() => onSelectStation(st)}
-                      title={st.notes}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div className="list-title">{st.name}</div>
-                        <div className="list-sub">
-                          {(st.freq_hz / 1e6).toFixed(4)} MHz · {st.service}
-                        </div>
-                      </div>
-                      <span
-                        className={`pill ${
-                          isActive ? "ok" : st.status === "STANDBY" ? "info" : ""
-                        }`}
+          <div className="list-scroll-wrap">
+            <div
+              ref={listScrollRef}
+              className="panel-body tight"
+              onScroll={updateListFade}
+              style={{ height: "100%" }}
+            >
+              {leftTab === "locations"
+                ? config.locations.map((loc) => {
+                    const isActive = loc.id === activeLocation.id;
+                    return (
+                      <div
+                        key={loc.id}
+                        className={`list-row ${isActive ? "active" : ""}`}
+                        onClick={() => onSelectLocation(loc.id)}
                       >
-                        {isActive ? "ACTIVE" : st.status}
-                      </span>
-                    </div>
-                  );
-                })}
+                        <div style={{ minWidth: 0 }}>
+                          <div className="list-title">{loc.name}</div>
+                          <div className="list-sub">
+                            {loc.grid} · {loc.icao || "AUTO-METAR"} ·{" "}
+                            {loc.lat.toFixed(2)}, {loc.lon.toFixed(2)}
+                          </div>
+                        </div>
+                        <span className={`pill ${isActive ? "ok" : ""}`}>
+                          {isActive ? "ACTIVE" : "QTH"}
+                        </span>
+                      </div>
+                    );
+                  })
+                : stations.map((st) => {
+                    const isActive = st.id === activeStation.id;
+                    const isNearest = nearestSuggestion?.station.id === st.id;
+                    return (
+                      <div
+                        key={st.id}
+                        className={`list-row ${isActive ? "active" : ""}`}
+                        onClick={() => onSelectStation(st)}
+                        title={st.notes}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div className="list-title">{st.name}</div>
+                          <div className="list-sub">
+                            {(st.freq_hz / 1e6).toFixed(4)} MHz · {st.service}
+                          </div>
+                        </div>
+                        <span
+                          className={`pill ${
+                            isActive
+                              ? "ok"
+                              : isNearest
+                              ? "info"
+                              : st.status === "STANDBY"
+                              ? "info"
+                              : ""
+                          }`}
+                        >
+                          {isActive ? "ACTIVE" : isNearest ? "NEAREST" : st.status}
+                        </span>
+                      </div>
+                    );
+                  })}
+            </div>
+            {showListFade && <div className="list-scroll-fade" aria-hidden="true" />}
           </div>
         </div>
 
         {/* RF & RX Controls (Simulated — Phase 2 Rigctld Ready) */}
-        <div className="panel" style={{ flex: 0.92 }}>
+        <div className="panel" style={{ flex: "0 0 auto" }}>
           <div className="panel-head">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
               <Radio size={11} />
               RF &amp; RX CONTROLS
             </span>
-            <span style={{ color: "var(--warn)", fontSize: 9.5 }}>SIM</span>
+            {nearestSuggestion?.shouldSuggest ? (
+              <button
+                className="nearest-chip"
+                onClick={() => onSelectStation(nearestSuggestion.station)}
+                title={`Nearest HF WX station to ${activeLocation.name}: ${nearestSuggestion.station.name} (${nearestSuggestion.distKm} km) — click to tune`}
+              >
+                <Compass size={10} />
+                [Tune Nearest: {nearestSuggestion.station.callsign}]
+              </button>
+            ) : (
+              <span style={{ color: "var(--warn)", fontSize: 9.5 }}>
+                {activeStation.callsign} · SIM
+              </span>
+            )}
           </div>
-          <div className="panel-body tight" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+          <div
+            className="panel-body tight"
+            style={{ display: "flex", flexDirection: "column", gap: 5 }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 4,
+              }}
+            >
               <span style={{ fontSize: 15, fontWeight: 700, color: "var(--vfo)" }}>
                 {fmtFreqMHz(activeStation.freq_hz)}
               </span>
               <div style={{ display: "flex", gap: 3 }}>
-                <button className="bracket-btn" onClick={() => onStepFreq(-1000)} title="-1 kHz">
+                <button
+                  className="bracket-btn"
+                  onClick={() => onStepFreq(-1000)}
+                  title="-1 kHz"
+                >
                   -1k
                 </button>
-                <button className="bracket-btn" onClick={() => onStepFreq(1000)} title="+1 kHz">
+                <button
+                  className="bracket-btn"
+                  onClick={() => onStepFreq(1000)}
+                  title="+1 kHz"
+                >
                   +1k
                 </button>
               </div>
@@ -235,7 +372,11 @@ export const WeatherView: React.FC<Props> = ({
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
               <div>
-                <div style={{ fontSize: 9.5, color: "var(--text-dim)", marginBottom: 2 }}>FILTER BW</div>
+                <div
+                  style={{ fontSize: 9.5, color: "var(--text-dim)", marginBottom: 2 }}
+                >
+                  FILTER BW
+                </div>
                 <select
                   className="chrome-select"
                   style={{ width: "100%" }}
@@ -249,12 +390,18 @@ export const WeatherView: React.FC<Props> = ({
                 </select>
               </div>
               <div>
-                <div style={{ fontSize: 9.5, color: "var(--text-dim)", marginBottom: 2 }}>AGC / DSP</div>
+                <div
+                  style={{ fontSize: 9.5, color: "var(--text-dim)", marginBottom: 2 }}
+                >
+                  AGC / DSP
+                </div>
                 <div style={{ display: "flex", gap: 3 }}>
                   <button
                     className="bracket-btn active"
                     style={{ flex: 1 }}
-                    onClick={() => setAgc(agc === "FAST" ? "SLOW" : agc === "SLOW" ? "MED" : "FAST")}
+                    onClick={() =>
+                      setAgc(agc === "FAST" ? "SLOW" : agc === "SLOW" ? "MED" : "FAST")
+                    }
                   >
                     {agc}
                   </button>
@@ -275,9 +422,18 @@ export const WeatherView: React.FC<Props> = ({
             </div>
 
             <div>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--text-dim)" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 10,
+                  color: "var(--text-dim)",
+                }}
+              >
                 <span>RF GAIN</span>
-                <span style={{ color: "var(--text-value)" }}>{Math.round((rfGain / 18) * 100)}%</span>
+                <span style={{ color: "var(--text-value)" }}>
+                  {Math.round((rfGain / 18) * 100)}%
+                </span>
               </div>
               <div className="led-bar">
                 {Array.from({ length: 18 }).map((_, i) => (
@@ -293,9 +449,18 @@ export const WeatherView: React.FC<Props> = ({
             </div>
 
             <div>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--text-dim)" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 10,
+                  color: "var(--text-dim)",
+                }}
+              >
                 <span>AF VOLUME</span>
-                <span style={{ color: "var(--text-value)" }}>{Math.round((vol / 18) * 100)}%</span>
+                <span style={{ color: "var(--text-value)" }}>
+                  {Math.round((vol / 18) * 100)}%
+                </span>
               </div>
               <div className="led-bar">
                 {Array.from({ length: 18 }).map((_, i) => (
@@ -311,7 +476,7 @@ export const WeatherView: React.FC<Props> = ({
         </div>
 
         {/* Live Feed & Decode Queue */}
-        <div className="panel" style={{ flex: 0.93 }}>
+        <div className="panel" style={{ flex: 0.9, minHeight: 0 }}>
           <div className="panel-head">
             <span>DECODE &amp; SYNC QUEUE</span>
             <span style={{ color: "var(--ok)" }}>LIVE</span>
@@ -346,13 +511,18 @@ export const WeatherView: React.FC<Props> = ({
           onToggleLayer={onToggleLayer}
           units={units}
         />
-        <MeteogramPanel dashboard={dashboard} units={units} />
+        <MeteogramPanel
+          dashboard={dashboard}
+          units={units}
+          forecastModel={config.forecast_model}
+          onChangeModel={onChangeModel}
+        />
       </div>
 
       {/* RIGHT RAIL: METAR/Surface Telemetry + Space Weather + NWS Alerts & X6100 Bundle */}
       <div className="col-stack">
         {/* METAR & Surface Telemetry */}
-        <div className="panel" style={{ flex: 1.15 }}>
+        <div className="panel" style={{ flex: 1.12, minHeight: 0 }}>
           <div className="panel-head">
             <span>METAR &amp; SURFACE TELEMETRY</span>
             <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
@@ -372,11 +542,19 @@ export const WeatherView: React.FC<Props> = ({
               {metar && (
                 <button
                   className="bracket-btn"
-                  style={{ fontSize: 9.5, padding: "1px 4px", display: "inline-flex", alignItems: "center", gap: 2 }}
+                  style={{
+                    fontSize: 9.5,
+                    padding: "1px 4px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 2,
+                  }}
                   onClick={() =>
                     onInspectPayload(
                       `METAR / TAF — ${metar.icao}`,
-                      `METAR:\n${metar.raw_metar}\n\nTAF:\n${metar.raw_taf || "(No TAF issued)"}`
+                      `METAR:\n${metar.raw_metar}\n\nTAF:\n${
+                        metar.raw_taf || "(No TAF issued)"
+                      }`
                     )
                   }
                 >
@@ -422,7 +600,11 @@ export const WeatherView: React.FC<Props> = ({
                         fontSize: 10.5,
                       }}
                     >
-                      ({cur.baro_trend_3h != null ? `${cur.baro_trend_3h > 0 ? "+" : ""}${cur.baro_trend_3h}` : "0.0"}/3h {cur.baro_trend_arrow})
+                      (
+                      {cur.baro_trend_3h != null
+                        ? `${cur.baro_trend_3h > 0 ? "+" : ""}${cur.baro_trend_3h}`
+                        : "0.0"}
+                      /3h {cur.baro_trend_arrow})
                     </span>
                     <span className={`src-tag ${srcBadge(cur.sources.baro).cls}`}>
                       {srcBadge(cur.sources.baro).label}
@@ -493,16 +675,20 @@ export const WeatherView: React.FC<Props> = ({
                 </div>
               </>
             ) : (
-              <div style={{ color: "var(--text-dim)", padding: 12 }}>Fetching live METAR &amp; Open-Meteo…</div>
+              <div style={{ color: "var(--text-dim)", padding: 12 }}>
+                Fetching live METAR &amp; Open-Meteo…
+              </div>
             )}
           </div>
         </div>
 
         {/* Space Weather & HF Propagation */}
-        <div className="panel" style={{ flex: 0.96 }}>
+        <div className="panel" style={{ flex: 0.94, minHeight: 0 }}>
           <div className="panel-head">
             <span>SPACE WEATHER &amp; HF PROP</span>
-            <span className={`pill ${kpTone}`}>{swx ? `MUF ${swx.propagation.muf_mhz} MHz` : "SWPC"}</span>
+            <span className={`pill ${kpTone}`}>
+              {swx ? `MUF ${swx.propagation.muf_mhz} MHz` : "SWPC"}
+            </span>
           </div>
           <div className="panel-body tight">
             {swx ? (
@@ -510,8 +696,8 @@ export const WeatherView: React.FC<Props> = ({
                 <div className="kv-row">
                   <span className="kv-label">Solar Flux / SN</span>
                   <span className="kv-val">
-                    SFI <strong style={{ color: "var(--accent)" }}>{Math.round(swx.sfi)}</strong> · SN{" "}
-                    {swx.sunspots}
+                    SFI <strong style={{ color: "var(--accent)" }}>{Math.round(swx.sfi)}</strong>{" "}
+                    · SN {swx.sunspots}
                   </span>
                 </div>
                 <div className="kv-row">
@@ -535,11 +721,26 @@ export const WeatherView: React.FC<Props> = ({
                 <div className="kv-row">
                   <span className="kv-label">X-Ray / Wind / Bz</span>
                   <span className="kv-val" style={{ fontSize: 10.5 }}>
-                    <span style={{ color: swx.xray_class.startsWith("M") || swx.xray_class.startsWith("X") ? "var(--err)" : "var(--ok)" }}>
+                    <span
+                      style={{
+                        color:
+                          swx.xray_class.startsWith("M") ||
+                          swx.xray_class.startsWith("X")
+                            ? "var(--err)"
+                            : "var(--ok)",
+                      }}
+                    >
                       {swx.xray_class}
                     </span>
                     · {swx.solar_wind_kms ?? "—"} km/s · Bz{" "}
-                    <span style={{ color: (swx.imf_bz_nt ?? 0) <= -5 ? "var(--warn)" : "var(--text-value)" }}>
+                    <span
+                      style={{
+                        color:
+                          (swx.imf_bz_nt ?? 0) <= -5
+                            ? "var(--warn)"
+                            : "var(--text-value)",
+                      }}
+                    >
                       {swx.imf_bz_nt ?? "—"}
                     </span>
                   </span>
@@ -548,32 +749,22 @@ export const WeatherView: React.FC<Props> = ({
                 <div className="band-grid">
                   {coreBands.map((b) => (
                     <div key={b.band} className={`band-cell ${b.tone}`}>
-                      <span style={{ color: "var(--text-soft)", fontWeight: 700 }}>{b.band}</span>
-                      <span
-                        style={{
-                          fontWeight: 700,
-                          color:
-                            b.tone === "ok"
-                              ? "var(--ok)"
-                              : b.tone === "warn"
-                              ? "var(--warn)"
-                              : "var(--err)",
-                        }}
-                      >
-                        {b.now}
-                      </span>
+                      <span className="band-name">{b.band}</span>
+                      <span className="band-status">{b.now}</span>
                     </div>
                   ))}
                 </div>
               </>
             ) : (
-              <div style={{ color: "var(--text-dim)", padding: 10 }}>Querying NOAA SWPC…</div>
+              <div style={{ color: "var(--text-dim)", padding: 10 }}>
+                Querying NOAA SWPC…
+              </div>
             )}
           </div>
         </div>
 
         {/* NWS Alerts & X6100 Companion Bundle */}
-        <div className="panel" style={{ flex: 0.89 }}>
+        <div className="panel" style={{ flex: 0.94, minHeight: 0 }}>
           <div className="panel-head">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
               <AlertTriangle size={11} />
@@ -583,28 +774,46 @@ export const WeatherView: React.FC<Props> = ({
               {alerts.length > 0 ? `${alerts.length} ACTIVE` : "CLEAR"}
             </span>
           </div>
-          <div className="panel-body tight" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6 }}>
-            <div style={{ overflowY: "auto", maxHeight: 112 }}>
+          <div
+            className="panel-body tight"
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              overflow: "hidden",
+            }}
+          >
+            <div style={{ overflowY: "auto", flex: 1, minHeight: 0, paddingRight: 2 }}>
               {alerts.length > 0 ? (
-                alerts.map((a) => (
-                  <button
-                    key={a.id}
-                    className="alert-pill"
-                    onClick={() =>
-                      onInspectPayload(
-                        `${a.event} (${a.severity})`,
-                        `${a.headline}\n\nAREA: ${a.area || activeLocation.name}\nEXPIRES: ${
-                          a.expires || "—"
-                        }\n\n${a.description}\n\n${a.instruction}`
-                      )
-                    }
-                  >
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {a.event.toUpperCase()}
-                    </span>
-                    <span style={{ fontSize: 9.5, opacity: 0.85 }}>{a.severity.toUpperCase()}</span>
-                  </button>
-                ))
+                alerts.map((a) => {
+                  const sevCls = alertSeverityClass(a.severity);
+                  const expLabel = formatExpiresCountdown(a.expires, nowMs);
+                  return (
+                    <button
+                      key={a.id}
+                      className={`alert-pill ${sevCls}`}
+                      onClick={() =>
+                        onInspectPayload(
+                          `${a.event} (${a.severity})`,
+                          `${a.headline}\n\nAREA: ${a.area || activeLocation.name}\nEXPIRES: ${
+                            a.expires || "—"
+                          }\n\n${a.description}\n\n${a.instruction}`
+                        )
+                      }
+                      title={`${a.headline || a.event}${
+                        expLabel ? ` (${expLabel})` : ""
+                      }`}
+                    >
+                      <div className="alert-main">
+                        <span className="alert-event">{a.event.toUpperCase()}</span>
+                        <span className="alert-meta">
+                          <span className="alert-sev">{a.severity.toUpperCase()}</span>
+                          {expLabel && <span className="alert-exp">· {expLabel}</span>}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })
               ) : (
                 <div
                   style={{
@@ -630,6 +839,7 @@ export const WeatherView: React.FC<Props> = ({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 6,
+                flexShrink: 0,
               }}
             >
               <div style={{ fontSize: 10, color: "var(--text-dim)" }}>
@@ -641,8 +851,15 @@ export const WeatherView: React.FC<Props> = ({
               </div>
               <button
                 className="btn-primary"
-                style={{ padding: "3px 7px", fontSize: 10, display: "inline-flex", alignItems: "center", gap: 4 }}
+                style={{
+                  padding: "3px 7px",
+                  fontSize: 10,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                }}
                 onClick={onOpenX6100Preview}
+                title="Open 800×480 X6100 Weather UI Simulator (X)"
               >
                 <Tv size={11} />
                 800×480 SIM

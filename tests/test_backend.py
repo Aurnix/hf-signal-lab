@@ -141,3 +141,25 @@ def test_api_bootstrap_and_health():
     assert len(data["themes"]) >= 6
     assert len(data["stations"]) >= 5
     assert data["active_location"]["grid"]
+
+
+def test_bilinear_upsample_and_viewport_validation():
+    from backend.providers.synoptic import _upsample_grid_bilinear
+
+    lats = [30.0, 35.0, 40.0]
+    lons = [-80.0, -75.0, -70.0]
+    grid = [
+        [1000.0, 1004.0, 1008.0],
+        [1004.0, 1008.0, 1012.0],
+        [1008.0, 1012.0, 1016.0],
+    ]
+    ulats, ulons, ugrid = _upsample_grid_bilinear(lats, lons, grid)
+    assert len(ulats) == 5
+    assert len(ulons) == 5
+    assert abs(ugrid[1][1] - 1004.0) < 1e-6
+    assert abs(ugrid[2][2] - 1008.0) < 1e-6
+
+    client = TestClient(app)
+    # Invalid lat bounds should reject cleanly (422)
+    bad = client.get("/api/synoptic/viewport", params={"lat_min": 95, "lat_max": 100, "lon_min": -80, "lon_max": -70})
+    assert bad.status_code == 422

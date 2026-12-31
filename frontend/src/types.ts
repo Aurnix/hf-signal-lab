@@ -339,6 +339,9 @@ export interface SynopticPayload {
   fetched_at: string;
   center: { lat: number; lon: number };
   bounds: { lat_min: number; lat_max: number; lon_min: number; lon_max: number };
+  grid_resolution?: string;
+  grid_points?: number;
+  isobar_step_hpa?: number;
   pressure_range: { min_hpa: number; max_hpa: number };
   isobars: { hpa: number; lines: number[][][] }[];
   centers: { type: "H" | "L"; lat: number; lon: number; hpa: number }[];
@@ -368,6 +371,7 @@ export interface SynopticPayload {
     host: string;
     radar: { time: number; path: string; kind: string; tile_url: string }[];
     satellite: { time: number; path: string; tile_url: string }[];
+    nexrad_hd_tile_url?: string;
   };
   grayline: {
     subsolar: { lat: number; lon: number };

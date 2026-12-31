@@ -30,7 +30,7 @@ from .providers.pws import (
 )
 from .providers.space_weather import get_space_weather
 from .providers.stations import COMMS_CONTACTS, HF_WEATHER_STATIONS
-from .providers.synoptic import get_synoptic_map
+from .providers.synoptic import get_synoptic_map, get_synoptic_viewport
 from .providers.themes import get_theme, list_themes, save_user_theme
 from .providers.weather import get_station_weather
 from .providers.wx_bundle import build_wx_bundle, generate_wx_bulletins
@@ -152,6 +152,24 @@ async def dashboard(
             "latency_ms": latency_ms,
         },
     }
+
+
+@app.get("/api/synoptic/viewport")
+async def synoptic_viewport(
+    lat_min: float = Query(..., ge=-85.0, le=85.0),
+    lat_max: float = Query(..., ge=-85.0, le=85.0),
+    lon_min: float = Query(..., ge=-360.0, le=360.0),
+    lon_max: float = Query(..., ge=-360.0, le=360.0),
+    zoom: float = Query(default=6.0, ge=1.0, le=20.0),
+) -> dict[str, Any]:
+    """Fetch a high-res 11x13 mesoscale synoptic grid tailored to the current map viewport."""
+    return await get_synoptic_viewport(
+        lat_min=lat_min,
+        lat_max=lat_max,
+        lon_min=lon_min,
+        lon_max=lon_max,
+        zoom=zoom,
+    )
 
 
 @app.get("/api/locations/search")

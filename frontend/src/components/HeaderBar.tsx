@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
+  HelpCircle,
   MapPin,
+  Palette,
   Radio,
   RefreshCw,
   Sliders,
   Tv,
-  Palette,
 } from "lucide-react";
 import { fmtCoords, fmtFreqMHz } from "../api";
 import type {
@@ -40,6 +41,31 @@ interface Props {
   onToggleRfChip: (chip: "pre" | "att" | "atu") => void;
 }
 
+const HOTKEY_HINTS: { key: string; desc: string }[] = [
+  { key: "1", desc: "Weather Station" },
+  { key: "2", desc: "Comms Terminal" },
+  { key: "3", desc: "Space & Prop" },
+  { key: "R", desc: "Force Sync Feeds" },
+  { key: "L", desc: "QTH Locations Modal" },
+  { key: "P", desc: "Local PWS Config" },
+  { key: "X", desc: "X6100 800×480 Sim" },
+  { key: "T", desc: "Cycle X6100 Theme" },
+  { key: "Esc", desc: "Close Open Modal" },
+];
+
+function formatModelLabel(model: string): string {
+  switch (model) {
+    case "best_match":
+      return "BEST MATCH";
+    case "gfs_seamless":
+      return "GFS";
+    case "ecmwf_ifs025":
+      return "ECMWF";
+    default:
+      return (model || "BEST MATCH").toUpperCase();
+  }
+}
+
 export const HeaderBar: React.FC<Props> = ({
   mode,
   setMode,
@@ -64,6 +90,8 @@ export const HeaderBar: React.FC<Props> = ({
   const [now, setNow] = useState(() => new Date());
   const [editingCall, setEditingCall] = useState(false);
   const [callDraft, setCallDraft] = useState(config.callsign);
+  const [showHotkeys, setShowHotkeys] = useState(false);
+  const hotkeyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setCallDraft(config.callsign);
@@ -73,6 +101,24 @@ export const HeaderBar: React.FC<Props> = ({
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (!showHotkeys) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (hotkeyRef.current && !hotkeyRef.current.contains(e.target as Node)) {
+        setShowHotkeys(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowHotkeys(false);
+    };
+    window.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showHotkeys]);
 
   const utcStr = now.toISOString().slice(11, 19) + " UTC";
   let localStr = now.toTimeString().slice(0, 8);
@@ -99,7 +145,10 @@ export const HeaderBar: React.FC<Props> = ({
       : activeStation.signal_profile === "fireball"
       ? 7
       : 8;
-  const sUnit = Math.max(1, Math.min(11, baseS + (rfChips.pre ? 1 : 0) - (rfChips.att ? 2 : 0)));
+  const sUnit = Math.max(
+    1,
+    Math.min(11, baseS + (rfChips.pre ? 1 : 0) - (rfChips.att ? 2 : 0))
+  );
   const sLabel = sUnit > 9 ? `S9+${(sUnit - 9) * 10}` : `S${sUnit}`;
   const dbmNum = sUnit > 9 ? -73 + (sUnit - 9) * 10 : -127 + sUnit * 6;
   const dbm = dbmNum.toFixed(1);
@@ -124,7 +173,7 @@ export const HeaderBar: React.FC<Props> = ({
           <div className="brand-mark">
             <span className="brand-dot" />
             <span>HF-AI SIGNAL LAB</span>
-            <span style={{ color: "var(--text-dim)", fontWeight: 500 }}>
+            <span className="brand-ver" style={{ color: "var(--text-dim)", fontWeight: 500 }}>
               v1.0.0-beta
             </span>
           </div>
@@ -133,18 +182,21 @@ export const HeaderBar: React.FC<Props> = ({
             <button
               className={`mode-tab ${mode === "weather" ? "active" : ""}`}
               onClick={() => setMode("weather")}
+              title="Weather Station View (1)"
             >
               [WEATHER STATION]
             </button>
             <button
               className={`mode-tab ${mode === "comms" ? "active" : ""}`}
               onClick={() => setMode("comms")}
+              title="Comms Terminal View (2)"
             >
               [COMMS TERMINAL]
             </button>
             <button
               className={`mode-tab ${mode === "space" ? "active" : ""}`}
               onClick={() => setMode("space")}
+              title="Space Weather & Propagation View (3)"
             >
               [SPACE &amp; PROP]
             </button>
@@ -156,7 +208,7 @@ export const HeaderBar: React.FC<Props> = ({
             className="chrome-select"
             value={activeTheme.id}
             onChange={(e) => onSelectTheme(e.target.value)}
-            title="Switch OpenX6X00 Theme Pack"
+            title="Switch OpenX6X00 Theme Pack (T to cycle)"
           >
             {themes.map((t) => (
               <option key={t.id} value={t.id}>
@@ -188,7 +240,7 @@ export const HeaderBar: React.FC<Props> = ({
           <button
             className="chrome-btn accent"
             onClick={onOpenX6100Preview}
-            title="Preview Live 800×480 X6100 On-Device Weather UI"
+            title="Preview Live 800×480 X6100 On-Device Weather UI (X)"
           >
             <Tv size={12} />
             X6100 800×480
@@ -197,7 +249,7 @@ export const HeaderBar: React.FC<Props> = ({
           <button
             className="chrome-btn"
             onClick={onOpenPws}
-            title="Configure Local Personal Weather Station (WS-2902 / Ecowitt / Ambient / WU)"
+            title="Configure Local Personal Weather Station (P)"
           >
             <Sliders size={12} />
             PWS {config.pws.enabled ? "●" : ""}
@@ -207,11 +259,41 @@ export const HeaderBar: React.FC<Props> = ({
             className="chrome-btn"
             onClick={onRefresh}
             disabled={loading}
-            title="Refresh All Live Feeds"
+            title="Refresh All Live Feeds (R)"
           >
             <RefreshCw size={12} className={loading ? "spin" : ""} />
             {loading ? "SYNC..." : "SYNC"}
           </button>
+
+          <div
+            ref={hotkeyRef}
+            className="hotkey-wrap"
+            onMouseEnter={() => setShowHotkeys(true)}
+            onMouseLeave={() => setShowHotkeys(false)}
+          >
+            <button
+              className={`chrome-btn hotkey-btn ${showHotkeys ? "accent" : ""}`}
+              onClick={() => setShowHotkeys((v) => !v)}
+              title="Keyboard Shortcuts: 1/2/3 Views · R Sync · L QTH · P PWS · X X6100 · T Theme · Esc Close"
+              aria-label="Keyboard Shortcuts"
+            >
+              <HelpCircle size={12} />
+              <span>?</span>
+            </button>
+            {showHotkeys && (
+              <div className="hotkey-popover" role="tooltip">
+                <div className="hotkey-pop-title">KEYBOARD SHORTCUTS</div>
+                <div className="hotkey-pop-list">
+                  {HOTKEY_HINTS.map((h) => (
+                    <div key={h.key} className="hotkey-pop-row">
+                      <kbd className="kbd-key">{h.key}</kbd>
+                      <span>{h.desc}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -220,7 +302,15 @@ export const HeaderBar: React.FC<Props> = ({
         {/* Zone 1: Rig & VFO */}
         <div className="tele-zone">
           <div className="tele-row">
-            <span style={{ color: "var(--text-dim)", fontSize: 10.5, display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <span
+              style={{
+                color: "var(--text-dim)",
+                fontSize: 10.5,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+              }}
+            >
               <Radio size={11} color="var(--accent)" />
               RIG: {config.radio.rig_model}
             </span>
@@ -298,7 +388,7 @@ export const HeaderBar: React.FC<Props> = ({
             <span
               className="pill info clickable"
               onClick={onOpenLocations}
-              title="Click to switch or add any QTH / City / Maidenhead Grid / ICAO"
+              title="Click to switch or add any QTH / City / Maidenhead Grid / ICAO (L)"
             >
               <MapPin size={11} />
               QTH: {activeLocation.name} · {activeLocation.grid} ·{" "}
@@ -326,7 +416,13 @@ export const HeaderBar: React.FC<Props> = ({
                 autoFocus
                 onChange={(e) => setCallDraft(e.target.value)}
                 onBlur={commitCall}
-                onKeyDown={(e) => e.key === "Enter" && commitCall()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") commitCall();
+                  if (e.key === "Escape") {
+                    setCallDraft(config.callsign);
+                    setEditingCall(false);
+                  }
+                }}
               />
             ) : (
               <span
@@ -343,9 +439,15 @@ export const HeaderBar: React.FC<Props> = ({
                 : "CONNECTING..."}
             </span>
           </div>
-          <div style={{ fontSize: 10, color: "var(--text-mute)" }}>
-            MODEL: {config.forecast_model.toUpperCase()} · THEME:{" "}
-            {activeTheme.name.toUpperCase()}
+          <div className="tele-meta">
+            <span>MODEL:</span>{" "}
+            <strong className="tele-meta-val">
+              {formatModelLabel(config.forecast_model)}
+            </strong>{" "}
+            <span className="tele-meta-sep">·</span> <span>THEME:</span>{" "}
+            <strong className="tele-meta-val">
+              {activeTheme.name.toUpperCase()}
+            </strong>
           </div>
         </div>
       </div>

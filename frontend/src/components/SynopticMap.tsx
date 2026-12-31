@@ -1,11 +1,12 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
-import { LocateFixed, Pause, Play, ZoomIn, ZoomOut } from "lucide-react";
-import { fmtBaro, fmtTemp, fmtWind } from "../api";
+import { LocateFixed, Pause, Play, X, ZoomIn, ZoomOut } from "lucide-react";
+import { api, fmtBaro, fmtTemp, fmtWind } from "../api";
 import type {
   DashboardPayload,
   MapLayerFlags,
   SavedLocation,
+  SynopticPayload,
   UnitSystem,
 } from "../types";
 
@@ -22,6 +23,139 @@ interface HoverInfo {
   y: number;
   title: string;
   lines: string[];
+}
+
+interface ProbeCoords {
+  lat: number;
+  lon: number;
+}
+
+const DEFAULT_NEXRAD_HD_URL =
+  "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png";
+
+const ZOOM_PRESETS = [
+  { label: "REG", zoom: 4.1 },
+  { label: "STATE", zoom: 6.8 },
+  { label: "LOCAL", zoom: 10.5 },
+  { label: "STREET", zoom: 14.5 },
+] as const;
+
+const BARB_MIN_SPACING_PX = 34;
+const METAR_MIN_DX_PX = 64;
+const METAR_MIN_DY_PX = 18;
+const COMPASS_16 = [
+  "N",
+  "NNE",
+  "NE",
+  "ENE",
+  "E",
+  "ESE",
+  "SE",
+  "SSE",
+  "S",
+  "SSW",
+  "SW",
+  "WSW",
+  "W",
+  "WNW",
+  "NW",
+  "NNW",
+];
+
+function latLonToMaidenhead6(lat: number, lon: number): string {
+  const clat = Math.max(-89.9999, Math.min(89.9999, lat));
+  const clon = ((((lon + 180) % 360) + 360) % 360) - 180;
+  const adjLon = clon + 180;
+  const adjLat = clat + 90;
+
+  const fieldLon = Math.floor(adjLon / 20);
+  const fieldLat = Math.floor(adjLat / 10);
+  const remLon = adjLon - fieldLon * 20;
+  const remLat = adjLat - fieldLat * 10;
+
+  const sqLon = Math.floor(remLon / 2);
+  const sqLat = Math.floor(remLat);
+  const subLon = Math.max(0, Math.min(23, Math.floor((remLon - sqLon * 2) * 12)));
+  const subLat = Math.max(0, Math.min(23, Math.floor((remLat - sqLat) * 24)));
+
+  return (
+    String.fromCharCode(65 + fieldLon) +
+    String.fromCharCode(65 + fieldLat) +
+    String(sqLon) +
+    String(sqLat) +
+    String.fromCharCode(97 + subLon) +
+    String.fromCharCode(97 + subLat)
+  );
+}
+
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371.0088;
+  const p1 = (lat1 * Math.PI) / 180;
+  const p2 = (lat2 * Math.PI) / 180;
+  const dp = ((lat2 - lat1) * Math.PI) / 180;
+  const dl = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dp / 2) * Math.sin(dp / 2) +
+    Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+function initialBearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const p1 = (lat1 * Math.PI) / 180;
+  const p2 = (lat2 * Math.PI) / 180;
+  const dl = ((lon2 - lon1) * Math.PI) / 180;
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+function bearingToCard(deg: number): string {
+  return COMPASS_16[Math.round(deg / 22.5) % 16];
+}
+
+function fmtPreciseCoords(lat: number, lon: number): string {
+  const normLon = ((((lon + 180) % 360) + 360) % 360) - 180;
+  const ns = lat >= 0 ? "N" : "S";
+  const ew = normLon >= 0 ? "E" : "W";
+  return `${Math.abs(lat).toFixed(4)}°${ns}, ${Math.abs(normLon).toFixed(4)}°${ew}`;
+}
+
+function chooseIsobarStep(latSpan: number, lonSpan: number): number {
+  const span = Math.max(latSpan, lonSpan);
+  if (span > 16) return 4;
+  if (span >= 6) return 2;
+  return 1;
+}
+
+function boundsOverlapConus(north: number, south: number, west: number, east: number): boolean {
+  const wNorm = ((((west + 180) % 360) + 360) % 360) - 180;
+  const eNorm = ((((east + 180) % 360) + 360) % 360) - 180;
+  const latOk = north >= 16 && south <= 58;
+  if (!latOk) return false;
+  if (east - west >= 180) return true;
+  if (wNorm <= eNorm) {
+    return eNorm >= -134 && wNorm <= -58;
+  }
+  return wNorm <= -58 || eNorm >= -134;
+}
+
+function isSignificantlyOutside(
+  latMin: number,
+  latMax: number,
+  lonMin: number,
+  lonMax: number,
+  ref: { lat_min: number; lat_max: number; lon_min: number; lon_max: number }
+): boolean {
+  const refLatSpan = Math.max(0.5, ref.lat_max - ref.lat_min);
+  const refLonSpan = Math.max(0.5, ref.lon_max - ref.lon_min);
+  const latPad = refLatSpan * 0.12;
+  const lonPad = refLonSpan * 0.12;
+  return (
+    latMin < ref.lat_min - latPad ||
+    latMax > ref.lat_max + latPad ||
+    lonMin < ref.lon_min - lonPad ||
+    lonMax > ref.lon_max + lonPad
+  );
 }
 
 function drawWindBarb(
@@ -104,19 +238,37 @@ export const SynopticMap: React.FC<Props> = ({
   const mapDivRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const vpTimerRef = useRef<number | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const lastVpKeyRef = useRef<string>("");
+  const drawnBarbsRef = useRef<{ x: number; y: number; barb: SynopticPayload["wind_barbs"][number] }[]>([]);
+  const drawnMetarsRef = useRef<{ x: number; y: number; metar: SynopticPayload["metar_pins"][number] }[]>([]);
+
   const [mapReady, setMapReady] = useState(false);
   const [looping, setLooping] = useState(false);
   const [radarIdx, setRadarIdx] = useState(0);
   const [hover, setHover] = useState<HoverInfo | null>(null);
+  const [probe, setProbe] = useState<ProbeCoords | null>(null);
+  const [zoomReadout, setZoomReadout] = useState(4.1);
+  const [radarHdMode, setRadarHdMode] = useState(false);
+  const [viewportSynoptic, setViewportSynoptic] = useState<SynopticPayload | null>(null);
+  const [mesoLoading, setMesoLoading] = useState(false);
 
-  const synoptic = dashboard?.synoptic ?? null;
+  const dashboardSynoptic = dashboard?.synoptic ?? null;
+  const synoptic = viewportSynoptic ?? dashboardSynoptic;
   const radarFrames = synoptic?.rainviewer?.radar ?? [];
   const satFrames = synoptic?.rainviewer?.satellite ?? [];
+  const nexradHdUrl = synoptic?.rainviewer?.nexrad_hd_tile_url || DEFAULT_NEXRAD_HD_URL;
+  const isMesoActive = viewportSynoptic !== null;
+
+  const dashboardSynRef = useRef<SynopticPayload | null>(dashboardSynoptic);
+  const vpSynRef = useRef<SynopticPayload | null>(viewportSynoptic);
+  dashboardSynRef.current = dashboardSynoptic;
+  vpSynRef.current = viewportSynoptic;
 
   // Keep latest frame selected when frames refresh and not looping
   useEffect(() => {
     if (radarFrames.length > 0 && !looping) {
-      // Latest "past" frame (before nowcast)
       const pastCount = radarFrames.filter((f) => f.kind === "past").length;
       setRadarIdx(Math.max(0, pastCount - 1));
     }
@@ -131,7 +283,7 @@ export const SynopticMap: React.FC<Props> = ({
     return () => window.clearInterval(id);
   }, [looping, radarFrames.length]);
 
-  // Initialize MapLibre GL with dark cartographic raster basemap
+  // Initialize MapLibre GL with deep zoom (z18) and proper raster maxzoom for crisp overzooming
   useEffect(() => {
     if (!mapDivRef.current || mapRef.current) return;
     const map = new maplibregl.Map({
@@ -145,7 +297,8 @@ export const SynopticMap: React.FC<Props> = ({
               "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
             ],
             tileSize: 256,
-            attribution: "© Esri · NOAA · Open-Meteo · RainViewer",
+            maxzoom: 16,
+            attribution: "© Esri · NOAA · IEM NEXRAD · Open-Meteo · RainViewer",
           },
           "esri-dark-ref": {
             type: "raster",
@@ -153,6 +306,7 @@ export const SynopticMap: React.FC<Props> = ({
               "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
             ],
             tileSize: 256,
+            maxzoom: 16,
           },
         },
         layers: [
@@ -184,7 +338,7 @@ export const SynopticMap: React.FC<Props> = ({
       center: [location.lon, location.lat],
       zoom: 4.1,
       minZoom: 2,
-      maxZoom: 12,
+      maxZoom: 18,
       preserveDrawingBuffer: true,
       attributionControl: { compact: true },
     });
@@ -194,22 +348,144 @@ export const SynopticMap: React.FC<Props> = ({
       setMapReady(true);
     });
 
+    map.on("click", (e) => {
+      setProbe({ lat: e.lngLat.lat, lon: e.lngLat.lng });
+    });
+
     mapRef.current = map;
     return () => {
+      if (vpTimerRef.current !== null) {
+        window.clearTimeout(vpTimerRef.current);
+        vpTimerRef.current = null;
+      }
+      abortRef.current?.abort();
+      abortRef.current = null;
       map.remove();
       mapRef.current = null;
       setMapReady(false);
     };
   }, []);
 
-  // Fly smoothly when active QTH changes
+  // Fly smoothly and reset viewport mesoscale override when active QTH changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
+    if (vpTimerRef.current !== null) {
+      window.clearTimeout(vpTimerRef.current);
+      vpTimerRef.current = null;
+    }
+    abortRef.current?.abort();
+    abortRef.current = null;
+    lastVpKeyRef.current = "";
+    setMesoLoading(false);
+    setViewportSynoptic(null);
+    setProbe(null);
     map.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: 700 });
   }, [location.id, location.lat, location.lon, mapReady]);
 
-  // Sync RainViewer Radar + GOES IR Satellite raster layers
+  // Debounced (550ms) viewport mesoscale re-gridding + zoom/NEXRAD mode tracking on moveend
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+
+    const handleMoveEnd = () => {
+      const bnd = map.getBounds();
+      const zoom = map.getZoom();
+      const latMin = Math.max(-78, bnd.getSouth());
+      const latMax = Math.min(78, bnd.getNorth());
+      const lonMin = bnd.getWest();
+      const lonMax = bnd.getEast();
+      const latSpan = Math.max(0.01, latMax - latMin);
+      const lonSpan = Math.max(0.01, lonMax - lonMin);
+
+      const zRounded = Math.round(zoom * 10) / 10;
+      setZoomReadout((prev) => (prev === zRounded ? prev : zRounded));
+      setRadarHdMode(zoom >= 6.5 && boundsOverlapConus(latMax, latMin, lonMin, lonMax));
+
+      if (vpTimerRef.current !== null) {
+        window.clearTimeout(vpTimerRef.current);
+        vpTimerRef.current = null;
+      }
+
+      const baseSyn = dashboardSynRef.current;
+      const curSyn = vpSynRef.current ?? baseSyn;
+      const outsideBase = baseSyn
+        ? isSignificantlyOutside(latMin, latMax, lonMin, lonMax, baseSyn.bounds)
+        : false;
+      const outsideCur = curSyn
+        ? isSignificantlyOutside(latMin, latMax, lonMin, lonMax, curSyn.bounds)
+        : true;
+
+      if (zoom < 5.5 && !outsideBase) {
+        if (vpSynRef.current) {
+          abortRef.current?.abort();
+          abortRef.current = null;
+          setMesoLoading(false);
+          setViewportSynoptic(null);
+          lastVpKeyRef.current = "";
+        }
+        return;
+      }
+
+      const shouldFetch = zoom >= 5.5 || (zoom >= 3.0 && outsideCur);
+      if (!shouldFetch) return;
+
+      const step = chooseIsobarStep(latSpan, lonSpan);
+      const refSpan = Math.max(latSpan, lonSpan);
+      const quant = refSpan > 16 ? 1.0 : refSpan >= 6 ? 0.5 : refSpan >= 2 ? 0.2 : 0.1;
+      const q = (v: number) => (Math.round(v / quant) * quant).toFixed(2);
+      const key = `${q(latMin)}:${q(latMax)}:${q(lonMin)}:${q(lonMax)}:${step}`;
+
+      if (key === lastVpKeyRef.current && vpSynRef.current) return;
+      if (
+        vpSynRef.current &&
+        vpSynRef.current.isobar_step_hpa === step &&
+        !outsideCur &&
+        refSpan >= 0.6
+      ) {
+        const curLatSpan = curSyn ? curSyn.bounds.lat_max - curSyn.bounds.lat_min : 999;
+        if (latSpan > curLatSpan * 0.62) return;
+      }
+
+      vpTimerRef.current = window.setTimeout(() => {
+        abortRef.current?.abort();
+        const ctrl = new AbortController();
+        abortRef.current = ctrl;
+        setMesoLoading(true);
+        api
+          .synopticViewport(latMin, latMax, lonMin, lonMax, zoom, ctrl.signal)
+          .then((data) => {
+            if (ctrl.signal.aborted) return;
+            lastVpKeyRef.current = key;
+            setViewportSynoptic(data);
+          })
+          .catch((err) => {
+            if ((err as { name?: string })?.name === "AbortError") return;
+          })
+          .finally(() => {
+            if (abortRef.current === ctrl) {
+              abortRef.current = null;
+              setMesoLoading(false);
+            }
+          });
+      }, 550);
+    };
+
+    const handleZoomLive = () => {
+      const zRounded = Math.round(map.getZoom() * 10) / 10;
+      setZoomReadout((prev) => (prev === zRounded ? prev : zRounded));
+    };
+
+    handleMoveEnd();
+    map.on("moveend", handleMoveEnd);
+    map.on("zoom", handleZoomLive);
+    return () => {
+      map.off("moveend", handleMoveEnd);
+      map.off("zoom", handleZoomLive);
+    };
+  }, [mapReady]);
+
+  // Sync RainViewer Radar + IEM NEXRAD HD + GOES IR Satellite raster layers (below reference labels)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -219,28 +495,39 @@ export const SynopticMap: React.FC<Props> = ({
       if (map.getSource(id)) map.removeSource(id);
     };
 
-    // GOES IR Satellite layer
+    const beforeId = map.getLayer("esri-dark-ref-layer") ? "esri-dark-ref-layer" : undefined;
+
+    removeIf("nexrad-hd-layer");
+    removeIf("radar-layer");
     removeIf("sat-ir-layer");
+
+    // 1. GOES IR Satellite layer (IEM GOES-IR maxzoom 8; RainViewer IR maxzoom 7)
     if (layers.sat_ir && satFrames.length > 0) {
       const satUrl = satFrames[satFrames.length - 1].tile_url;
+      const isIemSat = satUrl.includes("iem.") || satUrl.includes("mesonet.");
       map.addSource("sat-ir-layer", {
         type: "raster",
         tiles: [satUrl],
         tileSize: 256,
+        maxzoom: isIemSat ? 8 : 7,
       });
-      map.addLayer({
-        id: "sat-ir-layer",
-        type: "raster",
-        source: "sat-ir-layer",
-        paint: {
-          "raster-opacity": 0.42,
-          "raster-saturation": -0.5,
+      map.addLayer(
+        {
+          id: "sat-ir-layer",
+          type: "raster",
+          source: "sat-ir-layer",
+          paint: {
+            "raster-opacity": 0.42,
+            "raster-saturation": -0.5,
+          },
         },
-      });
+        beforeId
+      );
     }
 
-    // RainViewer Radar layer
-    removeIf("radar-layer");
+    const useNexradHd = layers.radar && !looping && radarHdMode;
+
+    // 2. RainViewer Global Radar layer (maxzoom 7, smooth overzooming & loop playback)
     if (layers.radar && radarFrames.length > 0) {
       const frame = radarFrames[Math.min(radarIdx, radarFrames.length - 1)];
       if (frame) {
@@ -248,18 +535,53 @@ export const SynopticMap: React.FC<Props> = ({
           type: "raster",
           tiles: [frame.tile_url],
           tileSize: 256,
+          maxzoom: 7,
         });
-        map.addLayer({
-          id: "radar-layer",
-          type: "raster",
-          source: "radar-layer",
-          paint: {
-            "raster-opacity": 0.62,
+        map.addLayer(
+          {
+            id: "radar-layer",
+            type: "raster",
+            source: "radar-layer",
+            paint: {
+              "raster-opacity": useNexradHd ? 0.32 : 0.62,
+            },
           },
-        });
+          beforeId
+        );
       }
     }
-  }, [mapReady, layers.radar, layers.sat_ir, radarIdx, radarFrames, satFrames]);
+
+    // 3. IEM NEXRAD HD layer over North America when zoomed in (maxzoom 12, overzooms to z18)
+    if (useNexradHd) {
+      map.addSource("nexrad-hd-layer", {
+        type: "raster",
+        tiles: [nexradHdUrl],
+        tileSize: 256,
+        maxzoom: 12,
+      });
+      map.addLayer(
+        {
+          id: "nexrad-hd-layer",
+          type: "raster",
+          source: "nexrad-hd-layer",
+          paint: {
+            "raster-opacity": 0.68,
+          },
+        },
+        beforeId
+      );
+    }
+  }, [
+    mapReady,
+    layers.radar,
+    layers.sat_ir,
+    radarIdx,
+    radarFrames,
+    satFrames,
+    looping,
+    radarHdMode,
+    nexradHdUrl,
+  ]);
 
   // Synchronized High-DPI Meteorological Canvas Overlay
   const renderOverlay = useCallback(() => {
@@ -287,18 +609,23 @@ export const SynopticMap: React.FC<Props> = ({
     const warnColor = cs.getPropertyValue("--warn").trim() || "#f59e0b";
     const errColor = cs.getPropertyValue("--err").trim() || "#f85149";
 
-    // 0. Subtle Tactical Lat/Lon Graticule (always visible, even offline)
+    const zoom = map.getZoom();
+
+    // 0. Zoom-adaptive Tactical Lat/Lon Graticule
     ctx.save();
     ctx.strokeStyle = "rgba(130, 165, 205, 0.11)";
     ctx.fillStyle = "rgba(130, 165, 205, 0.36)";
     ctx.lineWidth = 0.8;
     ctx.font = '500 9px "JetBrains Mono", monospace';
     const bnd = map.getBounds();
-    const latStart = Math.floor(bnd.getSouth() / 5) * 5;
-    const latEnd = Math.ceil(bnd.getNorth() / 5) * 5;
-    const lonStart = Math.floor(bnd.getWest() / 5) * 5;
-    const lonEnd = Math.ceil(bnd.getEast() / 5) * 5;
-    for (let lt = latStart; lt <= latEnd; lt += 5) {
+    const gratStep =
+      zoom >= 13 ? 0.01 : zoom >= 10.5 ? 0.05 : zoom >= 8.5 ? 0.25 : zoom >= 6.5 ? 1 : zoom >= 5.2 ? 2 : 5;
+    const gratDec = gratStep < 0.05 ? 2 : gratStep < 1 ? 2 : 0;
+    const latStart = Math.floor(bnd.getSouth() / gratStep) * gratStep;
+    const latEnd = Math.ceil(bnd.getNorth() / gratStep) * gratStep;
+    const lonStart = Math.floor(bnd.getWest() / gratStep) * gratStep;
+    const lonEnd = Math.ceil(bnd.getEast() / gratStep) * gratStep;
+    for (let lt = latStart; lt <= latEnd + 1e-6; lt += gratStep) {
       if (lt < -80 || lt > 80) continue;
       const p0 = map.project([bnd.getWest(), lt]);
       const p1 = map.project([bnd.getEast(), lt]);
@@ -306,9 +633,11 @@ export const SynopticMap: React.FC<Props> = ({
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
       ctx.stroke();
-      ctx.fillText(`${Math.abs(lt)}°${lt >= 0 ? "N" : "S"}`, 6, p0.y - 3);
+      if (p0.y > 42 && p0.y < rect.height - 46) {
+        ctx.fillText(`${Math.abs(lt).toFixed(gratDec)}°${lt >= 0 ? "N" : "S"}`, 6, p0.y - 3);
+      }
     }
-    for (let ln = lonStart; ln <= lonEnd; ln += 5) {
+    for (let ln = lonStart; ln <= lonEnd + 1e-6; ln += gratStep) {
       const p0 = map.project([ln, Math.max(-80, bnd.getSouth())]);
       const p1 = map.project([ln, Math.min(80, bnd.getNorth())]);
       ctx.beginPath();
@@ -317,6 +646,9 @@ export const SynopticMap: React.FC<Props> = ({
       ctx.stroke();
     }
     ctx.restore();
+
+    const drawnBarbs: { x: number; y: number; barb: SynopticPayload["wind_barbs"][number] }[] = [];
+    const drawnMetars: { x: number; y: number; metar: SynopticPayload["metar_pins"][number] }[] = [];
 
     if (synoptic) {
       // 1. Solar Grayline Terminator & Night Veil
@@ -346,22 +678,31 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.restore();
       }
 
-      // 2. Real MSLP Isobars + Inline Pressure Labels
+      // 2. Smooth Upsampled MSLP Isobars + Non-overlapping Inline Pressure Labels
       if (layers.isobars && synoptic.isobars?.length) {
         ctx.save();
         ctx.font = '700 10px "JetBrains Mono", monospace';
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
+        const labelPts: { x: number; y: number }[] = [];
+        const step = synoptic.isobar_step_hpa ?? 4;
 
         for (const iso of synoptic.isobars) {
           const isLow = iso.hpa <= 1004;
           const isHigh = iso.hpa >= 1024;
+          const isMajor = step >= 4 ? iso.hpa % 8 === 0 : iso.hpa % 4 === 0;
           ctx.strokeStyle = isLow
-            ? "rgba(248, 81, 73, 0.72)"
+            ? isMajor
+              ? "rgba(248, 81, 73, 0.80)"
+              : "rgba(248, 81, 73, 0.50)"
             : isHigh
-            ? "rgba(88, 166, 255, 0.78)"
-            : "rgba(148, 184, 218, 0.56)";
-          ctx.lineWidth = iso.hpa % 8 === 0 ? 1.6 : 1.05;
+            ? isMajor
+              ? "rgba(88, 166, 255, 0.84)"
+              : "rgba(88, 166, 255, 0.54)"
+            : isMajor
+            ? "rgba(148, 184, 218, 0.68)"
+            : "rgba(148, 184, 218, 0.40)";
+          ctx.lineWidth = isMajor ? 1.55 : 0.95;
 
           for (const line of iso.lines) {
             if (line.length < 2) continue;
@@ -373,17 +714,18 @@ export const SynopticMap: React.FC<Props> = ({
             });
             ctx.stroke();
 
-            // Inline numeric contour pill at midpoint
             const mid = pts[Math.floor(pts.length / 2)];
             if (
               mid.x > 30 &&
               mid.x < rect.width - 30 &&
-              mid.y > 35 &&
-              mid.y < rect.height - 45
+              mid.y > 42 &&
+              mid.y < rect.height - 48 &&
+              !labelPts.some((lp) => Math.abs(lp.x - mid.x) < 42 && Math.abs(lp.y - mid.y) < 18)
             ) {
+              labelPts.push({ x: mid.x, y: mid.y });
               const label = `${iso.hpa}`;
               const tw = ctx.measureText(label).width + 8;
-              ctx.fillStyle = "rgba(11, 14, 20, 0.82)";
+              ctx.fillStyle = "rgba(11, 14, 20, 0.84)";
               ctx.fillRect(mid.x - tw / 2, mid.y - 7, tw, 14);
               ctx.fillStyle = isLow ? errColor : isHigh ? accent : "#b8d0e8";
               ctx.fillText(label, mid.x, mid.y + 0.5);
@@ -393,7 +735,7 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.restore();
       }
 
-      // 3. Real Baroclinic Thermal Fronts (Cold = Blue Triangles, Warm = Red Semicircles)
+      // 3. Real Baroclinic Thermal Fronts
       if (layers.fronts && synoptic.fronts?.length) {
         ctx.save();
         for (const front of synoptic.fronts) {
@@ -407,7 +749,6 @@ export const SynopticMap: React.FC<Props> = ({
           pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
           ctx.stroke();
 
-          // Draw meteorological pips along front segments
           for (let i = 0; i < pts.length - 1; i++) {
             const p0 = pts[i];
             const p1 = pts[i + 1];
@@ -435,12 +776,24 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.restore();
       }
 
-      // 4. Real WMO Wind Barbs
+      // 4. Zoom-adaptive Screen-Space Decluttered WMO Wind Barbs (min 34px spacing)
       if (layers.wind_barbs && synoptic.wind_barbs?.length) {
+        const minDistSq = BARB_MIN_SPACING_PX * BARB_MIN_SPACING_PX;
         for (const b of synoptic.wind_barbs) {
           const p = map.project([b.lon, b.lat]);
-          if (p.x < 12 || p.x > rect.width - 12 || p.y < 36 || p.y > rect.height - 42)
+          if (p.x < 12 || p.x > rect.width - 12 || p.y < 42 || p.y > rect.height - 46)
             continue;
+          let collides = false;
+          for (const prev of drawnBarbs) {
+            const dx = p.x - prev.x;
+            const dy = p.y - prev.y;
+            if (dx * dx + dy * dy < minDistSq) {
+              collides = true;
+              break;
+            }
+          }
+          if (collides) continue;
+          drawnBarbs.push({ x: p.x, y: p.y, barb: b });
           const c =
             b.speed_kt >= 25
               ? warnColor
@@ -458,10 +811,9 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.textBaseline = "middle";
         for (const c of synoptic.centers) {
           const p = map.project([c.lon, c.lat]);
-          if (p.x < 10 || p.x > rect.width - 10 || p.y < 30 || p.y > rect.height - 35)
+          if (p.x < 10 || p.x > rect.width - 10 || p.y < 40 || p.y > rect.height - 42)
             continue;
           const col = c.type === "H" ? "#38bdf8" : "#f85149";
-          // Subtle glow halo
           ctx.fillStyle = "rgba(8, 12, 18, 0.78)";
           ctx.beginPath();
           ctx.arc(p.x, p.y, 17, 0, Math.PI * 2);
@@ -481,14 +833,24 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.restore();
       }
 
-      // 6. Regional Live METAR Station Pins
+      // 6. Zoom-adaptive Screen-Space Decluttered Live METAR Station Pins
       if (layers.metar_pins && synoptic.metar_pins?.length) {
         ctx.save();
         ctx.font = '600 9.5px "JetBrains Mono", monospace';
         for (const m of synoptic.metar_pins) {
           const p = map.project([m.lon, m.lat]);
-          if (p.x < 14 || p.x > rect.width - 14 || p.y < 36 || p.y > rect.height - 42)
+          if (p.x < 14 || p.x > rect.width - 48 || p.y < 42 || p.y > rect.height - 46)
             continue;
+          if (
+            drawnMetars.some(
+              (prev) =>
+                Math.abs(prev.x - p.x) < METAR_MIN_DX_PX &&
+                Math.abs(prev.y - p.y) < METAR_MIN_DY_PX
+            )
+          ) {
+            continue;
+          }
+          drawnMetars.push({ x: p.x, y: p.y, metar: m });
           const col =
             m.flt_cat === "LIFR"
               ? "#e879f9"
@@ -513,14 +875,51 @@ export const SynopticMap: React.FC<Props> = ({
               : m.temp_c != null
               ? `${Math.round(m.temp_c)}°`
               : "";
-          ctx.fillStyle = "rgba(220, 234, 248, 0.85)";
-          ctx.fillText(`${m.icao} ${tStr}`, p.x + 6, p.y + 3);
+          const label = `${m.icao} ${tStr}`;
+          const tw = ctx.measureText(label).width;
+          ctx.fillStyle = "rgba(8, 12, 18, 0.72)";
+          ctx.fillRect(p.x + 4, p.y - 6, tw + 4, 12);
+          ctx.fillStyle = "rgba(220, 234, 248, 0.92)";
+          ctx.fillText(label, p.x + 6, p.y + 3);
         }
         ctx.restore();
       }
     }
 
-    // 7. Active QTH Target Reticle
+    drawnBarbsRef.current = drawnBarbs;
+    drawnMetarsRef.current = drawnMetars;
+
+    // 7. Click Probe Reticle (if active)
+    if (probe) {
+      const pp = map.project([probe.lon, probe.lat]);
+      if (pp.x > -20 && pp.x < rect.width + 20 && pp.y > -20 && pp.y < rect.height + 20) {
+        ctx.save();
+        ctx.strokeStyle = warnColor;
+        ctx.fillStyle = warnColor;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(pp.x, pp.y, 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(pp.x - 14, pp.y);
+        ctx.lineTo(pp.x - 4, pp.y);
+        ctx.moveTo(pp.x + 4, pp.y);
+        ctx.lineTo(pp.x + 14, pp.y);
+        ctx.moveTo(pp.x, pp.y - 14);
+        ctx.lineTo(pp.x, pp.y - 4);
+        ctx.moveTo(pp.x, pp.y + 4);
+        ctx.lineTo(pp.x, pp.y + 14);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(pp.x, pp.y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 8. Active QTH Target Reticle
     const q = map.project([location.lon, location.lat]);
     ctx.save();
     ctx.strokeStyle = okColor;
@@ -543,7 +942,6 @@ export const SynopticMap: React.FC<Props> = ({
     ctx.arc(q.x, q.y, 3.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Label tag next to QTH
     const tag = `${location.grid} · ${location.icao || location.name.split(",")[0]}`;
     ctx.font = '700 10.5px "JetBrains Mono", monospace';
     const tw = ctx.measureText(tag).width + 10;
@@ -555,7 +953,7 @@ export const SynopticMap: React.FC<Props> = ({
     ctx.fillStyle = okColor;
     ctx.fillText(tag, q.x + 19, q.y + 3.5);
     ctx.restore();
-  }, [location, synoptic, layers, units]);
+  }, [location, synoptic, layers, units, probe]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -582,18 +980,17 @@ export const SynopticMap: React.FC<Props> = ({
     };
   }, [mapReady, renderOverlay]);
 
-  // Interactive hover probe for METAR pins & wind grid points
+  // Interactive hover probe against drawn (decluttered) METAR pins & wind barbs
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const map = mapRef.current;
-    if (!map || !synoptic) return;
+    if (!synoptic) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
 
     if (layers.metar_pins) {
-      for (const m of synoptic.metar_pins) {
-        const p = map.project([m.lon, m.lat]);
-        if (Math.hypot(p.x - mx, p.y - my) < 12) {
+      for (const entry of drawnMetarsRef.current) {
+        if (Math.hypot(entry.x - mx, entry.y - my) < 12) {
+          const m = entry.metar;
           setHover({
             x: mx,
             y: my,
@@ -609,13 +1006,13 @@ export const SynopticMap: React.FC<Props> = ({
     }
 
     if (layers.wind_barbs) {
-      for (const b of synoptic.wind_barbs) {
-        const p = map.project([b.lon, b.lat]);
-        if (Math.hypot(p.x - mx, p.y - my) < 12) {
+      for (const entry of drawnBarbsRef.current) {
+        if (Math.hypot(entry.x - mx, entry.y - my) < 12) {
+          const b = entry.barb;
           setHover({
             x: mx,
             y: my,
-            title: `Synoptic Grid ${b.lat.toFixed(1)}°, ${b.lon.toFixed(1)}°`,
+            title: `Synoptic Grid ${b.lat.toFixed(2)}°, ${b.lon.toFixed(2)}°`,
             lines: [
               `MSLP: ${b.pressure_hpa} hPa · Temp: ${fmtTemp(b.temp_f, b.temp_c, units)}`,
               `10m Wind: ${b.dir_deg}° @ ${b.speed_kt} kt`,
@@ -628,6 +1025,35 @@ export const SynopticMap: React.FC<Props> = ({
     setHover(null);
   };
 
+  // Click-anywhere probe readout derived from active QTH + nearest synoptic grid point
+  const probeReadout = useMemo(() => {
+    if (!probe) return null;
+    const grid = latLonToMaidenhead6(probe.lat, probe.lon);
+    const distKm = haversineKm(location.lat, location.lon, probe.lat, probe.lon);
+    const distMi = distKm * 0.621371;
+    const bearingDeg = initialBearingDeg(location.lat, location.lon, probe.lat, probe.lon);
+    const bearingCard = bearingToCard(bearingDeg);
+
+    let nearest: { barb: SynopticPayload["wind_barbs"][number]; km: number } | null = null;
+    if (synoptic?.wind_barbs?.length) {
+      for (const b of synoptic.wind_barbs) {
+        const d = haversineKm(probe.lat, probe.lon, b.lat, b.lon);
+        if (!nearest || d < nearest.km) {
+          nearest = { barb: b, km: d };
+        }
+      }
+    }
+    return {
+      coords: fmtPreciseCoords(probe.lat, probe.lon),
+      grid,
+      distKm,
+      distMi,
+      bearingDeg: Math.round(bearingDeg),
+      bearingCard,
+      nearest,
+    };
+  }, [probe, location.lat, location.lon, synoptic]);
+
   const cur = dashboard?.weather.current;
   const metrics = dashboard?.wx_bundle.metrics;
   const activeRadarFrame = radarFrames[Math.min(radarIdx, Math.max(0, radarFrames.length - 1))];
@@ -637,11 +1063,42 @@ export const SynopticMap: React.FC<Props> = ({
       (activeRadarFrame.kind === "nowcast" ? " FCST" : "")
     : "";
 
+  const activePreset = ZOOM_PRESETS.reduce(
+    (best, p) => (Math.abs(p.zoom - zoomReadout) < Math.abs(best.zoom - zoomReadout) ? p : best),
+    ZOOM_PRESETS[0]
+  );
+
+  const gridBadgeText = synoptic
+    ? mesoLoading
+      ? "UPDATING MESO..."
+      : isMesoActive
+      ? `MESO GRID · ${synoptic.grid_points ?? 143}-PT · ${synoptic.isobar_step_hpa ?? 2} hPa`
+      : `HD ${synoptic.grid_points ?? 221}-PT · ${synoptic.isobar_step_hpa ?? 4} hPa`
+    : "LOADING GRID...";
+
   return (
     <div className="panel" style={{ flex: 1.55 }}>
-      <div className="panel-head">
-        <span>SYNOPTIC WEATHER CHART &amp; LIVE WIND / RADAR FIELD</span>
-        <span style={{ color: "var(--text-dim)", fontWeight: 500 }}>
+      <div className="panel-head" style={{ gap: 8 }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+          <span>SYNOPTIC WEATHER CHART &amp; LIVE WIND / RADAR FIELD</span>
+          <span
+            style={{
+              fontSize: 9.5,
+              fontWeight: 700,
+              padding: "1px 6px",
+              borderRadius: "var(--radius-btn)",
+              border: `1px solid ${
+                mesoLoading ? "var(--warn)" : isMesoActive ? "var(--ok)" : "var(--accent)"
+              }`,
+              color: mesoLoading ? "var(--warn)" : isMesoActive ? "var(--ok)" : "var(--accent)",
+              background: "rgba(11, 14, 20, 0.75)",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {gridBadgeText}
+          </span>
+        </span>
+        <span style={{ color: "var(--text-dim)", fontWeight: 500, whiteSpace: "nowrap" }}>
           {synoptic
             ? `MSLP ${synoptic.pressure_range.min_hpa}–${synoptic.pressure_range.max_hpa} hPa · ${synoptic.isobars.length} ISOBARS · ${synoptic.centers.length} H/L`
             : "LOADING SYNOPTIC GRID..."}
@@ -656,14 +1113,14 @@ export const SynopticMap: React.FC<Props> = ({
         <div ref={mapDivRef} style={{ width: "100%", height: "100%" }} />
         <canvas ref={canvasRef} className="map-canvas-overlay" />
 
-        {/* Top Bracket Layer Controls */}
-        <div className="map-overlay-top">
-          <div className="bracket-bar">
+        {/* Top Bracket Layer Controls & Zoom Presets */}
+        <div className="map-overlay-top" style={{ flexWrap: "wrap" }}>
+          <div className="bracket-bar" style={{ flexWrap: "wrap" }}>
             <button
               className={`bracket-btn ${layers.radar ? "ok-active" : ""}`}
               onClick={() => onToggleLayer("radar")}
             >
-              [Radar]
+              [{layers.radar && !looping && radarHdMode ? "Radar HD" : "Radar"}]
             </button>
             <button
               className={`bracket-btn ${layers.isobars ? "active" : ""}`}
@@ -713,7 +1170,39 @@ export const SynopticMap: React.FC<Props> = ({
             )}
           </div>
 
-          <div className="bracket-bar">
+          <div className="bracket-bar" style={{ alignItems: "center", flexWrap: "wrap" }}>
+            {ZOOM_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                className={`bracket-btn ${
+                  Math.abs(activePreset.zoom - preset.zoom) < 0.01 &&
+                  Math.abs(zoomReadout - preset.zoom) < 1.2
+                    ? "active"
+                    : ""
+                }`}
+                onClick={() => mapRef.current?.easeTo({ zoom: preset.zoom, duration: 550 })}
+                title={`Zoom to ${preset.label} (z${preset.zoom})`}
+              >
+                [{preset.label}]
+              </button>
+            ))}
+            <span
+              style={{
+                fontFamily: "var(--font-mono)",
+                fontSize: 10,
+                fontWeight: 700,
+                color: "var(--text-soft)",
+                background: "rgba(11, 14, 20, 0.85)",
+                border: "1px solid var(--border)",
+                borderRadius: "var(--radius-btn)",
+                padding: "2px 5px",
+                minWidth: 36,
+                textAlign: "center",
+              }}
+              title="Current Map Zoom Level (max z18)"
+            >
+              z{zoomReadout.toFixed(1)}
+            </span>
             <button
               className="bracket-btn"
               onClick={() => mapRef.current?.zoomIn()}
@@ -733,7 +1222,7 @@ export const SynopticMap: React.FC<Props> = ({
               onClick={() =>
                 mapRef.current?.easeTo({
                   center: [location.lon, location.lat],
-                  zoom: 4.7,
+                  zoom: 4.1,
                   duration: 500,
                 })
               }
@@ -764,7 +1253,84 @@ export const SynopticMap: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Bottom Floating Telemetry Strip (matching Screenshot #1) */}
+        {/* Click-Anywhere Tactical Probe Chip */}
+        {probeReadout && (
+          <div
+            className="map-tooltip"
+            style={{
+              left: 7,
+              bottom: 44,
+              top: "auto",
+              pointerEvents: "auto",
+              borderColor: "var(--warn)",
+              maxWidth: 320,
+              minWidth: 225,
+              padding: "6px 9px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                marginBottom: 3,
+              }}
+            >
+              <span style={{ fontWeight: 700, color: "var(--warn)", fontSize: 10.5 }}>
+                MAP PROBE · {probeReadout.grid}
+              </span>
+              <button
+                onClick={() => setProbe(null)}
+                title="Dismiss probe"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "var(--text-dim)",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "inline-flex",
+                  alignItems: "center",
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <div style={{ fontSize: 10, color: "var(--text-value)", marginBottom: 2 }}>
+              {probeReadout.coords}
+            </div>
+            <div style={{ fontSize: 10, color: "var(--text-soft)", marginBottom: 2 }}>
+              From {location.grid}:{" "}
+              <strong style={{ color: "var(--ok)" }}>
+                {probeReadout.distKm.toFixed(1)} km ({probeReadout.distMi.toFixed(1)} mi)
+              </strong>{" "}
+              · Brg{" "}
+              <strong style={{ color: "var(--accent)" }}>
+                {String(probeReadout.bearingDeg).padStart(3, "0")}° {probeReadout.bearingCard}
+              </strong>
+            </div>
+            {probeReadout.nearest && (
+              <div
+                style={{
+                  fontSize: 9.8,
+                  color: "var(--text)",
+                  borderTop: "1px solid var(--border)",
+                  paddingTop: 3,
+                  marginTop: 3,
+                }}
+              >
+                Grid ({probeReadout.nearest.km.toFixed(0)} km):{" "}
+                <strong>{fmtBaro(probeReadout.nearest.barb.pressure_hpa, probeReadout.nearest.barb.pressure_hpa * 0.02953, units)}</strong>
+                {" · "}
+                {fmtTemp(probeReadout.nearest.barb.temp_f, probeReadout.nearest.barb.temp_c, units)}
+                {" · "}
+                {probeReadout.nearest.barb.dir_deg}° @ {probeReadout.nearest.barb.speed_kt} kt
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Bottom Floating Telemetry Strip */}
         <div className="map-overlay-bottom">
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <strong style={{ color: "var(--ok)" }}>{location.grid}</strong>
