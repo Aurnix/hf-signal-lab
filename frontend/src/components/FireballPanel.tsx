@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Activity, Download, Pin, X } from "lucide-react";
-import { burstTiming, codecLabel, controlLabel, fastFor, fireballRequest, fullFor, importTrial, labelFrame, mcsLabel,
+import { burstTiming, codecLabel, controlLabel, directBaseline, fastFor, fireballRequest, importTrial, labelFrame, mcsLabel,
   finalSlotFit, packetPlan, standardFor, suggestedBurst, toSample, trialModes, trialsCsv, type ModemStatus, type Trial } from "../fireball";
 import { useWorkspaceState } from "../workspace";
 import { showTopic } from "../manual";
@@ -69,8 +69,9 @@ function exportRuns(trials: Trial[]) {
 
 function Result({ trial: t, trials }: {trial: Trial; trials: Trial[]}) {
   const timing = burstTiming(t);
-  const baseline = t.variable_burst ? fullFor(t, trials) : t.packet_mode ? fastFor(t, trials) : standardFor(t, trials);
-  const comparison = t.variable_burst ? "Full slots → Variable" : t.packet_mode ? "Fast connected → Direct" : "Standard → Fast";
+  const baseline = t.variable_burst ? directBaseline(t, trials) : t.packet_mode ? fastFor(t, trials) : standardFor(t, trials);
+  const comparison = t.combined_burst ? "Variable → Combined" : t.variable_burst ? "Full slots → Variable"
+    : t.packet_mode ? "Fast connected → Direct" : "Standard → Fast";
   const saved = baseline ? baseline.seconds - t.seconds : 0;
   return <>
     <strong>{t.crc ? t.source + " · " + t.crc + " · " + controlLabel(t) + " · " + codecLabel(t)
@@ -85,6 +86,7 @@ function Result({ trial: t, trials }: {trial: Trial; trials: Trial[]}) {
       {comparison} · {secs(baseline.seconds)} → {secs(t.seconds)} · {Math.abs(saved) < .005 ? "same airtime" :
         secs(Math.abs(saved)) + (saved > 0 ? " saved" : " longer")}
       {Math.abs(saved) >= .005 && <>{" · "}{saved > 0 ? "+" : ""}{(100 * (baseline.seconds / t.seconds - 1)).toFixed(1)}% app rate</>}
+      {baseline.packet_attempts && t.packet_attempts && <> · Attempts {baseline.packet_attempts} → {t.packet_attempts}</>}
     </p>}
     {timing && <>
       <div className="fb-timing" aria-hidden="true">
@@ -99,13 +101,19 @@ function Result({ trial: t, trials }: {trial: Trial; trials: Trial[]}) {
         <span>{t.data_s == null ? "Estimated · " : ""}{Math.round((timing.controls + timing.turns) / t.seconds * 100)}% overhead</span>
       </div>
     </>}
-    {t.packet_acked && <p>Receipt verified · {t.packet_attempts} {t.packet_attempts === 1 ? "attempt" : "attempts"}</p>}
+    {t.packet_acked && <p>Receipt verified · {t.packet_attempts} {t.packet_attempts === 1 ? "attempt" : "attempts"}
+      {t.packet_receipts_sent != null && t.packet_receipts_sent > 1 && " · " + t.packet_receipts_sent + " receipts sent"}</p>}
+    {t.combined_burst && t.packet_header_saved_s != null && <p>
+      Combined headers · {t.packet_combined_attempts}/{t.packet_attempts} · {Math.round(t.packet_header_saved_s * 1000)} ms
+      less header time at the same attempt count.
+      {t.packet_attempts === 3 && " The last retry used a separate header and full slots."}
+    </p>}
     {t.packet_block_history && <p>
       Data blocks · {t.packet_block_history.join(" + ")} of {t.packet_full_blocks} at 50 ms each.
       {t.variable_burst && (t.packet_saved_s
-        ? " Shortening saved " + secs(t.packet_saved_s) + " of data time across these attempts."
-        : " The last slot needs all 19 blocks. Try the short example to see a difference.")}
-      {t.variable_burst && t.packet_block_history.length > 1 &&
+        ? " Data time was " + secs(t.packet_saved_s) + " shorter than full slots for the same attempts."
+        : " The last slot needs all 19 blocks.")}
+      {t.variable_burst && !t.combined_burst && t.packet_block_history.length > 1 &&
         " Retries can use a full slot. The comparison includes all attempts."}
     </p>}
     <p>Wire {rate(t.raw_bps)} · MCS {t.mcs.join(" → ")} · {t.bursts} data {t.bursts === 1 ? "burst" : "bursts"} · {t.controls} TX controls
@@ -131,6 +139,7 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
   const [burst, setBurst] = useWorkspaceState("fireball.burst", 0);
   const [direct, setDirect] = useWorkspaceState("fireball.direct", false);
   const [variable, setVariable] = useWorkspaceState("fireball.variable", false);
+  const [combined, setCombined] = useWorkspaceState("fireball.combined", false);
   const [example, setExample] = useWorkspaceState("fireball.example", "");
   const [fast, setFast] = useWorkspaceState("fireball.fast", false);
   const [l4, setL4] = useWorkspaceState("fireball.l4", false);
@@ -179,7 +188,7 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
     const size = direct ? plan.slots : burst || auto;
     const mcs = direct ? plan.mcs : fixedMcs;
     const useL4 = !direct && l4;
-    const modes = trialModes(direct, variable, fast, compare);
+    const modes = trialModes({direct, variable, combined, fast}, compare);
     if (!example) setPinned({wire:chosen, source:origin});
     const request = new AbortController();
     benchRequest.current = request;
@@ -188,19 +197,21 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
     setBenchError("");
     try {
       for (const [i, mode] of modes.entries()) {
-        const packet = mode === "Direct" || mode === "Variable";
-        const variableBurst = mode === "Variable";
+        const combinedBurst = mode === "Combined";
+        const variableBurst = mode === "Variable" || combinedBurst;
+        const packet = mode === "Direct" || variableBurst;
         const fastControl = mode !== "Standard";
         setProgress((compare ? (i + 1) + "/2 · " : "") + mode + " · burst " + size);
         const started = performance.now();
         const data = await fireballRequest<Trial>("loopback", {
           wire_b64: chosen, snr_db: snr, burst: size, fast_control: fastControl, use_l4: useL4,
-          fixed_mcs: mcs, packet_mode: packet, variable_burst: variableBurst
+          fixed_mcs: mcs, packet_mode: packet, variable_burst: variableBurst, combined_burst: combinedBurst
         }, request.signal);
         if (request.signal.aborted) return;
         if (data.app_bytes !== info.bytes || data.snr_db !== snr || !toSample(data)) throw Error("Unexpected trial response.");
         if (data.burst !== size || data.fast_control !== fastControl || data.requested_l4 !== useL4 ||
             data.fixed_mcs !== mcs || data.packet_mode !== packet || (packet && !data.packet_acked) ||
+            !!data.combined_burst !== combinedBurst || (combinedBurst && (!data.packet_combined_attempts || !data.packet_header_saved_s)) ||
             !!data.variable_burst !== variableBurst || (variableBurst && !data.packet_block_history?.length))
           throw Error("Trial options do not match. Restart the updated Skywave backend.");
         const trial = { ...data, elapsed_s: (performance.now() - started) / 1000,
@@ -275,7 +286,7 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
         {pinned && !example && frame !== pinned.wire && <p className="fb-note">This trial uses the pinned bytes. Changes to the dashboard or selection stay separate.</p>}
         <div className="fb-transfer" role="group" aria-label="Transfer mode">
           <button type="button" className="chrome-btn" disabled={busy} aria-pressed={!direct}
-            onClick={() => { setDirect(false); setExample(""); setBenchError(""); }}>Connected</button>
+            onClick={() => { setDirect(false); setCombined(false); setExample(""); setBenchError(""); }}>Connected</button>
           <button type="button" className="chrome-btn" disabled={busy} aria-pressed={direct}
             onClick={() => { setDirect(true); setBenchError(""); }}>Direct packet</button>
         </div>
@@ -286,7 +297,7 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
           </select></label>
           {direct ? <>
           <label>Burst length<select className="chrome-select" value={variable ? "variable" : "full"} disabled={busy}
-            onChange={e => setVariable(e.target.value === "variable")}>
+            onChange={e => { setVariable(e.target.value === "variable"); setCombined(false); }}>
             <option value="full">Full slots</option><option value="variable">Variable burst</option>
           </select></label>
           <div className="fb-preset">
@@ -318,14 +329,22 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
         </div>}
         {!direct && burst === 0 && <p>Auto estimates a burst size from bytes and SNR. Padding uses airtime. Retries and rate adaptation can change the best choice.</p>}
         {direct && variable && info && <BurstPreview bytes={info.bytes} snr={snr}/>}
+        {direct && variable && <div className="fb-combined">
+          <label><input type="checkbox" checked={combined} disabled={busy}
+            onChange={e => { setCombined(e.target.checked); setBenchError(""); }}/> Combined burst</label>
+          <span>Send the header and data as one waveform. Retries can offset the time saved.</span>
+        </div>}
         {direct && !variable && <p>Direct sends the header and data in one turn, then checks the receipt. It skips connection setup, rate negotiation and disconnect.</p>}
         {direct && info && !plan.fits && <p role="alert">This packet needs {plan.slots} subframes. Direct fits five. Choose Connected or increase SNR.</p>}
         <div className="fb-line fb-buttons">
-          <button type="button" className="btn-primary" disabled={!canRun} onClick={() => void run(false)}>{direct ? "Run Direct" : "Run loopback"}</button>
+          <button type="button" className="btn-primary" disabled={!canRun} onClick={() => void run(false)}>
+            {!direct ? "Run loopback" : variable && combined ? "Run Combined" : "Run Direct"}</button>
           <button type="button" className="chrome-btn" disabled={!canRun} onClick={() => void run(true)}>
-            {!direct ? "Compare controls" : variable ? "Compare with Full slots" : "Compare with Fast connected"}</button>
+            {!direct ? "Compare controls" : !variable ? "Compare with Fast connected" :
+              combined ? "Compare with Variable" : "Compare with Full slots"}</button>
         </div>
-        <p>{direct && variable ? "Compare sends the same Direct packet twice, first with full slots and then with a variable burst. Requires --variable-burst."
+        <p>{direct && variable && combined ? "Compare runs Variable then Combined on the same packet. The simulated time includes all attempts and receipts. Requires --combined-burst."
+          : direct && variable ? "Compare sends the same Direct packet twice, first with full slots and then with a variable burst. Requires --variable-burst."
           : direct ? "Compare runs Fast connected then Direct with identical bytes, SNR, MCS and burst size. Requires Fireball with --packet."
           : "WX2 is already compressed. Raw skips a second compression pass. Compare checks the same packet with Standard then Fast. Fast requires the updated CLI."}</p>
         {busy && <p role="status">{progress} · Keep this workspace open. Allow up to 150 seconds per trial.</p>}

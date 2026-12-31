@@ -54,6 +54,8 @@ The integration in `backend/providers/fireball.py` and `frontend/src/components/
 
    **Direct packet → Variable burst → Compare with Full slots** requires a CLI with `--packet --variable-burst --json`. It compares two Direct transfers with the same slots and fixed MCS. Variable uses 4 to 19 blocks of 50 ms for the final slot. A third attempt can use a full slot for compatibility. Skywave verifies block counts against payload size and simulated data time. CSV reports block history, the equivalent full block count and the data seconds saved for that number of attempts. The paired time difference includes retries on each run.
 
+   **Variable burst → Combined burst → Compare with Variable** needs Fireball with `--packet --variable-burst --combined-burst --json`. This comparison changes just the header waveform. The combined request adds 108.33 ms to the data burst and has no separate TX control. The receipt still takes 300 ms and the modeled turnaround is 550 ms. Header savings, data savings and paired session differences are tracked separately. A third attempt falls back to the original header and full slots. Check both the receipt count and the attempted header formats when troubleshooting timing.
+
    **Try short example** generates a synthetic WX2 frame locally without fetching weather. Example results are marked in history and CSV and cannot update the planner. **Restore packet** brings back the prior selection.
 
 3. **Import a Fireball CLI result** works without an installed modem package on the Skywave computer. Run the following in the Fireball environment and paste all four lines of the PASS report. A log has no file identity. Check what was tested.

@@ -30,6 +30,10 @@ export interface Trial {
   packet_acked?: boolean;
   packet_attempts?: number;
   variable_burst?: boolean;
+  combined_burst?: boolean;
+  packet_combined_attempts?: number;
+  packet_header_saved_s?: number;
+  packet_receipts_sent?: number;
   packet_block_history?: number[];
   packet_full_blocks?: number;
   packet_saved_s?: number;
@@ -127,6 +131,7 @@ export function burstTiming(t: Trial) {
 }
 
 export function controlLabel(t: Trial) {
+  if (t.combined_burst) return "Direct · Combined";
   if (t.packet_mode) return t.variable_burst ? "Direct · Variable" : "Direct · Full slots";
   if (!t.fast_control) return "Standard";
   return t.fast_controls ? "Fast" : "Fallback";
@@ -188,10 +193,12 @@ export function sameFrame(a: Trial, b: Trial) {
   return !!a.packet && a.packet === b.packet && a.snr_db === b.snr_db && !!a.synthetic === !!b.synthetic;
 }
 
-type LabMode = "Standard" | "Fast" | "Direct" | "Variable";
+type LabMode = "Standard" | "Fast" | "Direct" | "Variable" | "Combined";
+type LabOptions = { direct: boolean; variable: boolean; combined: boolean; fast: boolean };
 
-export function trialModes(direct: boolean, variable: boolean, fast: boolean, compare: boolean): LabMode[] {
+export function trialModes({direct, variable, combined, fast}: LabOptions, compare: boolean): LabMode[] {
   if (!direct) return compare ? ["Standard", "Fast"] : [fast ? "Fast" : "Standard"];
+  if (variable && combined) return compare ? ["Variable", "Combined"] : ["Combined"];
   if (variable) return compare ? ["Direct", "Variable"] : ["Variable"];
   return compare ? ["Fast", "Direct"] : ["Direct"];
 }
@@ -210,16 +217,19 @@ export function fastFor(direct: Trial, runs: Trial[]) {
     t.use_l4 === false && t.wire_bytes === direct.wire_bytes && t.data_s != null);
 }
 
-export function fullFor(variable: Trial, runs: Trial[]) {
-  if (!variable.variable_burst || !variable.packet_acked || !variable.packet_mode ||
-      variable.use_l4 !== false || !variable.fixed_mcs) return undefined;
-  return runs.find(t => sameFrame(variable,t) && t.packet_mode && t.packet_acked && !t.variable_burst &&
-    t.burst === variable.burst && t.fixed_mcs === variable.fixed_mcs && t.use_l4 === false &&
-    t.wire_bytes === variable.wire_bytes && t.data_s != null && (!t.at || !variable.at || t.at <= variable.at));
+export function directBaseline(current: Trial, runs: Trial[]) {
+  if (!current.variable_burst || !current.packet_acked || !current.packet_mode ||
+      current.use_l4 !== false || !current.fixed_mcs) return undefined;
+  // Full slots → Variable isolates the data change. Variable → Combined
+  // holds that change constant while measuring the different header.
+  return runs.find(t => sameFrame(current,t) && t.packet_mode && t.packet_acked && !t.combined_burst &&
+    !!t.variable_burst === !!current.combined_burst &&
+    t.burst === current.burst && t.fixed_mcs === current.fixed_mcs && t.use_l4 === false &&
+    t.wire_bytes === current.wire_bytes && t.data_s != null && (!t.at || !current.at || t.at <= current.at));
 }
 
 export function trialsCsv(runs: Trial[]) {
-  const heading = "utc,crc32,snr_db,burst,control_requested,fast_controls,codec,app_bytes,wire_bytes,session_s,session_app_bps,session_wire_bps,timing_source,data_s,control_s,turnaround_s,data_only_wire_bps,tx_data_bursts,tx_controls,rx_controls,transfer,packet_acked,packet_attempts,variable_burst,packet_block_history,packet_full_blocks,packet_saved_s,synthetic,local_elapsed_s,mcs_path,mcs_setting";
+  const heading = "utc,crc32,snr_db,burst,control_requested,fast_controls,codec,app_bytes,wire_bytes,session_s,session_app_bps,session_wire_bps,timing_source,data_s,control_s,turnaround_s,data_only_wire_bps,tx_data_bursts,tx_controls,rx_controls,transfer,packet_acked,packet_attempts,variable_burst,packet_block_history,packet_full_blocks,packet_saved_s,synthetic,combined_burst,packet_combined_attempts,packet_header_saved_s,packet_receipts_sent,local_elapsed_s,mcs_path,mcs_setting";
   // Only fixed labels and validated numeric/hex fields. Omit packet contents and filenames.
   return [heading, ...runs.filter(t => t.packet).map(t => {
     const timing = burstTiming(t);
@@ -230,6 +240,7 @@ export function trialsCsv(runs: Trial[]) {
       t.bursts, t.controls, t.rx_controls, t.packet_mode ? "direct" : "connected", t.packet_acked, t.packet_attempts,
       t.packet_mode ? !!t.variable_burst : undefined, t.packet_block_history?.join(" "), t.packet_full_blocks,
       t.packet_saved_s, !!t.synthetic,
+      t.packet_mode ? !!t.combined_burst : undefined, t.packet_combined_attempts, t.packet_header_saved_s, t.packet_receipts_sent,
       t.elapsed_s?.toFixed(3), t.mcs.join(" "), mcsLabel(t)].join(",");
   })].join("\r\n") + "\r\n";
 }

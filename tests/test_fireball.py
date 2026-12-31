@@ -339,3 +339,76 @@ def test_example_and_variable_cli_never_downgrade(monkeypatch):
     error = api.post(endpoint,json=params)
     assert error.status_code == 422 and "--variable-burst" in error.json()["detail"]
     assert len(calls) == 2
+
+
+def combined_report(size, blocks, receipts=1):
+    data = block_report(size, blocks)
+    attempts = len(blocks)
+    combined = min(attempts, 2)
+    separate = attempts - combined
+    header = combined * 13/120 + separate * .38
+    controls = header + receipts * .30
+    turns = .275 * (attempts + receipts)
+    seconds = data["data_s"] + controls + turns
+    return {**data, "combined_burst":True, "packet_combined_attempts":combined,
+            "packet_receipts_sent":receipts, "packet_header_saved_s":.38*attempts-header,
+            "controls":separate, "fast_controls":separate+1, "control_s":controls,
+            "turnaround_s":turns, "seconds":seconds, "effective_bps":size*8/seconds,
+            "raw_bps":size*8/seconds}
+
+
+def test_combined_header_accounting_and_final_retry():
+    trial = fb.Trial(**fb.short_example(), snr_db=20, fixed_mcs=10, fast_control=True, use_l4=False,
+                     packet_mode=True, variable_burst=True, combined_burst=True)
+    good = combined_report(52,[4,4,19],receipts=2)
+    result = fb.parse_json_trial(json.dumps(good),52,trial)
+    assert result["packet_combined_attempts"] == 2 and result["controls"] == 1
+    assert result["packet_header_saved_s"] == pytest.approx(2*(.38-13/120))
+    assert result["packet_saved_s"] == 1.5 and result["packet_receipts_sent"] == 2
+    for bad in ({"combined_burst":False}, {"packet_combined_attempts":1}, {"packet_combined_attempts":3},
+                {"packet_header_saved_s":1.5}, {"packet_receipts_sent":1}, {"packet_receipts_sent":4},
+                {"packet_header_saved_s":float("nan")}, {"controls":3}, {"fast_controls":1},
+                {"control_s":good["control_s"]+.05,"turnaround_s":good["turnaround_s"]-.05}):
+        with pytest.raises(ValueError):
+            fb.parse_json_trial(json.dumps({**good,**bad}),52,trial)
+    ordinary = trial.model_copy(update={"combined_burst":False})
+    with pytest.raises(ValueError):
+        fb.parse_json_trial(json.dumps(good),52,ordinary)
+    with pytest.raises(ValueError):
+        fb.parse_json_trial(json.dumps(block_report(52,[4])),52,trial)
+    ordinary_data = {**block_report(52,[4]), "combined_burst":False,
+                     "packet_combined_attempts":0, "packet_header_saved_s":0.0}
+    assert fb.parse_json_trial(json.dumps(ordinary_data),52,ordinary)["packet_saved_s"] == .75
+    full = fb.parse_json_trial(json.dumps(combined_report(938,[19])),938,trial)
+    assert full["packet_saved_s"] == 0 and full["packet_header_saved_s"] == pytest.approx(.38-13/120)
+
+
+def test_combined_flag_requires_variable_direct_and_never_falls_back(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    monkeypatch.setenv("HF_FIREBALL_PYTHON", sys.executable)
+    api = client()
+    endpoint = "/api/fireball/loopback"
+    params = dict(**fb.short_example(), snr_db=20, fixed_mcs=10, fast_control=True, use_l4=False,
+                  packet_mode=True, variable_burst=True, combined_burst=True)
+    calls = []
+
+    def runner(args, **opts):
+        assert {"--packet","--variable-burst","--combined-burst","--no-l4","--json"}.issubset(args)
+        raw = Path(args[-1]).read_bytes()
+        assert raw == base64.b64decode(params["wire_b64"])
+        calls.append(args)
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(combined_report(len(raw),[4])).encode())
+        return SimpleNamespace(returncode=2, stderr=b"error: unrecognized arguments: --combined-burst")
+
+    monkeypatch.setattr(fb.subprocess,"run",runner)
+    for bad in ({"packet_mode":False}, {"variable_burst":False}, {"combined_burst":1}, {"use_l4":True}):
+        assert api.post(endpoint,json={**params,**bad}).status_code == 422
+    assert not calls
+    result = api.post(endpoint,json=params).json()
+    assert result["combined_burst"] and result["controls"] == 0
+    assert result["packet_combined_attempts"] == 1 and result["packet_header_saved_s"] == pytest.approx(.38-13/120)
+    error = api.post(endpoint,json=params)
+    assert error.status_code == 422 and "--combined-burst" in error.json()["detail"]
+    assert len(calls) == 2

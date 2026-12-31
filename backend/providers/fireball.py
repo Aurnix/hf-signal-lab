@@ -116,11 +116,14 @@ class Trial(BaseModel):
     fixed_mcs: Literal[4, 6, 7, 10] | None = None
     packet_mode: StrictBool = False
     variable_burst: StrictBool = False
+    combined_burst: StrictBool = False
     fast_control: StrictBool = False
     use_l4: StrictBool = True
 
 
 def check_trial(trial: Trial, size: int) -> Trial:
+    if trial.combined_burst and not (trial.packet_mode and trial.variable_burst):
+        raise HTTPException(422, "Combined burst requires Direct packet with Variable burst.")
     if trial.variable_burst and not trial.packet_mode:
         raise HTTPException(422, "Variable burst is available for Direct packets only.")
     mcs, slot = PACKET_PRESETS[trial.snr_db]
@@ -201,12 +204,41 @@ def packet_blocks(data: dict, trial: Trial, size: int, attempts: int, seconds: f
     return dict(packet_block_history=blocks, packet_full_blocks=full, packet_saved_s=saved)
 
 
+def packet_headers(data: dict, trial: Trial, attempts: int) -> dict:
+    """Keep header savings separate from final-slot shortening and session totals."""
+    fields = ("combined_burst", "packet_combined_attempts", "packet_header_saved_s")
+    if not trial.combined_burst and not any(k in data for k in fields):
+        return {}  # Earlier Direct and Variable reports omit these counters.
+    if data.get("combined_burst") is not trial.combined_burst:
+        raise ValueError("unexpected header mode")
+    count = _number(data, "packet_combined_attempts", 0, min(2, attempts))
+    saved = _number(data, "packet_header_saved_s", 0, .38 * attempts, False)
+    # A combined request spends 13/120 s on the header. The third attempt
+    # always uses the ordinary 300 ms header plus an 80 ms guard interval.
+    if count != (min(2, attempts) if trial.combined_burst else 0) or not math.isclose(
+            saved, count * (.38 - 13/120), abs_tol=1e-6):
+        raise ValueError("inconsistent header savings")
+    out = dict(packet_combined_attempts=count, packet_header_saved_s=saved)
+    if "packet_receipts_sent" in data:
+        out["packet_receipts_sent"] = _number(data, "packet_receipts_sent", 1, attempts)
+    if trial.combined_burst:
+        # A receipt lost on the return path still consumes airtime.
+        receipts = out.get("packet_receipts_sent", 1)
+        if (not math.isclose(_number(data, "control_s", 0, 86400, False),
+                             .38 * attempts - saved + .30 * receipts, abs_tol=1e-5)
+                or not math.isclose(_number(data, "turnaround_s", 0, 86400, False),
+                                    .275 * (attempts + receipts), abs_tol=1e-5)):
+            raise ValueError("inconsistent header or receipt timing")
+    return out
+
+
 def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
     """Only forward verified counters from a matching, complete simulated run."""
     data = json.loads(text)
     if (not isinstance(data, dict) or data.get("pass") is not True or data.get("channel") != "awgn"
             or data.get("packet_mode", False) is not trial.packet_mode
             or data.get("variable_burst", False) is not trial.variable_burst
+            or data.get("combined_burst", False) is not trial.combined_burst
             or data.get("fast_control") is not trial.fast_control or type(data.get("use_l4")) is not bool
             or (not trial.use_l4 and data["use_l4"])):
         raise ValueError("trial mode mismatch")
@@ -220,15 +252,19 @@ def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
     wire = _number(data, "wire_bytes", 1, 8192)
     if not data["use_l4"] and wire != payload_size:
         raise ValueError("raw length mismatch")
-    out = {name: _number(data, name, 1, 16384) for name in ("bursts", "controls", "rx_controls")}
+    out = {name: _number(data, name, 1, 16384) for name in ("bursts", "rx_controls")}
+    out["controls"] = _number(data, "controls", 0 if trial.combined_burst else 1, 16384)
     out["fast_controls"] = _number(data, "fast_controls", 0, out["controls"] + out["rx_controls"])
     if not trial.fast_control and out["fast_controls"]:
         raise ValueError("unexpected fast control")
     if trial.packet_mode:
         attempts = _number(data, "packet_attempts", 1, 3)
+        out.update(packet_headers(data, trial, attempts))
+        # Only separate headers and the returning receipt count as fast controls.
+        separate = attempts - out.get("packet_combined_attempts", 0)
         if (data.get("packet_acked") is not True or data.get("disconnect_acked") is not False
-                or out["fast_controls"] != attempts + 1 or out["rx_controls"] != 1
-                or out["bursts"] != attempts or out["controls"] != attempts or len(path) != attempts):
+                or out["fast_controls"] != separate + 1 or out["rx_controls"] != 1
+                or out["bursts"] != attempts or out["controls"] != separate or len(path) != attempts):
             raise ValueError("unverified packet receipt")
         out.update(packet_acked=True, packet_attempts=attempts, disconnect_acked=False)
     elif data.get("disconnect_acked", True) is not True or data.get("packet_acked", False) is not False:
@@ -257,6 +293,8 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
             args.append("--packet")
             if trial.variable_burst:
                 args.append("--variable-burst")
+            if trial.combined_burst:
+                args.append("--combined-burst")
         else:
             args.extend(["--burst", str(trial.burst)])
         if not trial.use_l4:
@@ -277,6 +315,8 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
         # v0.2 reports an argument error before starting the trial. Never
         # repeat a timed-out, malformed or unsuccessful round trip.
         argument_error = result.returncode == 2 and b"unrecognized arguments:" in result.stderr
+        if argument_error and trial.combined_burst:
+            raise HTTPException(422, "Combined burst needs Fireball with --combined-burst. Uncheck it to run Variable burst alone.")
         if argument_error and trial.variable_burst:
             raise HTTPException(422, "Variable burst needs Fireball with --packet --variable-burst --json. Try Full slots.")
         if argument_error and trial.packet_mode:
@@ -299,7 +339,8 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
         data = parse_json_trial(text, len(frame), trial)
     if trial.fixed_mcs is not None and any(m != trial.fixed_mcs for m in data["mcs"]):
         raise HTTPException(502, "The recorded MCS path differs from the fixed setting. Try adaptive mode.")
-    return dict(data, fixed_mcs=trial.fixed_mcs, packet_mode=trial.packet_mode, variable_burst=trial.variable_burst)
+    return dict(data, fixed_mcs=trial.fixed_mcs, packet_mode=trial.packet_mode,
+                variable_burst=trial.variable_burst, combined_burst=trial.combined_burst)
 
 
 @router.post("/loopback")

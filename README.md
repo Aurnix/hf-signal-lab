@@ -34,6 +34,8 @@ To try a short transfer, open **Dispatch → Fireball → Direct packet**, choos
 
 The final-slot meter predicts the spare bytes and the next smaller packet size that saves airtime. At +20 dB, for example, 935 bytes use 18 blocks and 936 bytes use all 19. Each measured result records the actual blocks sent across attempts. A compatible Fireball build must support `loopback --packet --variable-burst --json` for the new mode. Older Direct installations can use Full slots.
 
+With **Variable burst** selected, enable **Combined burst → Compare with Variable** to test a shared header and data waveform. This requires Fireball's `--combined-burst` option. The two runs use the same pinned bytes and MCS. Sharing the preamble saves about 272 ms per combined attempt, even for a full slot. Both runs still include the receipt and simulated turnaround. Compare total times when retries differ.
+
 Open **Dispatch → Fireball** to pin a WX2 packet and test it on a simulated 2.4 kHz channel. **Auto** estimates a burst size from the packet length and SNR. A longer burst reduces acknowledgement traffic but padding can cost more on short messages. Choose **Raw bytes** for previously compressed files. At +20 dB you can try **Fixed MCS 10** to compare against Fireball’s physical-layer benchmark. Adaptive remains the default.
 
 **Connected → Compare controls** runs Standard and Fast on the same pinned bytes with the same settings. Fast requires a Fireball build that supports `loopback --fast-control --json`. Stock v0.2 supports the Standard run and may show an estimated breakdown when the older timing model matches.

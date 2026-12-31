@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { burstTiming, codecLabel, controlLabel, fastFor, fullFor, importTrial, labelFrame, packetPlan, standardFor,
+import { burstTiming, codecLabel, controlLabel, directBaseline, fastFor, importTrial, labelFrame, packetPlan, standardFor,
   finalSlotFit, suggestedBurst, toSample, trialModes, trialsCsv } from "../src/fireball.ts";
 import { airtimeBudget } from "../src/airtime.ts";
 
@@ -77,15 +77,16 @@ test("Direct compares only with matching raw, fast connected runs and exports re
 });
 
 test("variable burst comparison uses full Direct as the baseline and keeps demo results out of planning", () => {
-  assert.deepEqual(trialModes(true, true, false, true), ["Direct","Variable"]);
-  assert.deepEqual(trialModes(true, true, false, false), ["Variable"]);
-  assert.deepEqual(trialModes(true, false, true, true), ["Fast","Direct"]);
-  assert.deepEqual(trialModes(false, true, true, true), ["Standard","Fast"]);
-  assert.deepEqual(trialModes(false, true, true, false), ["Fast"]);
+  const settings = {direct:true, variable:true, combined:false, fast:true};
+  assert.deepEqual(trialModes(settings, true), ["Direct","Variable"]);
+  assert.deepEqual(trialModes(settings, false), ["Variable"]);
+  assert.deepEqual(trialModes({...settings,variable:false}, true), ["Fast","Direct"]);
+  assert.deepEqual(trialModes({...settings,direct:false}, true), ["Standard","Fast"]);
+  assert.deepEqual(trialModes({...settings,direct:false}, false), ["Fast"]);
   const full = {...fast, packet_mode:true, packet_acked:true, fixed_mcs:10, burst:1, mcs:[10],
     app_bytes:52, wire_bytes:52, packet_attempts:1, synthetic:true};
   const variable = {...full, variable_burst:true, packet_block_history:[4], packet_full_blocks:19, packet_saved_s:0.75};
-  assert.equal(fullFor(variable,[variable,full]),full);
+  assert.equal(directBaseline(variable,[variable,full]),full);
   assert.equal(fastFor(variable,[{...full,packet_mode:false}]),undefined);
   assert.equal(toSample(variable),null);
   assert.equal(toSample(full),null);
@@ -93,8 +94,31 @@ test("variable burst comparison uses full Direct as the baseline and keeps demo 
   assert.match(trialsCsv([variable]),/,direct,true,1,true,4,19,0\.75,true,/);
   for (const change of [{packet:"other"}, {snr_db:5}, {fixed_mcs:null}, {burst:2}, {use_l4:true},
     {packet_acked:false}, {packet_mode:false}, {variable_burst:true}, {synthetic:false}, {at:"2030-01-01"}]) {
-    assert.equal(fullFor(variable,[{...full,...change}]),undefined);
+    assert.equal(directBaseline(variable,[{...full,...change}]),undefined);
   }
+});
+
+test("Combined compares only against a matching Variable transfer and tracks separate header costs", () => {
+  const settings = {direct:true, variable:true, combined:true, fast:false};
+  assert.deepEqual(trialModes(settings, true), ["Variable","Combined"]);
+  assert.deepEqual(trialModes(settings, false), ["Combined"]);
+  assert.deepEqual(trialModes({...settings,variable:false}, false), ["Direct"]);
+  assert.deepEqual(trialModes({...settings,direct:false}, false), ["Standard"]);
+  const regular = {...fast, packet_mode:true, packet_acked:true, fixed_mcs:10, burst:1, mcs:[10],
+    variable_burst:true, packet_attempts:1, packet_block_history:[19], packet_full_blocks:19, packet_saved_s:0};
+  const combined = {...regular, combined_burst:true, packet_combined_attempts:1,
+    packet_header_saved_s:.38-13/120, packet_receipts_sent:1, controls:0, fast_controls:1};
+  assert.equal(directBaseline(combined,[combined,regular]), regular);
+  for (const change of [{variable_burst:false}, {packet:"other"}, {synthetic:true}, {fixed_mcs:null},
+    {packet_acked:false}, {snr_db:10}, {burst:2}, {combined_burst:true}]) {
+    assert.equal(directBaseline(combined,[{...regular,...change}]),undefined);
+  }
+  assert.match(toSample(combined).source,/Direct · Combined/);
+  const [heading, row] = trialsCsv([combined]).trim().split("\r\n").map(line=>line.split(","));
+  assert.equal(row[heading.indexOf("combined_burst")],"true");
+  assert.equal(row[heading.indexOf("packet_combined_attempts")],"1");
+  assert.equal(row[heading.indexOf("packet_header_saved_s")],String(.38-13/120));
+  assert.equal(row[heading.indexOf("packet_saved_s")],"0");
 });
 
 test("modem counters supersede estimates and the planner keeps full session time", () => {
