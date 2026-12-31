@@ -198,3 +198,71 @@ def test_fixed_mcs_only_at_twenty_dB_and_verified_on_both_clis(monkeypatch, lega
     assert data["fixed_mcs"] == 10 and data["mcs"] == [10]
     mcs = 9
     assert api.post(endpoint, json=params).status_code == 502
+
+
+def packet_report(size):
+    return {**report(size), "packet_mode":True, "packet_acked":True, "packet_attempts":1,
+            "disconnect_acked":False, "burst":1, "mcs":[10], "controls":1,
+            "rx_controls":1, "fast_controls":2}
+
+
+def test_packet_requires_matching_mode_and_verified_receipt():
+    trial = fb.Trial(wire_b64="A"*32, snr_db=20, fixed_mcs=10, burst=1, use_l4=False,
+                     fast_control=True, packet_mode=True)
+    good = packet_report(938)
+    for bad in ({"packet_mode":False}, {"packet_acked":False}, {"packet_acked":1},
+                {"packet_attempts":0}, {"packet_attempts":2}, {"fast_controls":1},
+                {"disconnect_acked":True}, {"burst":2}, {"fast_control":False}, {"rx_controls":2}):
+        with pytest.raises(ValueError):
+            fb.parse_json_trial(json.dumps({**good, **bad}), 938, trial)
+    with pytest.raises(ValueError):
+        fb.parse_json_trial(json.dumps(good), 938, trial.model_copy(update={"packet_mode":False}))
+    retried = {**good, "packet_attempts":2, "bursts":2, "controls":2, "mcs":[10,10], "fast_controls":3}
+    assert fb.parse_json_trial(json.dumps(retried), 938, trial)["packet_attempts"] == 2
+
+
+def test_packet_cli_receipt_and_unsupported_cli_never_downgrade(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    monkeypatch.setenv("HF_FIREBALL_PYTHON", sys.executable)
+    wire = encode_wx_grid_v2({}, {})["wire_b64"]
+    raw = base64.b64decode(wire)
+    params = dict(wire_b64=wire, snr_db=20, fixed_mcs=10, fast_control=True,
+                  use_l4=False, packet_mode=True)
+    endpoint = "/api/fireball/loopback"
+    calls = []
+
+    def runner(args, **opts):
+        assert args[5] == "loopback" and Path(args[-1]).read_bytes() == raw
+        assert "--packet" in args and "--no-l4" in args and "--json" in args
+        assert args[args.index("--fixed-mcs")+1] == "10"
+        assert "--burst" not in args
+        calls.append(args)
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(packet_report(len(raw))).encode())
+        return SimpleNamespace(returncode=2, stderr=b"error: unrecognized arguments: --packet --json")
+
+    monkeypatch.setattr(fb.subprocess, "run", runner)
+    api = client()
+    for bad in ({"packet_mode":"yes"}, {"use_l4":True}, {"fast_control":False},
+                {"fixed_mcs":None}, {"fixed_mcs":4}, {"burst":3}):
+        assert api.post(endpoint, json={**params, **bad}).status_code == 422
+    assert not calls
+    result = api.post(endpoint, json=params).json()
+    assert result["packet_acked"] and result["packet_mode"] and result["packet_attempts"] == 1
+    unsupported = api.post(endpoint, json=params)
+    assert unsupported.status_code == 422 and "--packet" in unsupported.json()["detail"]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("snr,mcs,slot", [(5,4,229), (10,6,420), (15,7,532), (20,10,987)])
+def test_direct_and_fast_connected_use_matching_slots(snr, mcs, slot):
+    for direct in (True, False):
+        trial = fb.Trial(wire_b64="A"*32, snr_db=snr, fixed_mcs=mcs, packet_mode=direct,
+                         fast_control=True, use_l4=False, burst=2)
+        assert fb.check_trial(trial, slot+1).burst == 2
+    direct = fb.Trial(wire_b64="A"*32, snr_db=snr, fixed_mcs=mcs, packet_mode=True,
+                      fast_control=True, use_l4=False)
+    assert fb.check_trial(direct, slot*5).burst == 5
+    with pytest.raises(fb.HTTPException):
+        fb.check_trial(direct, slot*5+1)

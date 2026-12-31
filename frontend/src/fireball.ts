@@ -16,6 +16,8 @@ export interface ModemStatus {
   checked_at: string;
 }
 
+type PacketMcs = 4 | 6 | 7 | 10;
+
 export interface Trial {
   app_bytes: number;
   wire_bytes: number;
@@ -23,7 +25,10 @@ export interface Trial {
   elapsed_s?: number;
   snr_db: number;
   burst?: number;
-  fixed_mcs?: 10 | null;
+  fixed_mcs?: PacketMcs | null;
+  packet_mode?: boolean;
+  packet_acked?: boolean;
+  packet_attempts?: number;
   bursts: number;
   controls: number;
   mcs: number[];
@@ -116,12 +121,26 @@ export function burstTiming(t: Trial) {
 }
 
 export function controlLabel(t: Trial) {
+  if (t.packet_mode) return "Direct packet";
   if (!t.fast_control) return "Standard";
   return t.fast_controls ? "Fast" : "Fallback";
 }
 
 export function mcsLabel(t: Trial) {
-  return t.fixed_mcs === 10 ? "Fixed MCS 10" : "Adaptive";
+  return t.fixed_mcs != null ? "Fixed MCS " + t.fixed_mcs : "Adaptive";
+}
+
+// Mirror the backend's fixed 2.4 kHz presets. Do not clamp oversize
+// packets to five slots or accidentally split them across several turns.
+const packetPresets: Record<number, [PacketMcs, number]> = {
+  5: [4, 229], 10: [6, 420], 15: [7, 532], 20: [10, 987]
+};
+
+export function packetPlan(bytes: number, snr: number) {
+  const [mcs, slot] = packetPresets[snr];
+  const slots = Math.ceil(bytes / slot);
+  const capacity = Math.min(4096, 5 * slot); // Skywave accepts WX2 frames up to 4 KiB.
+  return {mcs, slots, capacity, fits: bytes > 0 && bytes <= capacity};
 }
 
 export function codecLabel(t: Trial) {
@@ -143,14 +162,21 @@ export function sameFrame(a: Trial, b: Trial) {
 }
 
 export function standardFor(fast: Trial, runs: Trial[]) {
-  if (!fast.fast_control || !fast.fast_controls) return undefined;
+  if (fast.packet_mode || !fast.fast_control || !fast.fast_controls) return undefined;
   return runs.find(t => sameFrame(fast,t) && !t.fast_control && t.burst === fast.burst &&
     t.fixed_mcs === fast.fixed_mcs &&
     t.data_s != null && t.use_l4 === fast.use_l4 && t.wire_bytes === fast.wire_bytes);
 }
 
+export function fastFor(direct: Trial, runs: Trial[]) {
+  if (!direct.packet_mode || !direct.packet_acked || direct.use_l4 !== false || !direct.fixed_mcs) return undefined;
+  return runs.find(t => sameFrame(direct, t) && !t.packet_mode && t.fast_control && t.fast_controls &&
+    t.burst === direct.burst && t.fixed_mcs === direct.fixed_mcs && t.requested_l4 === false &&
+    t.use_l4 === false && t.wire_bytes === direct.wire_bytes && t.data_s != null);
+}
+
 export function trialsCsv(runs: Trial[]) {
-  const heading = "utc,crc32,snr_db,burst,control_requested,fast_controls,codec,app_bytes,wire_bytes,session_s,session_app_bps,session_wire_bps,timing_source,data_s,control_s,turnaround_s,data_only_wire_bps,tx_data_bursts,tx_controls,rx_controls,local_elapsed_s,mcs_path,mcs_setting";
+  const heading = "utc,crc32,snr_db,burst,control_requested,fast_controls,codec,app_bytes,wire_bytes,session_s,session_app_bps,session_wire_bps,timing_source,data_s,control_s,turnaround_s,data_only_wire_bps,tx_data_bursts,tx_controls,rx_controls,transfer,packet_acked,packet_attempts,local_elapsed_s,mcs_path,mcs_setting";
   // Only fixed labels and validated numeric/hex fields. Omit packet contents and filenames.
   return [heading, ...runs.filter(t => t.packet).map(t => {
     const timing = burstTiming(t);
@@ -158,6 +184,7 @@ export function trialsCsv(runs: Trial[]) {
       codecLabel(t), t.app_bytes, t.wire_bytes, t.seconds, t.effective_bps, t.raw_bps,
       t.data_s != null ? "modem" : timing ? "estimated" : "unknown",
       timing?.data, timing?.controls, timing?.turns, timing ? 8*t.wire_bytes/timing.data : undefined,
-      t.bursts, t.controls, t.rx_controls, t.elapsed_s?.toFixed(3), t.mcs.join(" "), mcsLabel(t)].join(",");
+      t.bursts, t.controls, t.rx_controls, t.packet_mode ? "direct" : "connected", t.packet_acked, t.packet_attempts,
+      t.elapsed_s?.toFixed(3), t.mcs.join(" "), mcsLabel(t)].join(",");
   })].join("\r\n") + "\r\n";
 }

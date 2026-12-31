@@ -32,7 +32,9 @@ For the native WebView2 window run `.\launch.bat`. For a local server use `.\lau
 
 Open **Dispatch → Fireball** to pin a WX2 packet and test it on a simulated 2.4 kHz channel. **Auto** estimates a burst size from the packet length and SNR. A longer burst reduces acknowledgement traffic but padding can cost more on short messages. Choose **Raw bytes** for previously compressed files. At +20 dB you can try **Fixed MCS 10** to compare against Fireball’s physical-layer benchmark. Adaptive remains the default.
 
-**Compare controls** runs Standard and Fast on the same pinned bytes with the same settings. Fast requires a Fireball build that supports `loopback --fast-control --json`. Stock v0.2 supports the Standard run and may show an estimated breakdown when the older timing model matches. For setup see [CODEX_HANDOFF.md](CODEX_HANDOFF.md). The trial history exports the last 20 local passes as CSV without packet contents.
+**Connected → Compare controls** runs Standard and Fast on the same pinned bytes with the same settings. Fast requires a Fireball build that supports `loopback --fast-control --json`. Stock v0.2 supports the Standard run and may show an estimated breakdown when the older timing model matches.
+
+**Direct packet → Compare with Fast connected** measures how much airtime setup and disconnect cost on one short WX2 transfer. Both runs use identical raw bytes, SNR, fixed MCS and burst size. Direct sends the header and up to five subframes together, then verifies a receipt. It requires `loopback --packet --json` and runs only in simulation. Larger files need Connected. For setup see [CODEX_HANDOFF.md](CODEX_HANDOFF.md). Trial history exports the last 20 local passes as CSV without packet contents.
 
 The data-only rate counts wire bits over data bursts, including padding and retries. The planner uses application bits over the entire simulated session, including setup, replies, disconnect and turnaround. Live TNC counters never set the planner rate.
 

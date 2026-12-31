@@ -29,6 +29,9 @@ dialog.fb-panel {
 .fb-timing { display:flex; gap:2px; height:8px; border-radius:4px; overflow:hidden; margin-top:12px; }
 
 
+.fb-transfer { display:flex; gap:4px; margin-top:12px; }
+.fb-transfer button[aria-pressed=true] { color:var(--accent); background:var(--sel-bg); border-color:var(--accent); }
+.fb-preset { grid-column:2/-1; align-self:center; display:grid; gap:3px; color:var(--text-soft); font-size:12px; }
 .fb-panel .fb-options { display:grid; grid-template-columns:1fr 1.45fr 1.35fr 1.2fr; gap:10px; margin:12px 0; }
 .fb-panel .fb-mcs { display:flex; align-items:center; gap:12px; margin-block:8px; flex-wrap:wrap; }
 .fb-panel .fb-mcs p { flex:1 1 240px; margin:0; }

@@ -96,14 +96,37 @@ async def modem_status() -> dict:
         raise HTTPException(502, "Expected a Fireball v0.2 greeting and STATUS reply.") from exc
 
 
+# Fixed 2.4 kHz presets for the offline packet comparison. Slot capacity is
+# Fireball's LDPC k_bits // 8 less 6 PHY bytes and the 4-byte data header.
+PACKET_PRESETS = {5: (4, 229), 10: (6, 420), 15: (7, 532), 20: (10, 987)}
+
+
 class Trial(BaseModel):
     model_config = ConfigDict(extra="forbid")
     wire_b64: str = Field(min_length=16, max_length=5500)
     burst: Literal[1, 2, 3, 4, 5] = 1
     snr_db: Literal[5, 10, 15, 20] = 10
-    fixed_mcs: Literal[10] | None = None
+    fixed_mcs: Literal[4, 6, 7, 10] | None = None
+    packet_mode: StrictBool = False
     fast_control: StrictBool = False
     use_l4: StrictBool = True
+
+
+def check_trial(trial: Trial, size: int) -> Trial:
+    mcs, slot = PACKET_PRESETS[trial.snr_db]
+    if trial.fixed_mcs is not None and trial.fixed_mcs != mcs:
+        raise HTTPException(422, f"The fixed preset at +{trial.snr_db} dB is MCS {mcs}.")
+    # Lower fixed modes are reserved for Fast comparisons with Direct.
+    if trial.packet_mode or trial.fixed_mcs in (4, 6, 7):
+        if trial.use_l4 or not trial.fast_control or trial.fixed_mcs != mcs:
+            raise HTTPException(422, f"Packet trials require raw bytes, fast controls and fixed MCS {mcs}.")
+        slots = math.ceil(size / slot)
+        if slots > 5:
+            raise HTTPException(422, f"Direct packet fits {5*slot} B at MCS {mcs}. Choose Connected or a higher SNR.")
+        if "burst" in trial.model_fields_set and trial.burst != slots:
+            raise HTTPException(422, f"This packet needs a burst of {slots} subframes at MCS {mcs}.")
+        return trial.model_copy(update={"burst": slots})
+    return trial
 
 
 def validated_frame(encoded: str) -> bytes:
@@ -140,6 +163,7 @@ def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
     """Only forward verified counters from a matching, complete simulated run."""
     data = json.loads(text)
     if (not isinstance(data, dict) or data.get("pass") is not True or data.get("channel") != "awgn"
+            or data.get("packet_mode", False) is not trial.packet_mode
             or data.get("fast_control") is not trial.fast_control or type(data.get("use_l4")) is not bool
             or (not trial.use_l4 and data["use_l4"])):
         raise ValueError("trial mode mismatch")
@@ -157,6 +181,15 @@ def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
     out["fast_controls"] = _number(data, "fast_controls", 0, out["controls"] + out["rx_controls"])
     if not trial.fast_control and out["fast_controls"]:
         raise ValueError("unexpected fast control")
+    if trial.packet_mode:
+        attempts = _number(data, "packet_attempts", 1, 16384)
+        if (data.get("packet_acked") is not True or data.get("disconnect_acked") is not False
+                or out["fast_controls"] != attempts + 1 or out["rx_controls"] != 1
+                or out["bursts"] != attempts or out["controls"] != attempts or len(path) != attempts):
+            raise ValueError("unverified packet receipt")
+        out.update(packet_acked=True, packet_attempts=attempts, disconnect_acked=False)
+    elif data.get("disconnect_acked", True) is not True or data.get("packet_acked", False) is not False:
+        raise ValueError("unverified session close")
     for k in ("seconds", "data_s", "control_s", "turnaround_s"):
         out[k] = _number(data, k, 0, 86400, False)
     if (not out["data_s"] or not out["control_s"]
@@ -174,10 +207,14 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
         payload = Path(folder) / "packet.wx2"
         payload.write_bytes(frame)
         args = [str(python), "-I", "-B", "-m", "hf_ai_modem.cli", "loopback",
-                "--snr", str(trial.snr_db), "--burst", str(trial.burst), "--bw", "2400"]
+                "--snr", str(trial.snr_db), "--bw", "2400"]
+        if trial.packet_mode:
+            args.append("--packet")
+        else:
+            args.extend(["--burst", str(trial.burst)])
         if not trial.use_l4:
             args.append("--no-l4")
-        if trial.fast_control:
+        if trial.fast_control and not trial.packet_mode:
             args.append("--fast-control")
         if trial.fixed_mcs is not None:
             args.extend(["--fixed-mcs", str(trial.fixed_mcs)])
@@ -193,6 +230,8 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
         # v0.2 reports an argument error before starting the trial. Never
         # repeat a timed-out, malformed or unsuccessful round trip.
         argument_error = result.returncode == 2 and b"unrecognized arguments:" in result.stderr
+        if argument_error and trial.packet_mode:
+            raise HTTPException(422, "Direct packet needs a Fireball CLI with loopback --packet and --json.")
         if argument_error and trial.fast_control:
             raise HTTPException(422, "Fast control needs a Fireball CLI with --fast-control and --json. Choose Standard for v0.2.")
         legacy = argument_error and b"--json" in result.stderr
@@ -211,13 +250,11 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
         data = parse_json_trial(text, len(frame), trial)
     if trial.fixed_mcs is not None and any(m != trial.fixed_mcs for m in data["mcs"]):
         raise HTTPException(502, "The recorded MCS path differs from the fixed setting. Try adaptive mode.")
-    return dict(data, fixed_mcs=trial.fixed_mcs)
+    return dict(data, fixed_mcs=trial.fixed_mcs, packet_mode=trial.packet_mode)
 
 
 @router.post("/loopback")
 def loopback(trial: Trial) -> dict:
-    if trial.fixed_mcs is not None and trial.snr_db != 20:
-        raise HTTPException(422, "Fixed MCS 10 requires +20 dB in the loopback lab.")
     python = Path(os.getenv("HF_FIREBALL_PYTHON", ""))
     if not python.is_absolute() or not python.is_file():
         raise HTTPException(503, "Set HF_FIREBALL_PYTHON to the Fireball environment’s Python executable and restart Skywave.")
@@ -225,6 +262,7 @@ def loopback(trial: Trial) -> dict:
         frame = validated_frame(trial.wire_b64)
     except (ValueError, TypeError, IndexError, OverflowError) as exc:
         raise HTTPException(422, "Choose a valid WX2 frame with a matching CRC.") from exc
+    trial = check_trial(trial, len(frame))
     if not _busy.acquire(blocking=False):
         raise HTTPException(409, "A loopback is still running. Try again after it finishes.")
     try:
@@ -233,6 +271,8 @@ def loopback(trial: Trial) -> dict:
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, "The trial exceeded 150 seconds. Try a higher SNR.") from exc
     except (OSError, ValueError, RecursionError) as exc:
+        if trial.packet_mode:
+            raise HTTPException(502, "No verified Direct packet receipt. Check the Fireball build or try Connected.") from exc
         raise HTTPException(502, "No verified round trip. Check the Fireball installation or try a higher SNR.") from exc
     finally:
         _busy.release()

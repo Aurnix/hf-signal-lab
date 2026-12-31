@@ -35,7 +35,7 @@ Use the same host and port for browser persistence. Keep the legacy storage name
 
 Check History against an older model run. A forward step from the last observation must land on a future lead. Analysis explicitly exits replay. In Space compare a scenario with the source snapshot. In Dispatch a time constraint can change bounds, grid and forecast leads. Verify Restore area and the Saildocs preview together.
 
-## Fireball v0.2
+## Fireball loopback and v0.2 status
 
 The integration in `backend/providers/fireball.py` and `frontend/src/components/FireballPanel.tsx` has three paths.
 
@@ -43,17 +43,22 @@ The integration in `backend/providers/fireball.py` and `frontend/src/components/
 2. **Run loopback** uses the separate [Fireball](https://github.com/Aurnix/fireball) Python environment with its CLI and models. In the shell launching Skywave, set `HF_FIREBALL_PYTHON` to that environment’s absolute Python executable path. For example, in PowerShell with sibling checkouts run the following before starting Skywave.
 
    ```powershell
-   $env:HF_FIREBALL_PYTHON = (Resolve-Path '..\hf-ai-modem\.venv\Scripts\python.exe').Path
+   $env:HF_FIREBALL_PYTHON = (Resolve-Path '..\fireball\.venv\Scripts\python.exe').Path
    ```
 
-   The interpreter must support `-I -m hf_ai_modem.cli`. An editable installation of the v0.2 checkout works. Load a current WX2 frame, open a saved packet, or choose a binary WX2Z file of at most 4096 bytes. The backend validates the frame and CRC, runs one isolated two-station software trial, and only accepts a PASS report matching SNR and payload length. The 2.4 kHz AWGN test defaults to one subframe per burst and supports one through five. Compare trials with the same CRC and SNR. The 150-second timeout limits wall time. The reported session time is simulated air time.
+   The interpreter must support `-I -m hf_ai_modem.cli`. An editable installation of the v0.2 checkout works. Load a current WX2 frame, open a saved packet, or choose a binary WX2Z file of at most 4096 bytes. The backend validates the frame and CRC, runs one isolated two-station software trial, and only accepts a PASS report matching SNR and payload length. The 2.4 kHz AWGN panel defaults to automatic burst sizing and raw bytes. Connected supports one to five subframes per burst. The 150-second timeout limits wall time per trial. The reported session time is simulated air time.
+
+   For a short message, choose **Direct packet → Compare with Fast connected** on a Fireball build with `loopback --packet --json`. This is a software-only experiment. Skywave pins one raw WX2 frame and uses the minimum number of slots in both runs. The fixed presets for +5, +10, +15 and +20 dB are MCS 4, 6, 7 and 10 respectively, with 229, 420, 532 and 987 bytes per slot. Direct accepts up to five slots within Skywave’s 4 KiB frame limit. Choose Connected for larger transfers.
+
+   Direct skips connection setup, rate negotiation and disconnect. The receiver checks the packet and replies with a receipt. Skywave validates the reported mode, receipt, attempt count, MCS path, timings and byte counters. Unsupported or failed Direct trials never retry in Connected mode. Trial history stores up to 20 passes in memory. CSV includes the transfer mode, packet receipt and attempt count without the packet contents. Use Direct samples only for similar short packets.
+
 3. **Import a Fireball CLI result** works without an installed modem package on the Skywave computer. Run the following in the Fireball environment and paste all four lines of the PASS report. A log has no file identity. Check what was tested.
 
    ```sh
    python -m hf_ai_modem.cli loopback --snr 10 --burst 1 --payload-file sample.wx2
    ```
 
-Choose **Dispatch → Fireball → Use trial in planner** to put application bytes and simulated session seconds into the currently selected profile. This is an explicit choice. A 190-byte WX2 test produced 196 wire bytes and 10.41 seconds of simulated session air time, about 146 effective bps. Larger messages can amortize setup differently. The prior 4,070 bps reference remains for comparison and existing payload fields. It is independent of current MCS and modem state.
+Choose **Dispatch → Fireball → Use trial in planner** to put application bytes and simulated session seconds into the currently selected profile. This is an explicit choice. An older v0.2 test of 190 WX2 bytes produced 196 wire bytes and 10.41 seconds of simulated session air time, about 146 effective bps. Larger messages can amortize setup differently. The prior 4,070 bps reference remains for comparison and existing payload fields. It is independent of current MCS and modem state.
 
 ## Winlink files
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { burstTiming, codecLabel, controlLabel, importTrial, labelFrame, standardFor,
+import { burstTiming, codecLabel, controlLabel, fastFor, importTrial, labelFrame, packetPlan, standardFor,
   suggestedBurst, toSample, trialsCsv } from "../src/fireball.ts";
 import { airtimeBudget } from "../src/airtime.ts";
 
@@ -36,6 +36,33 @@ test("auto avoids excess padding on short packets and responds to SNR", () => {
   assert.equal(suggestedBurst(938,10,true,false,10), 3);
   assert.equal(suggestedBurst(190,10,true,false), 1);
   assert.ok(suggestedBurst(4096,5,false,true) <= 5);
+});
+
+test("direct selects the smallest legal burst and rejects oversize WX2 frames", () => {
+  for (const [snr,mcs,slot] of [[5,4,229], [10,6,420], [15,7,532], [20,10,987]]) {
+    const capacity = Math.min(4096,slot * 5);
+    assert.deepEqual(packetPlan(slot,snr), {mcs, slots:1, capacity, fits:true});
+    assert.equal(packetPlan(slot+1,snr).slots, 2);
+    assert.equal(packetPlan(capacity,snr).fits, true);
+    assert.equal(packetPlan(capacity+1,snr).fits, false);
+  }
+  assert.equal(packetPlan(938,20).slots,1);
+  assert.equal(packetPlan(938,10).slots,3);
+});
+
+test("Direct compares only with matching raw, fast connected runs and exports receipt status", () => {
+  const connected = {...fast, fixed_mcs:10, burst:1, mcs:[10], packet_mode:false};
+  const direct = {...connected, packet_mode:true, packet_acked:true, packet_attempts:1,
+    fast_controls:2, controls:1, rx_controls:1};
+  assert.equal(fastFor(direct,[direct,connected]),connected);
+  assert.equal(fastFor({...direct,packet_acked:false},[connected]),undefined);
+  assert.equal(standardFor(direct,[{...connected,fast_control:false}]),undefined);
+  for (const change of [{packet:"other"}, {snr_db:5}, {fixed_mcs:null}, {burst:2}, {fast_controls:0},
+    {requested_l4:true}, {use_l4:true}, {wire_bytes:944}, {fast_control:false}, {packet_mode:true}]) {
+    assert.equal(fastFor(direct,[{...connected,...change}]), undefined);
+  }
+  assert.match(trialsCsv([direct]), /,direct,true,1,/);
+  assert.match(toSample(direct).source, /Direct packet · Raw · Fixed MCS 10/);
 });
 
 test("modem counters supersede estimates and the planner keeps full session time", () => {
