@@ -1,3 +1,4 @@
+import { chartTime, nearestHour, utc, HOUR } from "../mapForecast";
 import { marineSafety } from "../feeds";
 import { useWorkspaceState } from "../workspace";
 import React, { useEffect, useId, useMemo, useState } from "react";
@@ -16,7 +17,10 @@ interface Props {
   units: UnitSystem;
   forecastModel?: string;
   onChangeModel?: (model: string) => void;
-  activeForecastHour?: number;
+  mapTime: number;
+  runTime: number;
+  mapHours: number[];
+  requestMap: (target: number, hour: number) => void;
 }
 
 type ChartTab = "24h" | "48h" | "wind" | "precip" | "baro" | "7day" | "marine";
@@ -601,7 +605,8 @@ function sparseSeries(rows: HourlyPoint[], tab: ChartTab) {
     : p.temp_c == null || p.dewp_c == null || p.precip_prob == null);
 }
 
-function PartialChart({ rows, tab, units, index, select }: {
+function PartialChart({ rows, tab, units, index, select, mapIndex }: {
+  mapIndex: number;
   rows: HourlyPoint[]; tab: ChartTab; units: UnitSystem;
   index: number | null; select: (idx: number) => void;
 }) {
@@ -637,6 +642,7 @@ function PartialChart({ rows, tab, units, index, select }: {
               <circle cx={x(j)} cy={y(v)} r={i === j ? 4 : 1} fill="var(--text-value)" />
             </g>
           ))}
+          {mapIndex >= 0 && <line x1={x(mapIndex)} x2={x(mapIndex)} y1={8} y2={117} stroke="var(--accent)" strokeDasharray="3 2" />}
           <line x1={x(i)} x2={x(i)} y1={8} y2={117} stroke="var(--warn)" />
           <text x={48} y={132} fill="var(--text-soft)">+{rows[0].offset_h}h</text>
           <text x={378} y={132} textAnchor="end" fill="var(--text-soft)">+{rows[last].offset_h}h</text>
@@ -653,27 +659,27 @@ export const MeteogramPanel: React.FC<Props> = ({
   units,
   forecastModel,
   onChangeModel,
-  activeForecastHour = 0,
+  mapTime, runTime, mapHours, requestMap,
 }) => {
   const rawUid = useId();
   const gid = useMemo(() => rawUid.replace(/[^a-zA-Z0-9_-]/g, ""), [rawUid]);
 
   const [tab, setTab] = useWorkspaceState<ChartTab>("MeteogramPanel.tab", "24h");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
+  const [pin, setPin] = useState<{ time: number; index: number } | null>(null);
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
 
   // Press Escape anywhere to unpin a locked comparison hour
   useEffect(() => {
-    if (pinnedIdx === null) return;
+    if (pin === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector(".modal-backdrop,dialog[open]")) {
-        setPinnedIdx(null);
+        setPin(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pinnedIdx]);
+  }, [pin]);
 
   const hourly = dashboard?.weather.hourly ?? EMPTY_HOURLY;
   const grid48 = dashboard?.weather.grid_48h ?? EMPTY_GRID48;
@@ -691,7 +697,7 @@ export const MeteogramPanel: React.FC<Props> = ({
 
   useEffect(() => {
     setHoverIdx(null);
-    setPinnedIdx(null);
+    setPin(null);
   }, [hfRxMeta?.packet_id, dashboard?.location.id]);
   const marine = dashboard?.marine ?? null;
   const marineAvailable = Boolean(marine?.available);
@@ -704,9 +710,9 @@ export const MeteogramPanel: React.FC<Props> = ({
   const is48Tab = tab === "48h" || tab === "baro";
   const isBaroTab = tab === "baro";
   const slice: HourlyPoint[] = useMemo(
-    // Received offsets start at zero. Keep the endpoint available for pinning.
-    () => hourly.slice(0, (is48Tab ? 48 : 24) + (received ? 1 : 0)),
-    [hourly, is48Tab, received]
+    // Live and packet series start at zero. Include the +24h or +48h endpoint.
+    () => hourly.slice(0, is48Tab ? 49 : 25),
+    [hourly, is48Tab]
   );
 
   const marinePoints: MarinePoint[] = useMemo(() => {
@@ -1325,12 +1331,9 @@ export const MeteogramPanel: React.FC<Props> = ({
     () => (isMarineTab ? marinePoints.map((p) => p.time) : slice.map((p) => p.time)),
     [isMarineTab, marinePoints, slice]
   );
-  const activeOffsets = useMemo(
-    () =>
-      isMarineTab
-        ? marinePoints.map((p) => p.offset_h)
-        : slice.map((p, i) => (p && Number.isFinite(p.offset_h) ? p.offset_h : i)),
-    [isMarineTab, marinePoints, slice]
+  const activeInstants = useMemo(() =>
+    activeTimes.map(time => chartTime(time, utcOffsetSeconds)),
+    [activeTimes, utcOffsetSeconds]
   );
   const activeLen = isMarineTab ? marinePoints.length : slice.length;
 
@@ -1417,32 +1420,23 @@ export const MeteogramPanel: React.FC<Props> = ({
     cur?.is_day,
   ]);
 
-  // Synoptic map forecast scrubber sync marker (MAP +Xh)
+  // The model lead is relative to its run. The station chart starts at
+  // the observation hour and may use a different time zone or model.
   const mapScrubber = useMemo(() => {
-    const fhr = finiteOr(activeForecastHour, 0);
-    if (fhr <= 0 || activeOffsets.length === 0 || tab === "7day") return null;
-
-    const firstOff = activeOffsets[0];
-    const lastOff = activeOffsets[activeOffsets.length - 1];
-    const label = `MAP +${Math.round(fhr)}h`;
-
-    if (fhr < firstOff) return null;
-    if (fhr > lastOff) {
+    if (received || !Number.isFinite(mapTime) || !activeInstants.length || tab === "7day") return null;
+    const label = "MAP " + utc(mapTime, false);
+    if (mapTime < activeInstants[0]) return null;
+    if (mapTime > activeInstants[activeInstants.length - 1]) {
       return { status: "beyond" as const, x: W - padR, label };
     }
-
-    let x = activeXs[0];
-    for (let i = 1; i < activeOffsets.length; i++) {
-      if (fhr <= activeOffsets[i]) {
-        const span = activeOffsets[i] - activeOffsets[i - 1];
-        const frac = span > 0 ? clamp((fhr - activeOffsets[i - 1]) / span, 0, 1) : 0;
-        x = activeXs[i - 1] + frac * (activeXs[i] - activeXs[i - 1]);
-        break;
-      }
-    }
+    const i = activeInstants.findIndex(ms => ms >= mapTime);
+    if (i < 0) return null;
+    const x = i === 0 ? activeXs[0] : activeXs[i - 1] +
+      (activeXs[i] - activeXs[i - 1]) * (mapTime - activeInstants[i - 1]) /
+      (activeInstants[i] - activeInstants[i - 1]);
     if (!Number.isFinite(x)) return null;
     return { status: "in-range" as const, x, label };
-  }, [activeForecastHour, activeOffsets, activeXs, tab]);
+  }, [received, mapTime, activeInstants, activeXs, tab]);
 
   const refNow = hourly.length > 0 ? hourly[0] : null;
   const marineRefNow = marinePoints.length > 0 ? marinePoints[0] : null;
@@ -1456,6 +1450,15 @@ export const MeteogramPanel: React.FC<Props> = ({
   const hoverPct =
     hoverX != null && Number.isFinite(hoverX) ? (hoverX / W) * 100 : 50;
 
+  // Station feeds roll forward on refresh. Only undated packet slots use a fixed index.
+  const pinnedIdx = pin && Number.isFinite(pin.time) ? activeInstants.indexOf(pin.time) : pin?.index;
+  const togglePin = (index: number) => {
+    const time = isMarineTab ? activeInstants[index] : chartTime(hourly[index]?.time, utcOffsetSeconds);
+    setPin(prev => {
+      const same = Number.isFinite(time) ? prev?.time === time : prev?.index === index;
+      return same ? null : { time, index };
+    });
+  };
   const validPinnedIdx =
     pinnedIdx != null && pinnedIdx >= 0 && pinnedIdx < activeLen
       ? pinnedIdx
@@ -1464,6 +1467,9 @@ export const MeteogramPanel: React.FC<Props> = ({
     !isMarineTab && validPinnedIdx != null ? slice[validPinnedIdx] : null;
   const pinnedMarine =
     isMarineTab && validPinnedIdx != null ? marinePoints[validPinnedIdx] : null;
+  const pinTime = validPinnedIdx == null ? NaN : activeInstants[validPinnedIdx];
+  const pinHour = nearestHour(mapHours, runTime, pinTime);
+  const pinTarget = pinHour == null ? NaN : runTime + pinHour * HOUR;
   const pinX = validPinnedIdx != null ? activeXs[validPinnedIdx] : null;
   const pinPct = pinX != null && Number.isFinite(pinX) ? (pinX / W) * 100 : 50;
 
@@ -1659,7 +1665,7 @@ export const MeteogramPanel: React.FC<Props> = ({
   };
 
   return (
-    <div className="panel" style={{ flex: 0.94 }}>
+    <div className="panel meteo-panel" style={{ flex: 0.94 }}>
       <div className="panel-head">
         <span
           style={{
@@ -1677,7 +1683,7 @@ export const MeteogramPanel: React.FC<Props> = ({
               ? "METEOGRAM & 7-DAY OUTLOOK"
               : tab === "marine"
               ? "METEOGRAM & MARINE SWELL"
-              : "METEOGRAM & 48H FORECAST GRID"}
+              : "Meteogram"}
           </span>
           {hfRxMeta?.active && (
             <span
@@ -1758,7 +1764,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                 }
                 onClick={() => {
                   if ((t === "marine") !== (tab === "marine")) {
-                    setPinnedIdx(null);
+                    setPin(null);
                   }
                   setTab(t);
                   setHoverIdx(null);
@@ -1791,6 +1797,15 @@ export const MeteogramPanel: React.FC<Props> = ({
         </div>
       </div>
 
+      {!received && tab !== "7day" && Number.isFinite(pinTime) && (
+        <div className="pin-link">
+          <strong>Pin {utc(pinTime)}</strong>
+          {pinHour != null ? <button className="chrome-btn" onClick={() => requestMap(pinTime, pinHour)}>
+            {pinTarget === pinTime ? "Show on map" : "Nearest frame"} · {utc(pinTarget)} (+{pinHour}h)
+          </button> : <span>No matching model run</span>}
+          <button className="chrome-btn" onClick={() => setPin(null)}>Unpin</button>
+        </div>
+      )}
       <div
         className="panel-body tight"
         style={{
@@ -2217,7 +2232,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                     onClick={(e) => {
                       const idx = clientEventToIdx(e);
                       if (idx === null) return;
-                      setPinnedIdx((prev) => (prev === idx ? null : idx));
+                      togglePin(idx);
                     }}
                   >
                     <defs>
@@ -2938,7 +2953,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setPinnedIdx(null);
+                              setPin(null);
                             }}
                             aria-label="Unpin comparison hour"
                             style={{
@@ -3013,7 +3028,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                   {marinePinDelta ? (
                     <button
                       type="button"
-                      onClick={() => setPinnedIdx(null)}
+                      onClick={() => setPin(null)}
                       title="Click or press Esc to unpin"
                       style={{
                         background: "var(--sel-bg)",
@@ -3616,7 +3631,7 @@ export const MeteogramPanel: React.FC<Props> = ({
         ) : (
           <>
             {received || sparseSeries(slice, tab) ? (
-              <PartialChart rows={slice} tab={tab} units={units} index={pinnedIdx} select={setPinnedIdx} />
+              <PartialChart mapIndex={activeInstants.indexOf(mapTime)} rows={slice} tab={tab} units={units} index={validPinnedIdx} select={togglePin} />
             ) : (
             <div
               style={{
@@ -3751,7 +3766,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => setPinnedIdx(null)}
+                        onClick={() => setPin(null)}
                         aria-label="Unpin hour"
                         style={{
                           background: "transparent",
@@ -3817,7 +3832,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                   onClick={(e) => {
                     const idx = clientEventToIdx(e);
                     if (idx === null) return;
-                    setPinnedIdx((prev) => (prev === idx ? null : idx));
+                    togglePin(idx);
                   }}
                 >
                   <defs>
@@ -5034,7 +5049,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setPinnedIdx(null);
+                          setPin(null);
                         }}
                         aria-label="Unpin comparison hour"
                         style={{
@@ -5131,27 +5146,32 @@ export const MeteogramPanel: React.FC<Props> = ({
                   <tbody>
                     {grid48.map((r) => {
                       const stepH = parseStepHour(r.label);
-                      const isMapStep =
-                        activeForecastHour > 0 &&
-                        stepH !== null &&
-                        Math.abs(stepH - activeForecastHour) <= 2;
+                      const rowTime = chartTime(r.time, utcOffsetSeconds);
+                      const isMapStep = !received && Number.isFinite(mapTime) && rowTime === mapTime;
                       return (
                         <tr
                           key={r.label}
-                          title="Click to pin this forecast hour on the chart"
+                          tabIndex={0}
+                          aria-label={r.label + " · " + utc(rowTime) + " · Pin forecast"}
+                          aria-current={isMapStep ? "time" : undefined}
+                          title={"Pin " + r.label + " · " + utc(rowTime)}
+                          onKeyDown={e => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.currentTarget.click();
+                            }
+                          }}
                           onClick={() => {
                             if (stepH === null) return;
                             const targetIdx = hourly.findIndex(
                               (h) => Math.round(h.offset_h) === stepH
                             );
-                            const idx =
-                              targetIdx >= 0
-                                ? targetIdx
-                                : Math.min(stepH, Math.max(0, hourly.length - 1));
+                            if (targetIdx < 0) return;
+                            const idx = targetIdx;
                             if (idx >= slice.length && !is48Tab) {
                               setTab("48h");
                             }
-                            setPinnedIdx((prev) => (prev === idx ? null : idx));
+                            togglePin(idx);
                           }}
                           style={{
                             cursor: "pointer",

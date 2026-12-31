@@ -471,18 +471,34 @@ export default function App() {
     await dashPromise;
   };
 
-  const handleToggleLayer = async (key: keyof MapLayerFlags) => {
+  // Serialize configuration writes so rapid preset changes cannot finish out of order.
+  const layerWrites = useRef(Promise.resolve());
+  const layerRevision = useRef(0);
+  const confirmedLayers = useRef<MapLayerFlags | null>(null);
+  const handleLayers = (next: MapLayerFlags) => {
     if (!config) return;
-    const prevLayers = config.map_layers;
-    const next = { ...prevLayers, [key]: !prevLayers[key] };
-    setConfig((prev) => (prev ? { ...prev, map_layers: next } : prev));
-    try {
-      const res = await api.patchConfig({ map_layers: next });
-      setConfig((prev) => (prev ? { ...prev, map_layers: res.config.map_layers } : res.config));
-    } catch (e) {
-      setConfig((prev) => (prev ? { ...prev, map_layers: prevLayers } : prev));
-      setError(String(e));
-    }
+    const revision = ++layerRevision.current;
+    confirmedLayers.current ??= config.map_layers;
+    setConfig(prev => prev && { ...prev, map_layers: next });
+    layerWrites.current = layerWrites.current.then(async () => {
+      if (revision !== layerRevision.current) return;
+      try {
+        const result = await api.patchConfig({ map_layers: next });
+        confirmedLayers.current = result.config.map_layers;
+      } catch {
+        if (revision === layerRevision.current) pushToast("Layer settings could not be saved", "err");
+      }
+      const confirmed = confirmedLayers.current;
+      if (confirmed && revision === layerRevision.current) {
+        setConfig(prev => prev && { ...prev, map_layers: confirmed });
+      }
+    });
+  };
+
+  const saveMapPoint = async (point: { name: string; grid: string; lat: number; lon: number }) => {
+    const res = await api.addLocation({ ...point, make_active: false });
+    setConfig(prev => prev && { ...prev, locations: res.config.locations });
+    pushToast(`Saved ${res.location.name} · ${res.location.grid}`, "ok");
   };
 
   const handleSelectStation = (st: HFStation) => {
@@ -827,7 +843,8 @@ export default function App() {
             dashboard={dashboard}
             units={config.units}
             layers={config.map_layers}
-            onToggleLayer={handleToggleLayer}
+            onLayers={handleLayers}
+            onSavePoint={saveMapPoint}
             onSelectLocation={handleSelectLocation}
             onSelectStation={handleSelectStation}
             onStepFreq={handleStepFreq}

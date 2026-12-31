@@ -1,3 +1,4 @@
+import { chartTime, matchesPoint, modelRun, frameHours } from "../mapForecast";
 import { Divider, WeatherLayout, type Desk } from "./WeatherLayout";
 import { useWorkspaceState } from "../workspace";
 import { alertStatus, feedSummary, marineSafety, packetLabel } from "../feeds";
@@ -30,7 +31,8 @@ interface Props {
   dashboard: DashboardPayload | null;
   units: UnitSystem;
   layers: MapLayerFlags;
-  onToggleLayer: (k: keyof MapLayerFlags) => void;
+  onLayers: (layers: MapLayerFlags) => void;
+  onSavePoint: (point: { name: string; grid: string; lat: number; lon: number }) => Promise<void>;
   onSelectLocation: (locId: string) => void;
   onSelectStation: (station: HFStation) => void;
   onStepFreq: (deltaHz: number) => void;
@@ -361,7 +363,8 @@ export const WeatherView: React.FC<Props> = ({
   dashboard,
   units,
   layers,
-  onToggleLayer,
+  onLayers,
+  onSavePoint,
   onSelectLocation,
   onSelectStation,
   onStepFreq,
@@ -377,6 +380,7 @@ export const WeatherView: React.FC<Props> = ({
 }) => {
   const [leftTab, setLeftTab] = useWorkspaceState<"locations" | "stations" | "hfrx">("WeatherView.leftTab", "locations");
   const [listFilter, setListFilter] = useWorkspaceState("WeatherView.listFilter", "");
+  const [chartRequest, setChartRequest] = useState<{ target: number; hour: number } | null>(null);
   const [activeFhr, setActiveFhr] = useState(0);
   const [activeSynoptic, setActiveSynoptic] = useState<SynopticPayload | null>(null);
   const [rfGain, setRfGain] = useWorkspaceState("WeatherView.rfGain", 14); // 0..18 LEDs
@@ -429,7 +433,7 @@ export const WeatherView: React.FC<Props> = ({
     ? { ...dashboard.marine, safety: marineSafety(dashboard, nowMs) } : null, [dashboard, nowMs]);
   const hfRxPackets = useMemo(() => dashboard?.hf_rx_packets ?? [], [dashboard?.hf_rx_packets]);
   const activeHfRxPacketId = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta.packet_id : null;
-  const liveSyn = activeSynoptic ?? dashboard?.synoptic ?? null;
+  const liveSyn = activeSynoptic ?? (activeFhr === 0 ? dashboard?.synoptic ?? null : null);
 
   useEffect(() => {
     updateListFade();
@@ -646,20 +650,26 @@ export const WeatherView: React.FC<Props> = ({
             <div className="bracket-bar" style={{ gap: 3 }}>
               <button
                 className={`bracket-btn ${leftTab === "locations" ? "active" : ""}`}
+                title="QTH locations"
+                aria-pressed={leftTab === "locations"}
                 onClick={() => setLeftTab("locations")}
                 style={{ fontSize: 9.5, padding: "2px 5px" }}
               >
-                [QTH LOCATIONS]
+                QTH
               </button>
               <button
                 className={`bracket-btn ${leftTab === "stations" ? "active" : ""}`}
+                title="HF stations"
+                aria-pressed={leftTab === "stations"}
                 onClick={() => setLeftTab("stations")}
                 style={{ fontSize: 9.5, padding: "2px 5px" }}
               >
-                [HF STATIONS]
+                Stations
               </button>
               <button
                 className={`bracket-btn ${leftTab === "hfrx" ? "active" : ""}`}
+                title="HF-RX packets"
+                aria-pressed={leftTab === "hfrx"}
                 onClick={() => setLeftTab("hfrx")}
                 style={{
                   fontSize: 9.5,
@@ -669,7 +679,7 @@ export const WeatherView: React.FC<Props> = ({
                   gap: 3,
                 }}
               >
-                <span>[HF-RX]</span>
+                <span>HF-RX</span>
                 {hfRxPackets.length > 0 && (
                   <span
                     style={{
@@ -710,7 +720,7 @@ export const WeatherView: React.FC<Props> = ({
                 title="Import, inspect, or simulate off-grid HF-RX packets (O)"
                 style={{ fontSize: 9.5, padding: "2px 5px" }}
               >
-                [IMPORT / SIM]
+                Import
               </button>
             )}
           </div>
@@ -1008,7 +1018,7 @@ export const WeatherView: React.FC<Props> = ({
                       onClick={() => onOpenOffline?.()}
                       style={{ fontSize: 10, padding: "3px 8px" }}
                     >
-                      [IMPORT / SIM]
+                      Import
                     </button>
                   )}
                 </div>
@@ -1227,7 +1237,9 @@ export const WeatherView: React.FC<Props> = ({
           }
           dashboard={dashboard}
           layers={layers}
-          onToggleLayer={onToggleLayer}
+          onLayers={onLayers}
+          onSavePoint={onSavePoint}
+          chartRequest={chartRequest}
           units={units}
           onForecastChange={handleForecastChange}
           onLoadHfRxPacket={onLoadHfRxPacket}
@@ -1239,7 +1251,10 @@ export const WeatherView: React.FC<Props> = ({
           units={units}
           forecastModel={config.forecast_model}
           onChangeModel={onChangeModel}
-          activeForecastHour={activeFhr}
+          mapTime={activeFhr > 0 || chartRequest ? chartTime(liveSyn?.valid_time) : NaN}
+          runTime={modelRun(liveSyn)}
+          mapHours={frameHours(liveSyn)}
+          requestMap={(target, hour) => setChartRequest({ target, hour })}
         />
       </div>
 
@@ -1297,7 +1312,7 @@ export const WeatherView: React.FC<Props> = ({
           <div className="panel-body tight">
             {activeFhr > 0 &&
               liveSyn?.qth_forecast &&
-              (liveSyn.forecast_hour ?? activeFhr) === activeFhr && (
+              matchesPoint(liveSyn) && liveSyn.forecast_hour === activeFhr && (
               <div
                 style={{
                   display: "flex",

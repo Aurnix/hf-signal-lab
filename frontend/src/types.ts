@@ -386,6 +386,9 @@ export interface SynopticPayload {
   cached_fhrs?: number[];
   model_tier?: string;
   hrrr_warming?: boolean;
+  hrrr_available_fhrs?: number[];
+  hrrr_cached_fhrs?: number[];
+  hrrr_cycle?: string;
   hrrr_status?: Record<string, unknown>;
   qth_forecast?: {
     lat: number;

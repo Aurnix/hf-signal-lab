@@ -13,7 +13,7 @@ The first implementation pass covers provider health, packet handling, WX Dispat
 
 **Next review**
 
-Run the interactive checks in the implementation record on Windows. Resolve any clipping or keyboard conflicts there first. Then continue B3 and extend the health model to the remaining products.
+Review the B3 live checks below. Prioritize native WebView2 scaling, regional model transitions and packet isolation. Extend the health model to the remaining products.
 
 The tasks below are a suggested sequence. Each row is a unit of review. Check the actual branch before starting a row. An item marked **planned** describes desired behavior, not current behavior. Existing tests and source take precedence over stale handoff claims. New paths and API fields are proposals unless explicitly identified as existing.
 
@@ -26,7 +26,7 @@ The tasks below are a suggested sequence. Each row is a unit of review. Check th
 | [A4](#a4) | Separate Saildocs export from local packet production | A0 | Copy, preview, verified save and explicit load implemented |
 | [B1](#b1) | Workspace lifetime and persistence | A3 | In-memory drafts, bounded session history, route inputs and selections implemented. Full viewport restore pending |
 | [B2](#b2) | Responsive shell, layout presets, typography and key handling | B1 | Three presets, adjustable rails, chart split, map focus and compact waterfall implemented. Native visual checks pending |
-| [B3](#b3) | Map layers, forecast time and source inspection | B2, A1 | Planned |
+| [B3](#b3) | Map layers, forecast time and source inspection | B2, A1 | Implemented and exercised with live GFS in the local browser. Regional transitions and native checks pending |
 | [B4](#b4) | First run, documentation, offline installation and CI | Start now, finish after B2 | Planned |
 | [C1](#c1) | Station history and event recorder | A1–A3 | Planned |
 | [C2](#c2) | Barograph, verification and historical replay | C1 | Planned |
@@ -459,7 +459,7 @@ In an isolated working copy and profile, 49 Python tests passed with `python -m 
 
 A separate local React server-render check exercised Weather, Comms, Space and Dispatch with three FastAPI fixtures each. The cases were disconnected, partial with valid zero readings, and a selected packet. All twelve rendered without exceptions or visible NaN, Infinity or undefined strings. Arithmetic checks covered 1180, 1280, 1320, 1366, 1560 and 1920 px wide layouts. Vite warned about the application and MapLibre chunk sizes. FastAPI TestClient emitted an httpx deprecation warning.
 
-### Remaining interactive checks
+### Follow-up checks from the first pass
 
 1. At 1180×740 and 1366×768 with Windows scaling, inspect the header, dashboard rails, forecast tabs and Dispatch controls. Repeat at 1560×940 and 1920×1080. Confirm the map canvas follows divider drags and reset, and that the overlay does not drift when toggling M.
 2. Open Feed Status. Check Tab, Escape and focus restoration. Verify that Space on a focused button and arrows on a divider or range control leave forecast playback alone.
@@ -467,4 +467,14 @@ A separate local React server-render check exercised Weather, Comms, Space and D
 4. Confirm live provider payloads and cached GFS behavior on a connected machine. Exercise a model update between preview and save. Inspect an imported WX2 file and a locally created packet in the device preview.
 5. Recheck rapid location changes, adding or deleting a QTH while viewing a packet, and a failed return to live data. Extend independent age checks to ancillary products such as TAF, tides, radar and satellite imagery.
 
-Interactive browser and WebView2 behavior, Windows scaling, live endpoints, hardware and over-the-air transport remain unverified. No new RF transport or background recording was introduced.
+The first pass left interactive browser and WebView2 behavior, Windows scaling, live endpoints, hardware and over-the-air transport unverified. The B3 record below covers subsequent browser checks. No new RF transport or background recording was introduced.
+
+### B3 implementation and live checks · 31 December 2026
+
+- The map has a compact toolbar and a separate forecast timeline. Step with the arrows, play model frames or choose Analysis to resume live layers. Hover over a lead for the time on the displayed run and cache hints. Radar playback has its own timestamp and control. RainViewer history requires a past frame within 30 minutes. The application cannot independently date the pixels in a provider's latest-only tiles.
+- Open Layers to toggle grouped controls, pin up to three shortcuts, or choose Surface, Aviation, Marine or HF. Custom restores the most recent manual selection. Pins and the custom backup last for the workspace session. Layer flags still use the existing configuration store. Disabled controls explain packet, offline base and forecast restrictions.
+- Pin a row or a chart point and choose Show on map or Nearest frame. The pin follows the UTC instant on refresh. The map uses the returned valid time for its marker and station sample, marks substitutions and rejects mismatched leads and missing future data. Chart offsets and model leads have separate origins. At the same valid instant the local test showed +6h on the station chart and +12h on the 00Z GFS run.
+- Click an unoccupied spot to inspect its Maidenhead grid, coordinates, distance, bearing, nearest grid sample and available METAR. The distance to the sample describes its spatial precision. Waypoint changes the route. Save QTH adds an inactive location. Copy uses the clipboard and displays the coordinates if permission fails.
+- Ran 49 backend and 15 frontend tests, a production TypeScript/Vite build and 12 temporary render checks across four workspaces with dashboard, packet and partial inputs. Existing bundle size and TestClient deprecation warnings remain.
+- Exercised the local browser at 1180×740, 1280×720 and 1560×940 across the pass. Checked live GFS, keyboard stepping, radar and forecast playback, forecast layer locks, Marine and Custom, map focus, both rails, inspection, waypoint creation, the legend, and bidirectional time alignment. Confirmed both chart endpoints and a +48h pin across New Year. A requested 2 January 06:00Z correctly reported the nearest available frame at 00:00Z. Returned to Analysis.
+- Still to exercise on target hardware are scaled WebView2 layouts, live HRRR warm-up and cycle changes, packet switching during a fetch, context restoration and prolonged pan/zoom. The save form was opened without writing a test location. Clipboard writes and a real hourly rollover were not exercised.
