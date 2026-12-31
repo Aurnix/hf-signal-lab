@@ -38,3 +38,7 @@
 @media (max-height: 780px) {
   .airtime { gap: 4px; padding: 6px; }
 }
+
+.smart-plan { display:grid; gap:5px; padding:8px; border-radius:6px; background:var(--panel); border-left:2px solid var(--accent); }
+.smart-plan label { display:flex; gap:6px; flex-wrap:wrap; justify-content:space-between; align-items:center; color:var(--accent); font-weight:700; }
+.smart-plan button { justify-content:center; color:var(--accent); }

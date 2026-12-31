@@ -18,5 +18,5 @@ export function stationView(
 }
 
 export function homeBeacon(callsign: string, home: SavedLocation) {
-  return `DE ${callsign} QTH ${home.grid} (${home.lat.toFixed(4)}, ${home.lon.toFixed(4)}) SIGNAL LAB WX NODE`;
+  return `DE ${callsign} QTH ${home.grid} (${home.lat.toFixed(4)}, ${home.lon.toFixed(4)}) SKYWAVE WX NODE`;
 }

@@ -28,7 +28,7 @@ import httpx
 from . import gfs_global, synoptic, wx_bundle
 from .maidenhead import latlon_to_maidenhead
 
-HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
+HEADERS = {"User-Agent": "Aurnix-Skywave/1.0"}
 WINLINK_CACHE_DIR = Path.home() / ".hf-signal-lab" / "winlink_cache"
 CACHE_TTL_S = 900.0  # 15 minutes before re-fetching a cached NOAA text bulletin
 

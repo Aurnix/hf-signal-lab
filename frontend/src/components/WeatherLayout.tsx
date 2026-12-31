@@ -126,7 +126,7 @@ export function WeatherLayout({ desk, children, easyActions }: {
       {Object.entries(presets).map(([name, preset]) =>
         <button type="button" className="chrome-btn" key={name}
           title={`Apply ${name} layout`}
-          onClick={() => { update(preset); setFocus(false); }}>{name === "Forecast" ? "Forecast layout" : name}</button>
+          onClick={() => { update(preset); setFocus(false); }}>{name === "Standard" ? name : name + " layout"}</button>
       )}
       {field ? <span title="Switch Field to Desktop to restore your saved waterfall">Waterfall paused</span> : <label className="desk-dock">Waterfall
         <select className="chrome-select" value={focus ? "hidden" : prefs.dock} disabled={focus}

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Activity, X } from "lucide-react";
-import { fireballRequest, importTrial, labelFrame, toSample, type ModemStatus, type Trial } from "../fireball";
+import { burstTiming, fireballRequest, importTrial, labelFrame, toSample, type ModemStatus, type Trial } from "../fireball";
 import { useWorkspaceState } from "../workspace";
 import { showTopic } from "../manual";
 import "./fireball.css";
@@ -41,6 +41,8 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
   const [statusError, setStatusError] = useState("");
   const [benchError, setBenchError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [burst, setBurst] = useState(1);
+  const [trials, setTrials] = useWorkspaceState<Trial[]>("fireball.runs", []);
   const [snr, setSnr] = useState(10);
   const [log, setLog] = useState("");
   const [custom, setCustom] = useState("");
@@ -53,6 +55,9 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
   let info: ReturnType<typeof labelFrame> | null = null;
   try { if (chosen) info = labelFrame(chosen); } catch { /* unsupported frame */ }
   const sample = result && toSample(result);
+  const timing = result && burstTiming(result);
+  const comparisons = result?.crc ? trials.filter(t => t.crc === result.crc && t.app_bytes === result.app_bytes &&
+    t.snr_db === result.snr_db && t.burst !== result.burst) : [];
   useEffect(() => () => {
     statusRequest.current?.abort();
     benchRequest.current?.abort();
@@ -82,9 +87,14 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
     setResult(null);
     setBenchError("");
     try {
-      const data = await fireballRequest<Trial>("loopback", { wire_b64: chosen, snr_db: snr }, request.signal);
+      const data = await fireballRequest<Trial>("loopback", { wire_b64: chosen, snr_db: snr, burst }, request.signal);
       if (data.app_bytes !== info.bytes || data.snr_db !== snr || !toSample(data)) throw Error("Unexpected trial response.");
-      if (!request.signal.aborted) setResult({ ...data, crc: info.crc, source: origin });
+      if (data.burst !== burst) throw Error("Restart Skywave to enable burst selection.");
+      if (!request.signal.aborted) {
+        const trial = { ...data, crc: info.crc, source: origin };
+        setResult(trial);
+        setTrials(old => [trial, ...old.filter(t => t.crc !== trial.crc || t.snr_db !== snr || t.burst !== burst)].slice(0, 20));
+      }
     } catch (e) {
       if (!request.signal.aborted) setBenchError((e as Error).message);
     } finally { setBusy(false); }
@@ -140,9 +150,13 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
           <label>AWGN · SNR <select className="chrome-select" value={snr} disabled={busy} onChange={e => setSnr(Number(e.target.value))}>
             {[5,10,15,20].map(v => <option key={v} value={v}>+{v} dB</option>)}
           </select></label>
-          <span>2.4 kHz · 1 subframe</span>
+          <label>Subframes per burst <select className="chrome-select" value={burst} disabled={busy}
+            onChange={e => setBurst(Number(e.target.value))}>
+            {[1,2,3,4,5].map(n => <option key={n} value={n}>{n}</option>)}
+          </select></label>
           <button type="button" className="btn-primary" disabled={!info || busy || reading} onClick={run}>{busy ? "Working…" : "Run loopback"}</button>
         </div>
+        <p>2.4 kHz · Longer bursts need fewer acknowledgements, but unused slots take airtime. Try another burst size on the same packet to compare.</p>
         {busy && <p role="status">Keep this workspace open. Trials can take up to 150 seconds.</p>}
         {benchError && <p role="alert">{benchError}</p>}
         <details className="fb-import">
@@ -156,7 +170,7 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
           }}>Import result</button>
         </details>
         {result && sample && <div className="fb-result" role="status">
-          <strong>{result.crc ? "Last verified trial · " + result.crc : "Imported CLI report · No file ID"} · {result.source} · {result.snr_db} dB</strong>
+          <strong>{result.crc ? "Last verified trial · " + result.crc : "Imported CLI report · No file ID"} · {result.source} · {result.snr_db} dB{result.burst && " · burst " + result.burst}</strong>
           <dl>
             <div><dt>App payload</dt><dd>{result.app_bytes} B</dd></div>
             <div><dt>Fireball wire</dt><dd>{result.wire_bytes} B</dd></div>
@@ -164,7 +178,18 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
             <div><dt>Effective</dt><dd>{result.effective_bps} bps</dd></div>
           </dl>
           <p>Wire {result.raw_bps} bps · MCS {result.mcs.join(" → ")} · {result.bursts} data / {result.controls} control bursts</p>
-          <p>Includes handshake, ACKs, turnaround and disconnect. A larger GRIB reply can have different throughput. Reserve only extra time.</p>
+          {timing && <>
+            <div className="fb-timing" aria-hidden="true">
+              <span style={{flex: timing.data, background:"var(--accent)"}} />
+              <span style={{flex: timing.controls, background:"var(--warn)"}} />
+              <span style={{flex: timing.turns, background:"var(--text-soft)"}} />
+            </div>
+            <p>Estimated split · <b style={{color:"var(--accent)"}}>Data {(Math.round(timing.data * 100) / 100).toFixed(2)} s</b> · <b style={{color:"var(--warn)"}}>Control {timing.controls.toFixed(2)} s</b> · Turns {timing.turns.toFixed(2)} s</p>
+          </>}
+          <p>Session rates include connection, ACKs, turnaround and disconnect. Already compressed WX2 often gains little from L4. Larger transfers can spread out setup time.</p>
+          {comparisons.length > 0 && <div className="fb-comparison">Same packet and SNR · previous trials
+            {comparisons.map(t => <div key={t.burst}>Burst {t.burst} · {t.seconds} s · {t.effective_bps} bps</div>)}
+          </div>}
           {apply ? <button className="chrome-btn" onClick={() => { apply(sample); dialog.current?.close(); }}>
             {hasSample ? "Replace planner sample" : "Use trial in planner"}</button> :
             <p>Use Dispatch → Fireball to apply this sample to your airtime plan.</p>}

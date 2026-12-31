@@ -1,1 +1,1 @@
-# HF-AI Signal Lab backend package
+# Aurnix Skywave backend package

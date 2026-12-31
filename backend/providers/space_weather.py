@@ -13,7 +13,7 @@ import httpx
 from .health import cached_status, number
 from .maidenhead import solar_elevation_deg
 
-HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
+HEADERS = {"User-Agent": "Aurnix-Skywave/1.0"}
 _CACHE_MAX_ENTRIES = 32
 _CACHE: OrderedDict[str, tuple[float, Any, datetime]] = OrderedDict()
 

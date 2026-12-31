@@ -31,7 +31,7 @@ except Exception:  # pragma: no cover - optional runtime fallback
 
 HRRR_S3_BASE = "https://noaa-hrrr-bdp-pds.s3.amazonaws.com"
 HRRR_CACHE_DIR = Path.home() / ".hf-signal-lab" / "hrrr_cache"
-HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
+HEADERS = {"User-Agent": "Aurnix-Skywave/1.0"}
 
 AVAILABLE_FHRS: tuple[int, ...] = (0, 6, 12, 18)
 

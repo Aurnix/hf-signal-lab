@@ -10,7 +10,7 @@ BUILTIN_THEMES_DIR = PROJECT_ROOT / "themes"
 USER_THEMES_DIR = Path.home() / ".hf-signal-lab" / "themes"
 
 THEME_DISPLAY_NAMES = {
-    "signal_lab": "Signal Lab Slate",
+    "signal_lab": "Skywave Slate",
     "ops_room": "X6100 Ops Room",
     "nerv": "X6100 NERV",
     "night": "X6100 Night Vision",

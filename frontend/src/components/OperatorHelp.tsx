@@ -163,6 +163,7 @@ export function OperatorHelp(props: Props) {
   const shortcuts = [
     ["F1", "Explain the pointed or focused control"],
     ["1 / 2 / 3 / 4", "Weather / Comms / Space / Dispatch"],
+    ["B", "Weather briefing and offline assistant"],
     ["M", "Weather · Focus map or restore panels"],
     ["← / →", "Weather · Step through live forecast hours"],
     ["Space", "Weather · Play or pause the live forecast"],

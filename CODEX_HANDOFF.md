@@ -1,4 +1,4 @@
-# HF Signal Lab · Codex handoff
+# Aurnix Skywave · Codex handoff
 
 ## Resume work
 
@@ -27,19 +27,25 @@ python app.py --server-only --host 127.0.0.1 --port 18766
 
 Open http://127.0.0.1:18766/ on the machine running the server. Rebuild after frontend edits. Restart after Python changes. The server uses the user’s local configuration under `~/.hf-signal-lab`. For isolated testing use a disposable profile. Cached products and user settings should stay out of commits.
 
+## Skywave integration checks
+
+Use the same host and port for browser persistence. Keep the legacy storage names. Open Briefing (B), ask a built-in question, and compare the cache inventory with Read GFS from disk. A new disk read replaces the earlier GFS inventory for that cycle. Optional Ollama and Hamlib are explicit local requests. Routine tests use fixtures.
+
+Check History against an older model run. A forward step from the last observation must land on a future lead. Analysis explicitly exits replay. In Space compare a scenario with the source snapshot. In Dispatch a time constraint can change bounds, grid and forecast leads. Verify Restore area and the Saildocs preview together.
+
 ## Fireball v0.2
 
 The integration in `backend/providers/fireball.py` and `frontend/src/components/FireballPanel.tsx` has three paths.
 
 1. **Read status** is opt-in and local. It expects an already running Fireball command service at 127.0.0.1 port 8300. It checks the v0.2 greeting before writing STATUS and closes after one snapshot. It never opens data port 8301 or issues a PTT or connect command. A TX counter can advance before an acknowledgement. No rate is inferred for the planner from a status snapshot.
-2. **Run loopback** uses the separate [Fireball](https://github.com/Aurnix/fireball) Python environment with its CLI and models. In the shell launching Signal Lab, set `HF_FIREBALL_PYTHON` to that environment’s absolute Python executable path. For example, in PowerShell with sibling checkouts run the following before starting Signal Lab.
+2. **Run loopback** uses the separate [Fireball](https://github.com/Aurnix/fireball) Python environment with its CLI and models. In the shell launching Skywave, set `HF_FIREBALL_PYTHON` to that environment’s absolute Python executable path. For example, in PowerShell with sibling checkouts run the following before starting Skywave.
 
    ```powershell
    $env:HF_FIREBALL_PYTHON = (Resolve-Path '..\hf-ai-modem\.venv\Scripts\python.exe').Path
    ```
 
-   The interpreter must support `-I -m hf_ai_modem.cli`. An editable installation of the v0.2 checkout works. Load a current WX2 frame, open a saved packet, or choose a binary WX2Z file of at most 4096 bytes. The backend validates the frame and CRC, runs one isolated two-station software trial, and only accepts a PASS report matching SNR and payload length. The fixed 2.4 kHz AWGN test uses one subframe per burst. The 150-second timeout limits wall time. The reported session time is simulated air time.
-3. **Import a Fireball CLI result** works without an installed modem package on the Signal Lab computer. Run the following in the Fireball environment and paste all four lines of the PASS report. A log has no file identity. Check what was tested.
+   The interpreter must support `-I -m hf_ai_modem.cli`. An editable installation of the v0.2 checkout works. Load a current WX2 frame, open a saved packet, or choose a binary WX2Z file of at most 4096 bytes. The backend validates the frame and CRC, runs one isolated two-station software trial, and only accepts a PASS report matching SNR and payload length. The 2.4 kHz AWGN test defaults to one subframe per burst and supports one through five. Compare trials with the same CRC and SNR. The 150-second timeout limits wall time. The reported session time is simulated air time.
+3. **Import a Fireball CLI result** works without an installed modem package on the Skywave computer. Run the following in the Fireball environment and paste all four lines of the PASS report. A log has no file identity. Check what was tested.
 
    ```sh
    python -m hf_ai_modem.cli loopback --snr 10 --burst 1 --payload-file sample.wx2

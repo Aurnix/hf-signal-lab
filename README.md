@@ -1,10 +1,40 @@
-# HF-AI Signal Lab — Weather Station & Comms Terminal
+# Aurnix Skywave
 
-A dark-ops desktop weather, synoptic analysis, space-weather, and HF comms workstation built around the **OpenX6X00 `theme.json`** visual language and the canonical **`wx_bundle_v1`** wire schema for future X6100 on-device parity and **Fireball (`hf-ai-modem`)** integration.
+Skywave is a desktop workstation for local weather, HF propagation, off-grid forecasts and simulated communications. It continues HF Signal Lab on the same settings and packet formats. Existing installations still use `~/.hf-signal-lab` and the original browser storage keys. Browser data belongs to a particular host and port.
+
+## Start on Windows
+
+Use Python 3.11 or later. From a fresh checkout, build the frontend with Node 22.18+ or 24. The downloadable Skywave archive includes the production frontend so you can skip the Node step.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# Source checkouts only
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+# With the frontend built, open the browser
+.\launch.bat --web
+```
+
+For the native WebView2 window run `.\launch.bat`. For a local server use `.\launch.bat --server-only --host 127.0.0.1 --port 18767`. See [CODEX_HANDOFF.md](CODEX_HANDOFF.md) for tests, Fireball setup and Winlink workflows.
+
+## Explore Skywave
+
+- **Briefing (B)** shows the source, condition changes, storm signals and coverage for 6 to 48 hours. Select a trend and scrub the chart. Ask built-in questions offline. Under Cached forecasts and space weather, read the selected GFS cycle at the station from disk. A packet briefing uses the packet’s own readings.
+- **Optional local AI** uses an existing [Ollama](https://docs.ollama.com/api/generate) service on 127.0.0.1:11434. Choose Find local models, select an installed model, then ask a question. Skywave sends the question and briefing snapshot to that local service. It does not install models or execute generated instructions. Verify outputs against observations and official advisories.
+- **Weather → History** opens 24 completed UTC hours of [AviationWeather](https://aviationweather.gov/data/api/) airport observations for up to five stations. The map shows the latest report per hour. Forward playback skips elapsed model leads. Analysis exits replay. The last four locations can be replayed from browser storage. Historical radar imagery is outside this view.
+- **Space → Band planner** compares ten HF bands over 24 hours for the chosen destination. Compare short and long paths or change the solar flux and Kp scenario, then save a UTC plan to the DX notebook. Scores are relative estimates under fixed inputs. They do not predict contact probability.
+- **Dispatch → Smart fit** compares centered areas in 5% increments, supported resolutions and subsets of selected times against estimated reply capacity. Balanced favors coverage and timing. Choose a hard constraint to retain the entire area, current detail or every hour. All fields stay selected. Review a crop before applying it. Restore area undoes the change. The fixed local WX2 preview and Saildocs GRIB reply are different products.
+- **Radio → Read radio** requests one [Hamlib rigctld](https://manpages.debian.org/testing/libhamlib-utils/rigctld.1.en.html) snapshot over 127.0.0.1:4532 in default mode. Use the production UI on localhost. Only frequency, mode with passband and signal relative to S9 are queried. No automatic polling, tuning or PTT. The simulator and waterfall remain independent.
+- **Settings** contains locations, PWS, units, themes and the X6100 preview. Press ? for the bundled manual or F1 over a supported control.
+
+## Fireball session timing
+
+Select one to five subframes per burst in Comms or Dispatch. Reuse a packet CRC and SNR for comparable runs. A longer burst reduces acknowledgement traffic but padding can cost more on short messages. Skywave shows a timing estimate only when the Fireball v0.2 2.4 kHz burst counts and session duration match the expected exchange. Rates use the entire simulated session. A planner sample recomputed from rounded seconds may differ by a fraction of a bit per second. No rate is inferred from live TNC counters.
 
 ## Highlights
 
-- **Live Multi-Source Weather Engine (Zero Fake Telemetry):**
+- **Multi-source weather engine:**
   - **Open-Meteo** hourly/48h/7-day forecasts + Air Quality (US AQI, PM2.5, Ozone) + 3-hour barometric tendency
   - **NOAA Aviation Weather (`aviationweather.gov`)** live METAR & TAF decoding (auto-binds nearest ICAO for any location on Earth)
   - **NWS Active Alerts (`api.weather.gov`)** with full bulletin inspection + WMO model fallback outside the US
@@ -18,13 +48,13 @@ A dark-ops desktop weather, synoptic analysis, space-weather, and HF comms works
 - **Live Space Weather & HF Propagation Lab (NOAA SWPC):**
   - Real-time SFI, Sunspots, Planetary Kp + 72h Kp history, GOES 6h X-Ray flux log-plot, Solar Wind & IMF Bz/Bt, NOAA R/S/G scales, and QTH-calibrated MUF(3000) & 10-band HF propagation matrix
 - **OpenX6X00 Theme Engine + Live 800×480 On-Device Companion Simulator:**
-  - Ships with `Signal Lab Slate`, `X6100 Ops Room`, `X6100 NERV`, `X6100 Night Vision`, `X6100 Codec`, and `X6100 Holo` — hot-swapping both UI tokens and the 60 fps waterfall colormap
+  - Ships with `Skywave Slate`, `X6100 Ops Room`, `X6100 NERV`, `X6100 Night Vision`, `X6100 Codec`, and `X6100 Holo` — hot-swapping both UI tokens and the 60 fps waterfall colormap
   - Import any custom OpenX6X00 `theme.json` or export `signal_lab_theme.json` for `/mnt/themes/`
   - Built-in **X6100 800×480 LVGL Preview** (`F1–F5` softkeys) driven by the exact live `wx_bundle_v1` payload
-- **Comms & Messaging Terminal (Phase 2 Radio/Fireball Ready):**
+- **Comms & Messaging Terminal:**
   - Station directory, live generated Weather Bulletins mailbox, packet/hex inspector, 16-QAM constellation, HARQ/LDPC timeline, and Fireball L4 RWKV compression metrics
 
-## Quick Start
+## Launch options
 
 ```bash
 # Run as native Windows WebView2 desktop app

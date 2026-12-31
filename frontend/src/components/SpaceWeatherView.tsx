@@ -1,3 +1,5 @@
+import { BandPlanner } from "./BandPlanner";
+import { DX_PRESETS, dxSite, latLonToMaidenhead, pathHour, plannerInputs, routeFor, type Route } from "../propagation";
 import { GraylineComparison } from "./GraylineComparison";
 import { DxNotebook } from "./DxNotebook";
 import { samePoint } from "../notebook";
@@ -8,6 +10,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Compass,
+  ChartNoAxesCombined,
   Globe2,
   Radio,
   ShieldAlert,
@@ -63,23 +66,6 @@ interface GraylineData {
   terminator_line: number[][];
   night_polygon: number[][];
 }
-
-interface DxPreset {
-  id: string;
-  label: string;
-  short: string;
-  lat: number;
-  lon: number;
-}
-
-const DX_PRESETS: DxPreset[] = [
-  { id: "nmf", label: "NMF Boston", short: "NMF", lat: 42.36, lon: -71.06 },
-  { id: "nmc", label: "NMC Pt. Reyes", short: "NMC", lat: 38.07, lon: -122.95 },
-  { id: "dwd", label: "DWD Hamburg", short: "DWD", lat: 53.55, lon: 9.99 },
-  { id: "axm", label: "AXM Canberra", short: "AXM", lat: -35.28, lon: 149.13 },
-  { id: "jmh", label: "JMH Tokyo", short: "JMH", lat: 35.68, lon: 139.65 },
-  { id: "wwv", label: "WWV Ft. Collins", short: "WWV", lat: 40.68, lon: -105.04 },
-];
 
 const BAND_META: Record<
   string,
@@ -304,49 +290,6 @@ function toneTextColor(tone: "ok" | "warn" | "err" | string): string {
   return "#ffd0cc";
 }
 
-function latLonToMaidenhead(lat: number, lon: number): string {
-  const adjLon = clamp(lon, -180, 179.9999) + 180;
-  const adjLat = clamp(lat, -90, 89.9999) + 90;
-  const fLon = Math.floor(adjLon / 20);
-  const fLat = Math.floor(adjLat / 10);
-  const sLon = Math.floor((adjLon % 20) / 2);
-  const sLat = Math.floor(adjLat % 10);
-  const subLon = Math.floor(((adjLon % 2) / 2) * 24);
-  const subLat = Math.floor((adjLat % 1) * 24);
-  return (
-    String.fromCharCode(65 + fLon) +
-    String.fromCharCode(65 + fLat) +
-    String(sLon) +
-    String(sLat) +
-    String.fromCharCode(97 + subLon) +
-    String.fromCharCode(97 + subLat)
-  );
-}
-
-function maidenheadToLatLon(raw: string): { lat: number; lon: number; grid: string } | null {
-  const s = raw.trim();
-  const m = /^([A-Ra-r]{2})(\d{2})([A-Xa-x]{2})?$/.exec(s);
-  if (!m) return null;
-  const fLon = m[1][0].toUpperCase().charCodeAt(0) - 65;
-  const fLat = m[1][1].toUpperCase().charCodeAt(0) - 65;
-  const sqLon = parseInt(m[2][0], 10);
-  const sqLat = parseInt(m[2][1], 10);
-  let lon = fLon * 20 - 180 + sqLon * 2;
-  let lat = fLat * 10 - 90 + sqLat * 1;
-  let norm = m[1].toUpperCase() + m[2];
-  if (m[3]) {
-    const subLon = m[3][0].toLowerCase().charCodeAt(0) - 97;
-    const subLat = m[3][1].toLowerCase().charCodeAt(0) - 97;
-    lon += subLon * (2 / 24) + 1 / 24;
-    lat += subLat * (1 / 24) + 1 / 48;
-    norm += m[3].toLowerCase();
-  } else {
-    lon += 1.0;
-    lat += 0.5;
-  }
-  return { lat, lon, grid: norm };
-}
-
 function computeGraylineFallback(now = new Date()): GraylineData {
   const sub = computeSubsolar(now);
   let decRad = sub.lat * DEG;
@@ -399,234 +342,19 @@ function buildAntimeridianSplitPath(pts: [number, number][]): string {
   return segs.join(" ");
 }
 
-function latLonToVec(lat: number, lon: number): [number, number, number] {
-  const phi = lat * DEG;
-  const lam = lon * DEG;
-  return [Math.cos(phi) * Math.cos(lam), Math.cos(phi) * Math.sin(lam), Math.sin(phi)];
-}
-
-function vecToLatLon(v: [number, number, number]): [number, number] {
-  const [x, y, z] = v;
-  const lat = Math.asin(clamp(z, -1, 1)) * RAD;
-  const lon = Math.atan2(y, x) * RAD;
-  return [lon, lat];
-}
-
-function buildGreatCircleArcs(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number
-): { spPath: string; lpPath: string; midLon: number; midLat: number } {
-  const u1 = latLonToVec(lat1, lon1);
-  const u2 = latLonToVec(lat2, lon2);
-  const dot = clamp(u1[0] * u2[0] + u1[1] * u2[1] + u1[2] * u2[2], -1, 1);
-  const d = Math.acos(dot);
-  if (d < 1e-4) {
-    return { spPath: "", lpPath: "", midLon: lon1, midLat: lat1 };
+function mapArcs(route: Route) {
+  function path(arc: Route, steps: number) {
+    return buildAntimeridianSplitPath(Array.from({length: steps + 1}, (_, i) => {
+      const {lat, lon} = arc.point(i / steps);
+      return [lon, lat];
+    }));
   }
-
-  // Orthogonal initial tangent vector along short path
-  let tx = u2[0] - dot * u1[0];
-  let ty = u2[1] - dot * u1[1];
-  let tz = u2[2] - dot * u1[2];
-  let tLen = Math.hypot(tx, ty, tz);
-  if (tLen < 1e-6) {
-    // Antipodal fallback tangent
-    tx = -u1[1];
-    ty = u1[0];
-    tz = 0;
-    tLen = Math.hypot(tx, ty, tz) || 1;
-  }
-  tx /= tLen;
-  ty /= tLen;
-  tz /= tLen;
-
-  const sample = (ang: number, sign: number): [number, number] => {
-    const ca = Math.cos(ang);
-    const sa = Math.sin(ang) * sign;
-    return vecToLatLon([
-      ca * u1[0] + sa * tx,
-      ca * u1[1] + sa * ty,
-      ca * u1[2] + sa * tz,
-    ]);
-  };
-
-  const spPts: [number, number][] = [];
-  const spSteps = 84;
-  for (let i = 0; i <= spSteps; i++) {
-    spPts.push(sample((i / spSteps) * d, 1));
-  }
-
-  const lpPts: [number, number][] = [];
-  const lpSteps = 128;
-  const lpDist = 2 * Math.PI - d;
-  for (let i = 0; i <= lpSteps; i++) {
-    lpPts.push(sample((i / lpSteps) * lpDist, -1));
-  }
-
-  const [midLon, midLat] = sample(d / 2, 1);
+  const mid = route.point(0.5);
   return {
-    spPath: buildAntimeridianSplitPath(spPts),
-    lpPath: buildAntimeridianSplitPath(lpPts),
-    midLon,
-    midLat,
-  };
-}
-
-interface PathResult {
-  targetLabel: string;
-  targetGrid: string;
-  targetLat: number;
-  targetLon: number;
-  distKm: number;
-  distMi: number;
-  spDeg: number;
-  lpDeg: number;
-  hops: number;
-  hopLabel: string;
-  midElDeg: number;
-  pathMufMhz: number;
-  bestBand: string;
-  bestFreqMhz: number;
-  bestTone: "ok" | "warn" | "err";
-}
-
-function computeGreatCirclePath(
-  qthLat: number,
-  qthLon: number,
-  targetLat: number,
-  targetLon: number,
-  targetLabel: string,
-  targetGrid: string,
-  swx: SpaceWeatherExt
-): PathResult {
-  const lat1 = qthLat * DEG;
-  const lon1 = qthLon * DEG;
-  const lat2 = targetLat * DEG;
-  const lon2 = targetLon * DEG;
-  const dLat = lat2 - lat1;
-  const dLon = lon2 - lon1;
-
-  const sinDLat = Math.sin(dLat / 2);
-  const sinDLon = Math.sin(dLon / 2);
-  const a = sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLon * sinDLon;
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
-  const distKm = 6371 * c;
-  const distMi = distKm * 0.621371;
-
-  let spDeg = 0;
-  if (distKm >= 1) {
-    const y = Math.sin(dLon) * Math.cos(lat2);
-    const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
-    spDeg = (Math.atan2(y, x) * RAD + 360) % 360;
-  }
-  const lpDeg = (spDeg + 180) % 360;
-
-  let hops = 1;
-  let hopLabel = "1F2";
-  if (distKm < 60) {
-    hopLabel = "LOCAL";
-  } else if (distKm < 550) {
-    hopLabel = "1 NVIS";
-  } else {
-    hops = Math.max(1, Math.ceil(distKm / 3500));
-    hopLabel = `${hops}F2`;
-  }
-
-  const bx = Math.cos(lat2) * Math.cos(dLon);
-  const by = Math.cos(lat2) * Math.sin(dLon);
-  const midLat =
-    Math.atan2(
-      Math.sin(lat1) + Math.sin(lat2),
-      Math.sqrt((Math.cos(lat1) + bx) ** 2 + by ** 2)
-    ) * RAD;
-  const midLon = (lon1 + Math.atan2(by, Math.cos(lat1) + bx)) * RAD;
-  const midElDeg = estSolarElevDeg(midLat, midLon);
-  const midDay = midElDeg > -4;
-
-  const cosZ = Math.max(0.08, Math.sin(Math.max(4, midElDeg + 8) * DEG));
-  let midFof2 = (2.8 + 0.048 * clamp(swx.sfi, 65, 280)) * (0.58 + 0.42 * Math.sqrt(cosZ));
-  if (swx.kp >= 4) midFof2 *= Math.max(0.55, 1 - 0.08 * (swx.kp - 3));
-  const hopLenKm = distKm / Math.max(1, hops);
-  const obliquity = distKm < 500 ? 1.15 : Math.min(3.15, 1.15 + (hopLenKm / 3500) * 1.9);
-  const pathMufMhz = clamp(Math.round(midFof2 * obliquity * 10) / 10, 4.5, 46);
-  const fotMhz = pathMufMhz * 0.85;
-
-  const bands = swx.propagation?.bands ?? [];
-  if (bands.length === 0) {
-    return {
-      targetLabel,
-      targetGrid,
-      targetLat,
-      targetLon,
-      distKm,
-      distMi,
-      spDeg,
-      lpDeg,
-      hops,
-      hopLabel,
-      midElDeg,
-      pathMufMhz,
-      bestBand: "—",
-      bestFreqMhz: 0,
-      bestTone: "warn",
-    };
-  }
-
-  const dAbs = midDay && swx.xray_flux >= 1e-5 ? Math.min(3, Math.log10(swx.xray_flux / 1e-5) + 1) : 0;
-  let best = bands[3] || bands[0];
-  let bestScore = -999;
-
-  for (const b of bands) {
-    let score = 0;
-    if (distKm < 550) {
-      if (b.freq_mhz <= midFof2 * 0.95 && b.freq_mhz >= 3.0) {
-        score = 4.2 - Math.abs(b.freq_mhz - Math.min(7.1, midFof2 * 0.72)) * 0.4;
-      } else if (b.freq_mhz < 3.0) {
-        score = midDay ? 0.6 : 2.8;
-      } else {
-        score = 0.5;
-      }
-    } else {
-      const ratio = pathMufMhz / b.freq_mhz;
-      if (ratio >= 1.15 && ratio <= 1.65) {
-        score = 4.5 + b.freq_mhz * 0.05;
-      } else if (ratio >= 1.0 && ratio < 1.15) {
-        score = 3.5;
-      } else if (ratio > 1.65) {
-        score = 3.0 - (midDay ? (ratio - 1.65) * 0.65 : (ratio - 1.65) * 0.25);
-      } else {
-        score = 0.8 - (1 - ratio) * 4;
-      }
-      if (midDay && b.freq_mhz <= 5.5) score -= 1.8 + dAbs * 0.6;
-      if (b.freq_mhz <= 2.5 && distKm > 2500) score -= 1.2;
-      score -= Math.abs(b.freq_mhz - fotMhz) * 0.06;
-    }
-    if (swx.kp >= 5 && b.freq_mhz >= 18) score -= 0.7;
-
-    if (score > bestScore) {
-      bestScore = score;
-      best = b;
-    }
-  }
-
-  return {
-    targetLabel,
-    targetGrid,
-    targetLat,
-    targetLon,
-    distKm,
-    distMi,
-    spDeg,
-    lpDeg,
-    hops,
-    hopLabel,
-    midElDeg,
-    pathMufMhz,
-    bestBand: best.band,
-    bestFreqMhz: best.freq_mhz,
-    bestTone: best.tone,
+    spPath: path(route, 84),
+    lpPath: path(routeFor(route.from, route.to, true), 128),
+    midLat: mid.lat,
+    midLon: mid.lon,
   };
 }
 
@@ -769,48 +497,40 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
     return { termD, nightD };
   }, [grayline]);
 
-  const pathResult = useMemo(() => {
-    if (!swx) return null;
-    const trimmed = gridInput.trim();
-    if (trimmed.length > 0) {
-      const parsed = maidenheadToLatLon(trimmed);
-      if (!parsed) {
-        return {
-          error: `Invalid grid "${trimmed.toUpperCase()}" (use 4/6-char Maidenhead, e.g. FN42 or PM95uq)`,
-        } as const;
-      }
-      return computeGreatCirclePath(
-        location.lat,
-        location.lon,
-        parsed.lat,
-        parsed.lon,
-        parsed.grid,
-        parsed.grid,
-        swx
-      );
-    }
-    const preset = DX_PRESETS.find((p) => p.id === selectedPresetId) || DX_PRESETS[0];
-    const pGrid = latLonToMaidenhead(preset.lat, preset.lon);
-    return computeGreatCirclePath(
-      location.lat,
-      location.lon,
-      preset.lat,
-      preset.lon,
-      preset.label,
-      pGrid,
-      swx
-    );
-  }, [swx, location.lat, location.lon, selectedPresetId, gridInput]);
+  const [planning, setPlanning] = useState(false);
+  const target = useMemo(() => dxSite(selectedPresetId, gridInput), [selectedPresetId, gridInput]);
+  const route = useMemo(() => target && routeFor(location, target), [location.lat, location.lon, target]);
+  const arcs = useMemo(() => route && !route.issue ? mapArcs(route) : null, [route]);
+  const currentPath = useMemo(() => {
+    const conditions = plannerInputs(source, dashboard?.hf_rx_meta, nowMs).values;
+    if (!target || !route || !conditions || route.issue) return null;
+    const hour = pathHour(route, nowMs, conditions);
+    const mid = route.point(0.5);
+    return {
+      targetLat: target.lat, targetLon: target.lon, targetLabel: target.name, targetGrid: target.grid,
+      spDeg: route.bearing, lpDeg: (route.bearing + 180) % 360, distKm: route.distKm, hopLabel: route.hopLabel,
+      midElDeg: estSolarElevDeg(mid.lat, mid.lon, new Date(nowMs)),
+      pathMufMhz: hour.muf, bestBand: hour.bands[hour.best]?.band, bestFreqMhz: hour.bands[hour.best]?.mhz,
+    };
+  }, [source, dashboard?.hf_rx_meta, nowMs, route, target]);
 
-  const arcs = useMemo(() => {
-    if (!pathResult || "error" in pathResult) return null;
-    return buildGreatCircleArcs(
-      location.lat,
-      location.lon,
-      pathResult.targetLat,
-      pathResult.targetLon
-    );
-  }, [pathResult, location.lat, location.lon]);
+  const launch = <button type="button" className="bracket-btn bp-open" data-help="band-plan" aria-haspopup="dialog"
+    onClick={() => setPlanning(true)} title="Compare HF bands and UTC times on this path">
+    <ChartNoAxesCombined size={13}/> Band planner
+  </button>;
+  const planner = planning && <BandPlanner station={location} target={target} preset={selectedPresetId}
+    grid={gridInput} units={units} selectedBand={selectedBand} nowMs={nowMs}
+    dashboard={dashboard} onClose={() => setPlanning(false)} select={(preset, grid) => {
+      setSelectedPresetId(preset);
+      setGridInput(grid);
+      setSelectedBand(null);
+    }} />;
+  const notebook = <DxNotebook station={location} target={target ?? undefined} nowMs={nowMs} onRecall={saved => {
+    const preset = DX_PRESETS.find(p => samePoint(p, saved));
+    if (preset) setSelectedPresetId(preset.id);
+    setGridInput(preset ? "" : saved.grid);
+    setSelectedBand(null);
+  }} />;
 
   const kpBars = useMemo(() => {
     const raw = swx?.kp_history ?? [];
@@ -933,14 +653,14 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
 
   if (!swx && source) {
     return (
-      <section className="panel solar-partial">
+      <>{planner}<section className="panel solar-partial">
         <div className="panel-head">Space weather · {location.name}
-          <DxNotebook station={location} nowMs={nowMs} />
+          {launch}{notebook}
         </div>
         <div className="panel-body">
           <h2>{dashboard?.hf_rx_meta ? "Packet summary" : "Propagation forecast unavailable"}</h2>
-          <p>Path estimates require current solar flux, Kp and X-ray measurements.
-            {dashboard?.hf_rx_meta ? " This packet does not contain an X-ray series." : " Check feed status for details."}</p>
+          <p>Full telemetry requires current solar flux, Kp and X-ray measurements.
+            Use the band planner with available inputs or an offline scenario.</p>
           {source.storm_alerts?.map(a => <p key={a.code} className={`pill ${a.level}`}>{a.title}</p>)}
           <div className="solar-values">
             {[["Solar flux", source.sfi], ["Kp", source.kp], ["X-ray", source.xray_class],
@@ -950,25 +670,25 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
           </div>
           {source.propagation.bands.map(b => <span key={b.band} className={`pill ${b.tone}`}>{b.band} {b.now}</span>)}
         </div>
-      </section>
+      </section></>
     );
   }
   if (!swx) {
     return (
-      <div className="panel" style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+      <>{planner}<div className="panel" style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10 }}>
         Loading live NOAA SWPC space weather &amp; ionospheric propagation data…
-        <DxNotebook station={location} nowMs={nowMs} />
-      </div>
+        {launch}{notebook}
+      </div></>
     );
   }
 
   const hasErrAlert = stormAlerts.some((a) => a.level === "err");
   const hasAnyAlert = stormAlerts.length > 0;
   const xrayClass = swx.xray_class || "—";
-  const isInvalidGrid = Boolean(pathResult && "error" in pathResult);
-  const validPath = pathResult && !("error" in pathResult) ? pathResult : null;
-  const dxTarget = validPath ? { lat: validPath.targetLat, lon: validPath.targetLon,
-    grid: validPath.targetGrid, name: validPath.targetLabel } : undefined;
+  const isInvalidGrid = !target;
+  const pathError = !target ? "Enter a 4- or 6-character grid, such as FN42 or PM95uq."
+    : route?.issue ?? (!currentPath ? "Inputs expired. Open Band planner for a scenario." : null);
+  const validPath = currentPath;
   const recommendedBand = validPath ? validPath.bestBand : null;
   const bands = swx.propagation.bands;
   const activeBandObj =
@@ -1662,7 +1382,7 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
   };
 
   return (
-    <div
+    <>{planner}<div
       style={{
         display: "grid",
         gridTemplateRows: "auto auto minmax(0, 1fr) auto",
@@ -2063,14 +1783,9 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
               <Globe2 size={12} color="var(--accent)" />
               WORLD GRAYLINE &amp; DX PATH
             </span>
-            {dxTarget && <GraylineComparison station={location} target={dxTarget} nowMs={nowMs} />}
-            <DxNotebook station={location} target={dxTarget} nowMs={nowMs} onRecall={target => {
-              // Presets retain their exact coordinates. Grid entries use the cell center.
-              const preset = DX_PRESETS.find(p => samePoint(p, target));
-              if (preset) setSelectedPresetId(preset.id);
-              setGridInput(preset ? "" : target.grid);
-              setSelectedBand(null);
-            }} />
+            {launch}
+            {target && <GraylineComparison station={location} target={target} nowMs={nowMs} />}
+            {notebook}
             <span style={{ fontSize: 9.5, color: "var(--text-soft)", whiteSpace: "nowrap", flexShrink: 0 }}>
               {hoverMapCoord
                 ? `${Math.abs(hoverMapCoord.lat).toFixed(1)}°${hoverMapCoord.lat >= 0 ? "N" : "S"} ${Math.abs(hoverMapCoord.lon).toFixed(1)}°${hoverMapCoord.lon >= 0 ? "E" : "W"} · ${hoverMapCoord.grid}`
@@ -2478,10 +2193,10 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
                 whiteSpace: "nowrap",
               }}
             >
-              {pathResult && "error" in pathResult ? (
+              {pathError ? (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "#ffd0cc", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis" }}>
                   <AlertCircle size={11} />
-                  {pathResult.error}
+                  {pathError}
                 </span>
               ) : (
                 validPath && (
@@ -2503,8 +2218,8 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
                         {validPath.hopLabel} · MUF {validPath.pathMufMhz}
                       </span>
                     </div>
-                    <span className="pill ok" style={{ fontSize: 8.5, padding: "0 5px", flexShrink: 0 }}>
-                      BEST {validPath.bestBand} ({validPath.bestFreqMhz})
+                    <span className={validPath.bestBand ? "pill ok" : "pill warn"} style={{ fontSize: 9.5, padding: "0 5px", flexShrink: 0 }}>
+                      {validPath.bestBand ? "TRY " + validPath.bestBand + " · " + validPath.bestFreqMhz + " MHz" : "NO CLEAR PICK"}
                     </span>
                   </>
                 )
@@ -2818,6 +2533,6 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
           </div>
         </div>
       </div>
-    </div>
+    </div></>
   );
 };

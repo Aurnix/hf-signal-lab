@@ -100,6 +100,7 @@ def test_packet_validation_and_offline_invocation(monkeypatch):
     def runner(args, **opts):
         assert args[1:6] == ["-I", "-B", "-m", "hf_ai_modem.cli", "loopback"]
         assert opts["timeout"] == 150
+        assert args[args.index("--burst") + 1] == "3"
         files.append(Path(args[-1]))
         assert files[-1].read_bytes() == raw
         return SimpleNamespace(returncode=0, stdout=PASS.replace("190 B", f"{len(raw)} B").encode())
@@ -109,6 +110,7 @@ def test_packet_validation_and_offline_invocation(monkeypatch):
     for bad in [raw[:-1], raw + b"x", raw[:-1] + bytes([raw[-1] ^ 1])]:
         assert api.post(endpoint, json={"wire_b64": base64.b64encode(bad).decode()}).status_code == 422
     assert api.post(endpoint, json={"wire_b64":payload, "snr_db":30}).status_code == 422
+    assert api.post(endpoint, json={"wire_b64":payload, "burst": 6}).status_code == 422
     assert not files
-    assert api.post(endpoint, json={"wire_b64":payload}).status_code == 200
+    assert api.post(endpoint, json={"wire_b64":payload, "burst":3}).json()["burst"] == 3
     assert len(files) == 1 and not files[0].exists()

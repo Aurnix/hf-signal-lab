@@ -27,7 +27,7 @@ test("beacons retain Home coordinates when a remote packet is viewed", () => {
   const view = stationView(home, remote, packet);
   assert.equal(view.viewLabel, "Viewing");
   assert.equal(view.homeLabel, "Base · FN10bs");
-  assert.equal(homeBeacon("TEST", home), "DE TEST QTH FN10bs (40.7900, -77.8600) SIGNAL LAB WX NODE");
+  assert.equal(homeBeacon("TEST", home), "DE TEST QTH FN10bs (40.7900, -77.8600) SKYWAVE WX NODE");
   assert.equal(stationView(home, home, null).viewLabel, "Home");
   assert.equal(stationView(home, remote).atHome, false);
 });

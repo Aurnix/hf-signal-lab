@@ -15,7 +15,7 @@ LATLON_RE = re.compile(
 )
 ICAO_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{3}$")
 
-HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0 (https://github.com/Aurnix)"}
+HEADERS = {"User-Agent": "Aurnix-Skywave/1.0 (https://github.com/Aurnix)"}
 
 _CACHE_MAX_ENTRIES = 64
 _CACHE: OrderedDict[str, tuple[float, Any]] = OrderedDict()

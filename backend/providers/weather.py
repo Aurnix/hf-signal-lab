@@ -13,7 +13,7 @@ import httpx
 from .health import cached_status, number, parse_utc, status
 from .geocoding import find_nearest_metar_station
 
-HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0 (contact: kb3fkj@gmail.com)"}
+HEADERS = {"User-Agent": "Aurnix-Skywave/1.0 (contact: kb3fkj@gmail.com)"}
 
 # Bounded LRU/TTL in-memory cache keyed by (kind, key)
 _CACHE_MAX_ENTRIES = 128

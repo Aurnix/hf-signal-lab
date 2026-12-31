@@ -30,7 +30,7 @@ except Exception:  # pragma: no cover - optional runtime fallback
 
 GFS_S3_BASE = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
 GFS_CACHE_DIR = Path.home() / ".hf-signal-lab" / "gfs_cache"
-HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
+HEADERS = {"User-Agent": "Aurnix-Skywave/1.0"}
 
 AVAILABLE_FHRS: tuple[int, ...] = (0, 6, 12, 18, 24, 36, 48, 72)
 

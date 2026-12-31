@@ -1,6 +1,6 @@
 import { FireballPanel } from "./FireballPanel";
 import { showTopic } from "../manual";
-import { airtimeBudget, byteLimit, fitOptions, measuredBps, rates, secondsFor, type Area, type RequestShape } from "../airtime";
+import { airtimeBudget, byteLimit, fitOptions, measuredBps, rates, secondsFor, optimizeRequest, type Priority, type Area, type RequestShape } from "../airtime";
 import { useWorkspaceState } from "../workspace";
 import "./airtime.css";
 
@@ -12,7 +12,7 @@ interface Props extends RequestShape {
   wireBytes?: number;
   trialFrame?: string;
   trialSource: string;
-  onApply: (resolution: number, hours: number[]) => void;
+  onApply: (resolution: number, hours: number[], area: Area) => void;
 }
 
 function duration(seconds: number) {
@@ -30,7 +30,7 @@ function shapeLabel(shape: RequestShape) {
   return shape.resolution + "° · " + shape.hours.map(h => h === 0 ? "0" : "+" + h).join(", ") + " h";
 }
 
-type Previous = { original: RequestShape; applied: string };
+type Previous = { original: RequestShape & {area: Area}; applied: string };
 type Calibration = { bytes: string; elapsed: string; active: boolean; source?: string };
 const emptyCalibration: Calibration = { bytes: "", elapsed: "", active: false };
 
@@ -61,11 +61,15 @@ export function AirtimePlanner({ area, resolution, hours, fields, estimate, load
   const over = budget != null && seconds != null && bytes != null && bytes > budget.capacity;
   const options = over && area && budget && budget.capacity > 0
     ? fitOptions(area, { resolution, hours }, fields, budget.capacity) : [];
-  const key = (grid: number, times: number[]) => JSON.stringify([area, fields, grid, times]);
+  const [priority, setPriority] = useWorkspaceState<Priority>("dispatch.optimize", "balanced");
+  const plan = area && budget ? optimizeRequest(area, {resolution, hours}, fields, budget.capacity, priority) : null;
+  const key = (grid: number, times: number[], box = area) => JSON.stringify([box, fields, grid, times]);
   const undo = previous?.applied === key(resolution, hours) ? previous.original : null;
-  const apply = (next: RequestShape) => {
-    setPrevious({ original: undo ?? { resolution, hours }, applied: key(next.resolution, next.hours) });
-    onApply(next.resolution, next.hours);
+  const apply = (next: RequestShape & {area?: Area}) => {
+    if (!area) return;
+    const box = next.area ?? area;
+    setPrevious({ original: undo ?? { resolution, hours, area }, applied: key(next.resolution, next.hours, box) });
+    onApply(next.resolution, next.hours, box);
   };
 
   return <section className="airtime" aria-label="Airtime budget">
@@ -146,6 +150,26 @@ export function AirtimePlanner({ area, resolution, hours, fields, estimate, load
         </div>
       </>}
     </>}
+    {area && budget && budget.capacity > 0 && <div className="smart-plan" data-help="optimizer">
+      <label>Smart fit
+        <select aria-label="Optimization priority" className="chrome-select" value={priority}
+          onChange={e => setPriority(e.target.value as Priority)}>
+          <option value="balanced">Balanced</option>
+          <option value="area">Keep full area</option>
+          <option value="detail">Keep detail</option>
+          <option value="hours">Keep all hours</option>
+        </select>
+      </label>
+      {plan ? <>
+        <div>{shapeLabel(plan)} · ≈ {bytesLabel(plan.bytes)} · {duration(planned(plan.bytes))}</div>
+        {plan.span < 100 ? <div className="airtime-warn">Crop around center to ~{plan.span}% of each span<br/>
+          {plan.area.lat_min}° to {plan.area.lat_max}° lat · {plan.area.lon_min}° to {plan.area.lon_max}° lon</div>
+          : <small>Full area · All selected fields</small>}
+        {key(plan.resolution, plan.hours, plan.area) === key(resolution, hours)
+          ? <strong className="airtime-ok">Current request is the best fit</strong>
+          : <button className="chrome-btn" onClick={() => apply(plan)}>{plan.span === 100 ? "Apply best fit" : "Apply cropped request"}</button>}
+      </> : <div className="airtime-warn">No fit. Allow a smaller area, fewer fields or more time.</div>}
+    </div>}
     {over && budget && budget.available > 0 && (options.length ? <details className="airtime-options">
       <summary>Fit to limit · {options.length} {options.length === 1 ? "option" : "options"}</summary>
       <div>Keep area and fields. Choose a grid and forecast hours.</div>
@@ -157,8 +181,8 @@ export function AirtimePlanner({ area, resolution, hours, fields, estimate, load
     </details> : <span>Try a smaller area, fewer fields or a longer limit.</span>)}
     {undo && <button type="button" className="chrome-btn airtime-restore" onClick={() => {
       setPrevious(null);
-      onApply(undo.resolution, undo.hours);
-    }}>Restore {shapeLabel(undo)}</button>}
+      onApply(undo.resolution, undo.hours, undo.area);
+    }}>Restore area · {shapeLabel(undo)}</button>}
     {wireSeconds != null && wireBytes != null && <div className="airtime-row airtime-wire">
       <strong>WX2 frame</strong><span>{wireBytes.toLocaleString()} B · ≈ {duration(wireSeconds)} nominal</span>
       {adjusted && budget && <span className={wireBytes > budget.capacity ? "airtime-warn" : "airtime-ok"}>

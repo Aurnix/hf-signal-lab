@@ -947,12 +947,12 @@ export const WeatherView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* RF & RX Controls (Simulated — Phase 2 Rigctld Ready) */}
+        {/* Simulator controls remain independent of Hamlib snapshots */}
         <div className="panel" style={{ flex: "0 0 auto" }}>
           <div className="panel-head">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
               <Radio size={11} />
-              RF &amp; RX CONTROLS
+              SIMULATED RF &amp; RX
             </span>
             {nearestSuggestion?.shouldSuggest ? (
               <button

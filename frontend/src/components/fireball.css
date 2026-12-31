@@ -25,3 +25,6 @@ dialog.fb-panel {
 .fb-import summary { cursor: pointer; color: var(--accent); }
 .fb-import textarea { margin: 8px 0; width: 100%; min-height: 80px; font: 11px/1.4 var(--font-mono); }
 .fb-result .chrome-btn { margin-right: 7px; }
+
+.fb-timing { display:flex; gap:2px; height:8px; border-radius:4px; overflow:hidden; margin-top:12px; }
+.fb-comparison { padding:10px; margin-top:10px; border-radius:5px; background:var(--bg); font:12px/1.6 var(--font-mono); }

@@ -1,4 +1,4 @@
-"""FastAPI backend for HF-AI Signal Lab — Weather Station & Comms Terminal."""
+"""FastAPI backend for Aurnix Skywave — Weather Station & Comms Terminal."""
 from __future__ import annotations
 
 import asyncio
@@ -65,12 +65,15 @@ from .providers.winlink_catalog import (
 )
 from .providers.wx_bundle import build_wx_bundle, decode_wx_grid_v2, generate_wx_bulletins
 from .providers.fireball import router as fireball_router
+from .providers.rig import router as rig_router
+from .providers.sky_assistant import router as assistant_router
+from .providers.sky_history import router as history_router
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 START_TIME = time.monotonic()
 PROC = psutil.Process(os.getpid())
-HTTP_HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0 (contact: kb3fkj@gmail.com)"}
+HTTP_HEADERS = {"User-Agent": "Aurnix-Skywave/1.0 (contact: kb3fkj@gmail.com)"}
 
 
 def _create_http_client() -> httpx.AsyncClient:
@@ -111,8 +114,11 @@ async def _use_http_client(request: Request):
         yield ephemeral
 
 
-app = FastAPI(title="HF-AI Signal Lab API", version="1.0.0-beta.1", lifespan=lifespan)
+app = FastAPI(title="Aurnix Skywave API", version="1.0.0-beta.1", lifespan=lifespan)
 app.include_router(fireball_router)
+app.include_router(rig_router)
+app.include_router(assistant_router)
+app.include_router(history_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

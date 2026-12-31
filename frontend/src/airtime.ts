@@ -90,3 +90,54 @@ export function fitOptions(
   }
   return options.reverse();
 }
+
+export type Priority = "balanced" | "area" | "detail" | "hours";
+export type Plan = RequestShape & { area: Area; bytes: number; span: number };
+
+// Keep the center fixed, including a center on the antimeridian. Round
+// inward to Saildocs precision so a crop never expands the requested box.
+function crop(area: Area, factor: number): Area | null {
+  if (factor === 1) return area;
+  const west = area.lon_min;
+  const east = area.lon_max < west ? area.lon_max + 360 : area.lon_max;
+  const dx = (east - west) * (1 - factor) / 2;
+  const dy = (area.lat_max - area.lat_min) * (1 - factor) / 2;
+  const lo = (n: number) => Math.ceil(n * 100 - 1e-8) / 100;
+  const hi = (n: number) => Math.floor(n * 100 + 1e-8) / 100;
+  const wrap = (n: number) => n > 180 ? Number((n - 360).toFixed(2)) : n;
+  const south = lo(area.lat_min + dy), north = hi(area.lat_max - dy);
+  const left = lo(west + dx), right = hi(east - dx);
+  if (north - south < .25 || right - left < .25) return null;
+  return {lat_min: south, lat_max: north, lon_min: wrap(left), lon_max: wrap(right)};
+}
+
+// Search the supported grids, equally spaced subsets of selected leads,
+// and centered boxes in 5% increments. A chosen constraint is mandatory.
+export function optimizeRequest(area: Area, current: RequestShape, fields: string[],
+                                capacity: number, priority: Priority): Plan | null {
+  const times = [...new Set(current.hours)].sort((a,b) => a-b);
+  if (!Number.isSafeInteger(capacity) || capacity < 1 || !fields.length || !times.length) return null;
+  let best: Plan | null = null;
+  let score = -1;
+  for (const resolution of [0.25, 0.5, 1]) {
+    if (priority === "detail" && resolution > current.resolution) continue;
+    for (let count = times.length; count >= (priority === "hours" ? times.length : 1); count--) {
+      const hours = count === 1 ? [times[0]] : Array.from({length: count}, (_,i) =>
+        times[Math.round(i * (times.length - 1) / (count - 1))]);
+      for (let span = 100; span >= (priority === "area" ? 100 : 5); span -= 5) {
+        const box = crop(area, span / 100);
+        if (!box) break;
+        const bytes = replyBytes(box, resolution, count, fields);
+        if (!(bytes > 0 && bytes <= capacity)) continue;
+        // Favor keeping coverage and lead times, then refining the grid.
+        const utility = 50 * Math.sqrt(span / 100) + 36 * count / times.length + 14 * .25 / resolution;
+        if (utility > score) {
+          best = {area: box, hours, resolution, span, bytes};
+          score = utility;
+        }
+        break;
+      }
+    }
+  }
+  return best;
+}

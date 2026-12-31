@@ -1,0 +1,40 @@
+.fc-timeline .open-history { color: var(--accent); margin-right: 3px; }
+.history-line { gap: 3px; padding-block: 3px; }
+.history-track { position: relative; flex: 1 1 128px; height: 30px; margin: 0 8px; }
+.history-track-labels { display: flex; justify-content: space-between; font-size: 10px; pointer-events: none; }
+.history-track-labels span:first-child { color: var(--accent); }
+.history-track-labels span:last-child { color: var(--warn); }
+.history-axis { position: absolute; left: 6px; right: 6px; top: 19px; height: 4px; border-radius: 3px; }
+.history-axis i { position: absolute; width: 3px; height: 100%; background: var(--panel-alt); }
+.history-track input[type=range] {
+  position: absolute; inset: auto 0 0; width: 100%; height: 17px; margin: 0; padding: 0;
+  border: none; appearance: none; background: transparent; cursor: ew-resize;
+}
+.history-track input::-webkit-slider-thumb {
+  appearance: none; background: var(--text-value); width: 12px; height: 14px;
+  border: 2px solid var(--bar); box-shadow: 0 0 0 1px var(--text-soft); border-radius: 5px;
+}
+.history-track input::-moz-range-thumb { background: var(--text-value); border: 2px solid var(--bar); }
+.history-line .fc-valid { min-width: 166px; text-align: right; }
+.history-status { padding-right: 7px; }
+.history-overlay { position: absolute; inset: 0; z-index: 7; pointer-events: none; }
+.map-stage .history-pin {
+  position: absolute; transform: translate(-50%,-50%); pointer-events: auto;
+  width: 114px; height: 40px;
+  display: block; color: var(--text-value); cursor: pointer; background: var(--map-surface);
+  border: 1px solid var(--map-outline); border-radius: 5px; padding: 4px 6px;
+  font: 600 11px/1.35 var(--font-mono); white-space: nowrap; box-shadow: 0 2px 5px #0006;
+}
+.map-stage .history-pin small { display: block; color: var(--text-soft); font-size: 10px; }
+.map-stage .history-pin strong { color: var(--accent); }
+.map-stage .history-pin:is([aria-pressed=true],:hover) { border-color: var(--accent); background: var(--sel-bg); }
+.map-readout select { background: var(--btn); font: inherit; color: var(--accent); border: 1px solid var(--map-outline); }
+.history-empty {
+  position: absolute; z-index: 6; inset: 50% auto auto 50%; transform: translate(-50%,-50%);
+  background: var(--map-surface); color: var(--text); padding: 8px 12px; pointer-events: none;
+  border: 1px solid var(--map-outline); border-radius: var(--radius);
+}
+@container map (max-width: 730px) {
+  .fc-timeline .open-history span, .history-status span { display: none; }
+  .history-line .fc-valid { min-width: 0; }
+}

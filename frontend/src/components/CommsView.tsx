@@ -943,7 +943,7 @@ export const CommsView: React.FC<Props> = ({
           dir: "SYS",
           from: "FIREBALL-TNC",
           text: sysText,
-          meta: "READY FOR PHASE 2 DAEMON",
+          meta: "SIMULATOR · NO RF",
           crcOk: null,
         },
         {
@@ -3808,7 +3808,7 @@ export const CommsView: React.FC<Props> = ({
                 })}
               </div>
               <div style={{ fontSize: 9.5, color: "var(--text-dim)", borderTop: "1px solid var(--border)", paddingTop: 3 }}>
-                TNC TARGET: <strong style={{ color: "var(--accent)" }}>127.0.0.1:8300</strong> (Fireball Phase 2)
+                TNC TARGET: <strong style={{ color: "var(--accent)" }}>127.0.0.1:8300</strong> (Fireball status only)
               </div>
             </div>
           </div>
@@ -3836,9 +3836,9 @@ export const CommsView: React.FC<Props> = ({
               title={effRatio ? `Effective Rate (L4) = Preset (4.07 kbps) × Codec Compression Ratio (${effRatio}x) = ${effRatio ? (4.07 * effRatio).toFixed(1) + " kbps" : "—"}` : "Awaiting bundle"}
             >
               <span className="kv-label" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                <span>Effective Rate (L4)</span>
+                <span>Nominal L4 estimate</span>
                 <span style={{ fontSize: 8.5, color: "var(--text-mute)" }}>
-                  4.07k × estimated ratio
+                  4.07k × ratio · simulated
                 </span>
               </span>
               <span className="kv-val" style={{ color: "var(--ok)" }}>
@@ -3964,7 +3964,7 @@ export const CommsView: React.FC<Props> = ({
 
         <div className="panel" style={{ flex: "0 0 auto" }}>
           <div className="panel-head">
-            <span>HOST &amp; PHASE 2 BRIDGE</span>
+            <span>HOST &amp; LOCAL SERVICES</span>
           </div>
           <div className="panel-body tight">
             <div className="kv-row">
@@ -3976,13 +3976,13 @@ export const CommsView: React.FC<Props> = ({
             <div className="kv-row">
               <span className="kv-label">Rigctld</span>
               <span className="kv-val" style={{ fontSize: 10.5 }}>
-                {config.radio.rigctld_host}:{config.radio.rigctld_port}
+                127.0.0.1:4532 · read only
               </span>
             </div>
             <div className="kv-row">
               <span className="kv-label">Radio State</span>
               <span className="kv-val" style={{ color: "var(--warn)", fontSize: 10.5 }}>
-                ▲ DEFERRED (PH 2)
+                SIM · Radio for snapshot
               </span>
             </div>
           </div>

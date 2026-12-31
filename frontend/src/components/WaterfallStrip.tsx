@@ -729,7 +729,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
             </span>
             <span
               className="wf-sim-tag wf-hide-narrow"
-              title="Phase 2: rigctld / soundcard RF"
+              title="Simulated spectrum · independent of radio snapshots"
             >
               SIM RF
             </span>
@@ -823,7 +823,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
             <span className="wf-ctrl-lbl">dB</span>
           </span>
 
-          <span className="wf-sim-tag" title="Phase 2: rigctld / soundcard RF">
+          <span className="wf-sim-tag" title="Simulated spectrum · independent of radio snapshots">
             SIM RF
           </span>
 

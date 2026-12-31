@@ -1247,7 +1247,14 @@ export function WxDispatchView({
                   hours={hours} fields={fields} wireBytes={gribResult?.v2_binary.wire_bytes}
                   trialFrame={gribResult?.v2_binary.wire_b64 ?? dashboard?.wx_bundle?.v2_binary?.wire_b64}
                   trialSource={gribResult ? "Dispatch preview" : dashboard?.hf_rx_meta?.active ? "Viewed packet" : "Dashboard"}
-                  onApply={(resolution, leads) => { setResDeg(resolution); setHours(leads); }} />
+                  onApply={(resolution, leads, box) => {
+                    setLatMinStr(String(box.lat_min));
+                    setLatMaxStr(String(box.lat_max));
+                    setLonMinStr(String(box.lon_min));
+                    setLonMaxStr(String(box.lon_max));
+                    setResDeg(resolution);
+                    setHours(leads);
+                  }} />
               </div>
             </div>
             <section className="wxd-local">

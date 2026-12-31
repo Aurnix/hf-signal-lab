@@ -8,7 +8,7 @@ import { FieldContext, RedFilter, useFieldDisplay } from "./components/FieldMode
 import { afterStationUpdate, effectiveState, feedRows, feedSummary, packetLabel, simulatedPws, type ReturnIssue } from "./feeds";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { CommsView } from "./components/CommsView";
+import { WeatherIntelligence } from "./components/WeatherIntelligence";
 import { HeaderBar } from "./components/HeaderBar";
 import {
   LocationModal,
@@ -17,12 +17,10 @@ import {
   ThemeModal,
   X6100PreviewModal,
 } from "./components/Modals";
-import { SpaceWeatherView } from "./components/SpaceWeatherView";
 import { OfflineFieldModal } from "./components/OfflineFieldModal";
 import { WaterfallStrip } from "./components/WaterfallStrip";
 import { WeatherView } from "./components/WeatherView";
 import type { StagedRequest } from "./dispatch";
-import { WxDispatchView } from "./components/WxDispatchView";
 import type {
   AppConfig,
   AppMode,
@@ -37,6 +35,9 @@ import type {
   UnitSystem,
 } from "./types";
 
+const CommsView = React.lazy(() => import("./components/CommsView").then(m => ({ default: m.CommsView })));
+const SpaceWeatherView = React.lazy(() => import("./components/SpaceWeatherView").then(m => ({ default: m.SpaceWeatherView })));
+const WxDispatchView = React.lazy(() => import("./components/WxDispatchView").then(m => ({ default: m.WxDispatchView })));
 type ToastTone = "ok" | "info" | "warn" | "err";
 
 interface ToastItem {
@@ -112,6 +113,7 @@ export default function App() {
   const [rfChips, setRfChips] = useState({ pre: true, att: false, atu: true, bwHz: 2400 });
 
   // Modals
+  const [briefing, setBriefing] = useState(false);
   const [showLocations, setShowLocations] = useState(false);
   const [showPws, setShowPws] = useState(false);
   const [showThemeModal, setShowThemeModal] = useState(false);
@@ -586,7 +588,10 @@ export default function App() {
 
       if (anyModalOpen) return;
 
-      if (k === "m" && mode === "weather" && !e.repeat) {
+      if (k === "b" && !e.repeat) {
+        e.preventDefault();
+        setBriefing(true);
+      } else if (k === "m" && mode === "weather" && !e.repeat) {
         e.preventDefault();
         desk.setFocus(f => !f);
       } else if (k === "1") {
@@ -660,7 +665,7 @@ export default function App() {
         style={{ alignItems: "center", justifyContent: "center", gap: 10 }}
       >
         <div style={{ fontSize: 15, fontWeight: 700, color: "var(--accent)" }}>
-          INITIALIZING HF-AI SIGNAL LAB…
+          INITIALIZING SKYWAVE…
         </div>
         {error && (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
@@ -692,7 +697,9 @@ export default function App() {
     <FieldContext.Provider value={inField}>
     <RedFilter />
     <div className={inField ? "app-shell field field-" + field.display : "app-shell"}>
+      {briefing && <WeatherIntelligence dashboard={dashboard} units={config.units} syncFailed={syncFailed} onClose={() => setBriefing(false)} />}
       <HeaderBar
+        onBriefing={() => setBriefing(true)}
         field={field}
         onGuide={() => setGuideRun(n => n + 1)}
         mode={mode}
@@ -874,6 +881,7 @@ export default function App() {
         onDispatch={() => setMode("dispatch")} onOffline={() => setShowOffline(true)} />
       <WorkspaceProvider>
       <div className="workspace">
+        <React.Suspense fallback={<div className="sky-loading" role="status">Opening {mode}…</div>}>
         {mode === "weather" && (
           <WeatherView
             desk={desk}
@@ -935,6 +943,7 @@ export default function App() {
             onOpenOffline={() => setShowOffline(true)}
           />
         )}
+        </React.Suspense>
       </div>
 
       </WorkspaceProvider>
@@ -966,7 +975,7 @@ export default function App() {
           <span>
             CPU: {dashboard?.system.cpu_pct ?? 0}% · RAM: {dashboard?.system.mem_mb ?? 0} MB
           </span>
-          <span>RADIO: SIM (PHASE 2 RIGCTLD)</span>
+          <span>TX SIM · NO RF</span>
           <span>{viewing.id !== activeLocation.id ? `VIEW ${viewing.grid}` : inField ? "FIELD " + field.display.toUpperCase() : activeTheme.name}</span>
         </div>
       </div>

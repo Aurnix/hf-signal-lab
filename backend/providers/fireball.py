@@ -21,14 +21,14 @@ from .wx_bundle import decode_wx_grid_v2
 
 
 def _local(request: Request, response: Response) -> None:
-    # Signal Lab can listen on a LAN for PWS uploads. Do not expose the radio
+    # Skywave can listen on a LAN for PWS uploads. Do not expose the radio
     # status or launch a local benchmark for remote or cross-origin callers.
     host = request.headers.get("host", "").lower()
     if (not request.client or request.client.host not in ("127.0.0.1", "::1")
             or not re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?", host)
             or request.headers.get("origin") not in (None, f"{request.url.scheme}://{host}")
             or request.headers.get("x-signal-lab") != "fireball"):
-        raise HTTPException(403, "Open Signal Lab on localhost on the modem computer.")
+        raise HTTPException(403, "Open Skywave on localhost on the modem computer.")
     response.headers["Cache-Control"] = "no-store"
 
 
@@ -98,6 +98,7 @@ async def modem_status() -> dict:
 
 class Trial(BaseModel):
     wire_b64: str = Field(min_length=16, max_length=5500)
+    burst: Literal[1, 2, 3, 4, 5] = 1
     snr_db: Literal[5, 10, 15, 20] = 10
 
 
@@ -127,13 +128,13 @@ def parse_pass(text: str, payload_size: int, snr: int) -> dict:
                 bursts=int(size[4]), controls=int(size[5]), raw_bps=raw_bps, effective_bps=effective_bps)
 
 
-def run_trial(python: Path, frame: bytes, snr: int) -> dict:
+def run_trial(python: Path, frame: bytes, snr: int, burst: int) -> dict:
     with tempfile.TemporaryDirectory(prefix="signal-lab-wx2-") as folder:
         payload = Path(folder) / "packet.wx2"
         payload.write_bytes(frame)
         result = subprocess.run(
             [str(python), "-I", "-B", "-m", "hf_ai_modem.cli", "loopback",
-             "--snr", str(snr), "--burst", "1", "--bw", "2400", "--payload-file", str(payload)],
+             "--snr", str(snr), "--burst", str(burst), "--bw", "2400", "--payload-file", str(payload)],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=150, cwd=folder,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -146,7 +147,7 @@ def run_trial(python: Path, frame: bytes, snr: int) -> dict:
 def loopback(trial: Trial) -> dict:
     python = Path(os.getenv("HF_FIREBALL_PYTHON", ""))
     if not python.is_absolute() or not python.is_file():
-        raise HTTPException(503, "Set HF_FIREBALL_PYTHON to the Fireball environment’s Python executable and restart Signal Lab.")
+        raise HTTPException(503, "Set HF_FIREBALL_PYTHON to the Fireball environment’s Python executable and restart Skywave.")
     try:
         frame = validated_frame(trial.wire_b64)
     except (ValueError, TypeError, IndexError, OverflowError) as exc:
@@ -154,7 +155,7 @@ def loopback(trial: Trial) -> dict:
     if not _busy.acquire(blocking=False):
         raise HTTPException(409, "A loopback is still running. Try again after it finishes.")
     try:
-        return run_trial(python, frame, trial.snr_db)
+        return {**run_trial(python, frame, trial.snr_db, trial.burst), "burst": trial.burst}
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, "The trial exceeded 150 seconds. Try a higher SNR.") from exc
     except (OSError, ValueError) as exc:

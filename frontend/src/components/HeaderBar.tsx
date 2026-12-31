@@ -1,5 +1,6 @@
 import { UnitPicker } from "./UnitPicker";
-import { fmtBaro } from "../units";
+import { RadioSnapshot } from "./RadioSnapshot";
+import { fmtTemp, fmtSpeed, fmtBaro } from "../units";
 import { FeedStatus } from "./FeedStatus";
 import { OperatorHelp } from "./OperatorHelp";
 import { FieldPicker, type useFieldDisplay } from "./FieldMode";
@@ -10,7 +11,7 @@ import {
   HardDrive,
   MapPin,
   Palette,
-  Radio,
+  CloudSun, MessagesSquare, Orbit, Send, BookOpenText, Settings2, X, Wind, Thermometer,
   RefreshCw,
   Sliders,
   Tv,
@@ -29,6 +30,7 @@ import type {
 
 export interface Props {
   field: ReturnType<typeof useFieldDisplay>;
+  onBriefing: () => void;
   onGuide: () => void;
   mode: AppMode;
   setMode: (m: AppMode) => void;
@@ -69,7 +71,7 @@ function formatModelLabel(model: string): string {
 }
 
 export const HeaderBar: React.FC<Props> = ({
-  field, onGuide,
+  field, onGuide, onBriefing,
   mode,
   setMode,
   config,
@@ -162,7 +164,9 @@ export const HeaderBar: React.FC<Props> = ({
   const dbm = dbmNum.toFixed(1);
   const sLevel = Math.max(2, Math.min(18, Math.round((sUnit / 11) * 18)));
   const snr = (sUnit * 1.65 + 1.2).toFixed(1);
-  const ratio = dashboard?.wx_bundle?.metrics?.effective_ratio ?? 9.4;
+  const current = dashboard?.weather.current;
+  const settings = React.useRef<HTMLDialogElement>(null);
+  const tools = (open: () => void) => { settings.current?.close(); open(); };
 
   const commitCall = () => {
     setEditingCall(false);
@@ -174,99 +178,28 @@ export const HeaderBar: React.FC<Props> = ({
     }
   };
 
-  return (
-    <>
-      <div className="chrome-bar">
-        <div className="chrome-left">
-          <div className="brand-mark">
-            <span className="brand-dot" />
-            <span>HF-AI SIGNAL LAB</span>
-            <span className="brand-ver">v1.0.0-beta</span>
-          </div>
+  const views = [
+    ["weather", "Weather", CloudSun, "Weather station"],
+    ["comms", "Comms", MessagesSquare, "Communications simulator"],
+    ["space", "Space", Orbit, "Space weather and HF propagation"],
+    ["dispatch", "Dispatch", Send, "Weather dispatch and airtime planner"],
+  ] as const;
 
-          <div className="mode-tabs" role="group" aria-label="Workspace Views">
-            <button
-              aria-pressed={mode === "weather"}
-              className={`mode-tab ${mode === "weather" ? "active" : ""}`}
-              onClick={() => setMode("weather")}
-              title="Weather Station View (1)"
-            >
-              <span className="mode-full">[WEATHER STATION]</span><span className="mode-short">Weather</span>
-            </button>
-            <button
-              aria-pressed={mode === "comms"}
-              className={`mode-tab ${mode === "comms" ? "active" : ""}`}
-              onClick={() => setMode("comms")}
-              title="Comms Terminal View (2)"
-            >
-              <span className="mode-full">[COMMS TERMINAL]</span><span className="mode-short">Comms</span>
-            </button>
-            <button
-              aria-pressed={mode === "space"}
-              className={`mode-tab ${mode === "space" ? "active" : ""}`}
-              onClick={() => setMode("space")}
-              title="Space Weather & Propagation View (3)"
-            >
-              <span className="mode-full">[SPACE &amp; PROP]</span><span className="mode-short">Space</span>
-            </button>
-            <button
-              aria-pressed={mode === "dispatch"}
-              className={`mode-tab ${mode === "dispatch" ? "active" : ""}`}
-              onClick={() => setMode("dispatch")}
-              title="HF WX Dispatch — Saildocs GRIB Composer & NOAA Marine Catalog (4)"
-            >
-              <span className="mode-full">[WX DISPATCH]</span><span className="mode-short">Dispatch</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="chrome-right">
-          <FieldPicker {...field} />
-          <select
-            className="chrome-select theme-select"
-            value={activeTheme.id}
-            onChange={(e) => onSelectTheme(e.target.value)}
-            title="Switch OpenX6X00 Theme Pack (T to cycle)"
-            aria-label="Theme Pack"
-          >
-            {themes.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-
-          <button
-            className="chrome-btn theme-file"
-            onClick={onOpenThemeModal}
-            title="Import / Export OpenX6X00 theme.json"
-          >
-            <Palette size={12} />
-            <span>theme.json</span>
-          </button>
-
-          <UnitPicker value={config.units} save={onSelectUnits} />
-
-          <button
-            className="chrome-btn accent"
-            onClick={onOpenX6100Preview}
-            title="Preview Live 800×480 X6100 On-Device Weather UI (X)"
-          >
-            <Tv size={12} />
-            <span>
-              X6100 <span className="chrome-x6100-res">800×480</span>
-            </span>
-          </button>
-
-          <button
-            className="chrome-btn"
-            onClick={onOpenPws}
-            title="Configure Local Personal Weather Station (P)"
-          >
-            <Sliders size={12} />
-            <span>PWS{config.pws.enabled ? " ●" : ""}</span>
-          </button>
-
+  return <>
+    <header className="chrome-bar sky-header">
+      <div className="chrome-left">
+        <div className="sky-brand"><img src="/skywave.svg" alt="" />Skywave</div>
+        <nav className="mode-tabs" aria-label="Workspace Views">
+          {views.map(([id, label, Icon, title], index) => <button key={id}
+            aria-pressed={mode === id} className={"mode-tab" + (mode === id ? " active" : "")}
+            onClick={() => setMode(id)} title={title + " (" + (index + 1) + ")"}>
+            <Icon size={16} />{label}
+          </button>)}
+        </nav>
+      </div>
+      <div className="chrome-right">
+        <button className="chrome-btn sky-brief" onClick={onBriefing} data-help="briefing"
+          title="Weather briefing and offline assistant (B)" aria-haspopup="dialog"><BookOpenText size={16}/> Briefing</button>
           <button
             className={`chrome-btn offgrid-btn ${hfRxMeta ? "hfrx-active" : ""}`}
             onClick={() => onOpenOffline?.()}
@@ -282,7 +215,7 @@ export const HeaderBar: React.FC<Props> = ({
           >
             {hfRxMeta ? <WifiOff size={12} /> : <HardDrive size={12} />}
             <span className="offgrid-btn-text">
-              {hfRxMeta ? "WX2 INBOX" : "OFF-GRID"}
+              {hfRxMeta ? "WX2 inbox" : "Off-grid"}
             </span>
             {!hfRxMeta && offlineReadyPct >= 60 && (
               <span
@@ -292,37 +225,9 @@ export const HeaderBar: React.FC<Props> = ({
             )}
           </button>
 
-          <FeedStatus data={dashboard} now={now.getTime()} failed={failed} loading={loading} retry={onRefresh} />
-
-          <button
-            className="chrome-btn"
-            onClick={onRefresh}
-            disabled={loading}
-            title={hfRxMeta ? "Manage packet (O)" : "Refresh feeds (R)"}
-          >
-            <RefreshCw size={12} className={loading ? "spin" : ""} />
-            <span>{loading ? "SYNC..." : hfRxMeta ? "INBOX" : "SYNC"}</span>
-          </button>
-
-          <OperatorHelp onGuide={onGuide} mode={mode} summary={summary} packet={!!hfRxMeta}
-            testStation={simulatedPws(dashboard)} home={homeLocation.grid} viewed={activeLocation.grid}
-            onLocations={onOpenLocations} onPws={onOpenPws} onOffline={onOpenOffline} />
-        </div>
-      </div>
-
-      {/* 3-Zone Tactical Telemetry Strip */}
-      <div className="telemetry-strip">
-        {/* Zone 1: Rig & VFO */}
-        <div className="tele-zone">
-          <div className="tele-row">
-            <span className="tele-label-inline">
-              <Radio size={11} color="var(--accent)" />
-              RIG: {config.radio.rig_model}
-            </span>
-            <span className="pill warn" title="Live rigctld hookup scheduled for Phase 2">
-              RADIO SIM · NO RF
-            </span>
-          </div>
+        <RadioSnapshot>
+          <div className="sky-sim">
+            <div>{config.radio.rig_model} · {activeStation.name} · SNR +{snr} dB</div>
           <div className="tele-row">
             <span className="vfo-main">{fmtFreqMHz(activeStation.freq_hz)}</span>
             <span className="tele-unit">MHz</span>
@@ -355,10 +260,6 @@ export const HeaderBar: React.FC<Props> = ({
               ATU {rfChips.atu ? "IN" : "BYP"}
             </button>
           </div>
-        </div>
-
-        {/* Zone 2: Signal Meter, WX Codec, Active QTH */}
-        <div className="tele-zone center">
           <div className="smeter-wrap">
             <span className="tele-label-smeter">S-METER</span>
             <div className="smeter-track">
@@ -376,24 +277,18 @@ export const HeaderBar: React.FC<Props> = ({
             </span>
           </div>
 
-          <div className="tele-row tele-inline-stats">
-            <span>
-              SNR:{" "}
-              <strong style={{ color: "var(--ok)" }}>+{snr} dB</strong>
-              <span className="tele-sep">|</span>
-              WX-FEED:{" "}
-              <strong style={{ color: summary === "LIVE" && !loading ? "var(--ok)" : "var(--warn)" }}>
-                {loading ? "SYNC" : summary}
-              </strong>
-              <span className="tele-sep">|</span>
-              L4-CODEC:{" "}
-              <strong style={{ color: "var(--accent)" }}>
-                RWKV ({ratio}x)
-              </strong>
-            </span>
           </div>
-
-          <div className="tele-row">
+        </RadioSnapshot>
+        <FieldPicker {...field} />
+        <button className="chrome-btn" title="Station settings and device preview" aria-haspopup="dialog"
+          onClick={() => settings.current?.showModal()}><Settings2 size={16}/> Settings</button>
+          <OperatorHelp onGuide={onGuide} mode={mode} summary={summary} packet={!!hfRxMeta}
+            testStation={simulatedPws(dashboard)} home={homeLocation.grid} viewed={activeLocation.grid}
+            onLocations={onOpenLocations} onPws={onOpenPws} onOffline={onOpenOffline} />
+      </div>
+    </header>
+    <div className="sky-strip">
+      <div className="sky-site">
             {!view.atHome && (
               <button
                 type="button"
@@ -434,17 +329,19 @@ export const HeaderBar: React.FC<Props> = ({
                 {baroDropSevere ? "SEVERE" : "GALE WATCH"}
               </span>
             )}
-          </div>
-        </div>
+      </div>
+      {current && <div className="sky-conditions" title={summary + " · " + viewDetails}>
+        <Thermometer size={14}/>{fmtTemp(current.temp_f,current.temp_c,config.units)}
+        <Wind size={14}/>{current.wind_dir_card} {fmtSpeed(current.wind_kt, config.units)}
+      </div>}
+      <div className="sky-side">
+          <FeedStatus data={dashboard} now={now.getTime()} failed={failed} loading={loading} retry={onRefresh} />
 
-        {/* Zone 3: Dual Clocks, Callsign, Synoptic Model Tier */}
-        <div className="tele-zone right">
-          <div className="tele-row right">
-            <span className="clock-big">{utcStr}</span>
-            <span className="tele-sep">|</span>
-            <span className="clock-local">{localStr}</span>
-          </div>
-          <div className="tele-row right">
+        <button className="chrome-btn sky-sync" onClick={onRefresh} disabled={loading}
+            title={hfRxMeta ? "Manage packet (O)" : "Refresh feeds (R)"} aria-label={hfRxMeta ? "Manage packet" : "Refresh feeds"}>
+          <RefreshCw size={14} className={loading ? "spin" : ""} />
+        </button>
+        <span className="sky-grid" title={modelTier}>{hfRxMeta ? "WX2" : isHrrrTier ? "HRRR" : formatModelLabel(config.forecast_model)}</span>
             {editingCall ? (
               <input
                 className="input-field"
@@ -472,36 +369,30 @@ export const HeaderBar: React.FC<Props> = ({
                 CALL: <strong style={{ color: "var(--text-value)" }}>{config.callsign}</strong>
               </button>
             )}
-            <span className={`pill ${dashboard ? "ok" : "warn"}`}>
-              {dashboard
-                ? `API · ${dashboard.system?.latency_ms ?? "—"}ms`
-                : "CONNECTING..."}
-            </span>
-          </div>
-          <div className="tele-meta">
-            <span
-              className={`pill tele-tier-pill ${isHrrrTier ? "ok" : "info"}`}
-              title={
-                dashboard?.synoptic?.hrrr_warming
-                  ? `Active synoptic tier: ${modelTier} (HRRR warming in background)`
-                  : `Active synoptic grid model tier: ${modelTier}`
-              }
-            >
-              {modelTier}
-            </span>
-            <span className="tele-meta-tail">
-              <span>NWP:</span>{" "}
-              <strong className="tele-meta-val">
-                {formatModelLabel(config.forecast_model)}
-              </strong>{" "}
-              <span className="tele-meta-sep">·</span>{" "}
-              <strong className="tele-meta-val">
-                {activeTheme.name.toUpperCase()}
-              </strong>
-            </span>
-          </div>
-        </div>
+        <time className="sky-utc">{utcStr}</time>
+        <span className="sky-local">{localStr}</span>
       </div>
-    </>
-  );
+    </div>
+    <dialog ref={settings} className="display-dialog sky-settings" aria-label="Station settings">
+      <header><h2>Station settings</h2><button className="chrome-btn" aria-label="Close settings" onClick={() => settings.current?.close()}><X size={15}/></button></header>
+      <section>
+        <strong>Station &amp; devices</strong>
+        <button className="chrome-btn" onClick={() => tools(onOpenLocations)}><MapPin size={16}/> Home &amp; locations · {homeLocation.grid}</button>
+        <button className="chrome-btn" title="Configure Personal Weather Station (P)" onClick={() => tools(onOpenPws)}>
+          <Sliders size={16}/> Personal weather station · {config.pws.enabled ? "On" : "Off"}</button>
+        <button className="chrome-btn" onClick={() => tools(onOpenX6100Preview)}><Tv size={16}/> X6100 device preview</button>
+      </section>
+      <section>
+        <strong>Display</strong>
+        <UnitPicker value={config.units} save={onSelectUnits} />
+        {field.display === "desk" ? <>
+          <label>Theme <select className="chrome-select" value={activeTheme.id} onChange={e => onSelectTheme(e.target.value)}>
+            {themes.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select></label>
+          <button className="chrome-btn" onClick={() => tools(onOpenThemeModal)}><Palette size={16}/> Import or export a theme</button>
+        </> : <p>Return to Desktop in Field mode to change themes.</p>}
+      </section>
+      <p>Aurnix Skywave · {modelTier} · {dashboard?.system?.latency_ms ?? "—"} ms</p>
+    </dialog>
+  </>;
 };

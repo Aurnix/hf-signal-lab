@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
+import "./skywave.css";
 
 interface ErrState {
   error: Error | null;
@@ -32,7 +33,7 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrSt
           }}
         >
           <h2 style={{ color: "#f87171", marginBottom: 8 }}>
-            HF-AI SIGNAL LAB — RENDER FAULT
+            SKYWAVE — RENDER FAULT
           </h2>
           <pre style={{ whiteSpace: "pre-wrap", color: "#fbbf24", fontSize: 12 }}>
             {this.state.error.name}: {this.state.error.message}

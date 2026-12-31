@@ -4,6 +4,8 @@ import { useContext as useDisplayContext } from "react";
 import "./map.css";
 import { MapLayers } from "./MapLayers";
 import { ForecastTimeline } from "./ForecastTimeline";
+import { historyStations, replayHours } from "../mapHistory";
+import { HistoryReadout, HistoryStatus, ReplayMap, useMapHistory } from "./MapHistory";
 import { SynopticLegend, BUOY_CYAN, HF_RX_MAGENTA } from "./SynopticLegend";
 import { MapInspector } from "./MapInspector";
 import { acceptsFrame, chartTime, frameHours, imageCurrent, radarHistory, inBounds, matchesPoint, modelRun, normalizeLon, utc, HOUR } from "../mapForecast";
@@ -511,12 +513,22 @@ export const SynopticMap: React.FC<Props> = ({
   const offlineModeActive = offlineMapEnabled || isHfRxActive;
 
   const dashboardSynoptic = dashboard?.synoptic ?? null;
+  // Negative slots are completed UTC observation hours in the replay view.
+  // Only nonnegative model leads can reach the viewport endpoint.
+  const replay = useMapHistory(location, isHfRxActive, forecastHour);
+  const [replayPlan, setReplayPlan] = useState<{ cycle: number; hours: number[] }>({ cycle: NaN, hours: [] });
+  const replayCycleRef = useRef<number | null>(null);
+  replayCycleRef.current = replay.active ? replayPlan.cycle : null;
+  const inHistory = !isHfRxActive && forecastHour < 0;
+  const stationIds = historyStations(location, dashboardSynoptic?.metar_pins ?? [], dashboard?.weather.metar?.icao);
   const candidate = isHfRxActive ? dashboardSynoptic : (viewportSynoptic ?? dashboardSynoptic);
   // Never paint the last frame under the new lead time while a slice loads.
-  const synoptic = isHfRxActive || ((candidate?.forecast_hour ?? 0) === forecastHour && !frameError)
+  const synoptic = isHfRxActive || ((candidate?.forecast_hour ?? 0) === forecastHour && !frameError &&
+    !(replay.active && mesoLoading))
     ? candidate : null;
   const packetPins = inboxReady ? pins : synoptic?.hf_rx_pins;
-  const availableFhrs = useMemo(() => frameHours(candidate), [candidate]);
+  const availableFhrs = useMemo(() => replay.active ? replayPlan.hours :
+    frameHours(candidate), [candidate, replay.active, replayPlan]);
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
     const id = window.setInterval(() => setClock(Date.now()), 30_000);
@@ -528,7 +540,7 @@ export const SynopticMap: React.FC<Props> = ({
   const satFrames = (imagery?.satellite ?? []).filter(f => imageCurrent(f.time, clock, 90));
   const satellite = satFrames.at(-1);
   const nexradHdUrl = synoptic?.rainviewer?.nexrad_hd_tile_url || DEFAULT_NEXRAD_HD_URL;
-  const isForecastMode = !isHfRxActive && forecastHour > 0;
+  const isForecastMode = !isHfRxActive && forecastHour !== 0;
   const isHrrrTier = synoptic?.model_tier === "HRRR 3km";
   const isHrrrWarming = !isHrrrTier && !isHfRxActive && Boolean(synoptic?.hrrr_warming);
 
@@ -554,13 +566,25 @@ export const SynopticMap: React.FC<Props> = ({
   const chooseHour = (h: number, target?: number) => {
     if (isHfRxActive) return;
     setFhrPlaying(false);
-    setRequestedTime(target ?? (h && candidate?.valid_time ? modelRun(candidate) + h * HOUR : null));
+    setRequestedTime(target ?? (h > 0 && candidate?.valid_time ? modelRun(candidate) + h * HOUR : null));
     if (h === forecastHour && frameError) retry();
     setForecastHour(h);
   };
   useEffect(() => {
-    if (chartRequest) chooseHour(chartRequest.hour, chartRequest.target);
+    if (chartRequest) {
+      if (replay.active) replay.close();
+      chooseHour(chartRequest.hour, chartRequest.target);
+    }
   }, [chartRequest]);
+  useEffect(() => {
+    if (!inHistory) return;
+    setProbe(null);
+    setRouteOpen(false);
+    setRouteAddWpMode(false);
+    setLayerOpen(false);
+    setLegendOpen(false);
+    setSelectedHfRx(null);
+  }, [inHistory]);
   useEffect(() => {
     if (!layers.radar || offlineModeActive || isForecastMode || radarFrames.length < 2) setLooping(false);
     if (isForecastMode || !showBuoys) setSelectedBuoy(null);
@@ -591,7 +615,8 @@ export const SynopticMap: React.FC<Props> = ({
 
   // Notify parent (e.g. WeatherView) whenever forecastHour or synoptic updates
   useEffect(() => {
-    onForecastChangeRef.current?.(forecastHour, synoptic);
+    // The station panels and decode queue continue to describe the dashboard.
+    onForecastChangeRef.current?.(Math.max(0, forecastHour), synoptic);
   }, [forecastHour, synoptic]);
 
   // Measure top overlay bar so watermark & legend never collide when toolbar wraps
@@ -1002,6 +1027,7 @@ export const SynopticMap: React.FC<Props> = ({
     };
 
     const onClick = (e: maplibregl.MapMouseEvent) => {
+      if (fhrRef.current < 0) return;
       const start = pointerDownPosRef.current;
       const exceeded = dragExceededRef.current;
       dragExceededRef.current = false;
@@ -1118,7 +1144,7 @@ export const SynopticMap: React.FC<Props> = ({
 
   // Forecast Scrubber Play/Pause timer (steps through NOW -> +06h -> ... -> +72h)
   useEffect(() => {
-    if (!fhrPlaying || isHfRxActive) return;
+    if (!fhrPlaying || isHfRxActive || replay.busy) return;
     const id = window.setInterval(() => {
       if (mesoLoading || frameError) return;
       setRequestedTime(null);
@@ -1128,14 +1154,15 @@ export const SynopticMap: React.FC<Props> = ({
       });
     }, 1600);
     return () => window.clearInterval(id);
-  }, [fhrPlaying, isHfRxActive, mesoLoading, frameError, availableFhrs]);
+  }, [fhrPlaying, isHfRxActive, mesoLoading, frameError, availableFhrs, replay.busy]);
 
   // Immediately re-slice viewport whenever forecastHour changes (locked off during HF-RX)
   useEffect(() => {
     if (!mapReady || isHfRxActiveRef.current) return;
     setFrameError("");
     setHover(null);
-    if (forecastHour > 0) setLooping(false);
+    if (forecastHour !== 0) setLooping(false);
+    if (forecastHour < 0) setViewportSynoptic(null);
     if (hrrrTimerRef.current !== null) {
       window.clearTimeout(hrrrTimerRef.current);
       hrrrTimerRef.current = null;
@@ -1284,8 +1311,8 @@ export const SynopticMap: React.FC<Props> = ({
         vpTimerRef.current = null;
       }
 
-      // Off-Grid HF-RX Mode Lock: never overwrite received HF packet synoptic chart with internet fetches
-      if (isHfRxActiveRef.current) {
+      // Packets and historical observations never request a model slice.
+      if (isHfRxActiveRef.current || activeFhr < 0) {
         if (hrrrTimerRef.current !== null) {
           window.clearTimeout(hrrrTimerRef.current);
           hrrrTimerRef.current = null;
@@ -1384,7 +1411,9 @@ export const SynopticMap: React.FC<Props> = ({
             latMax,
             lonMin,
             lonMax,
-            zoom,
+            // Stay in the global model tier while following the pinned run.
+            // A zoom-triggered regional model can use a different issue time.
+            replayCycleRef.current == null ? zoom : Math.min(zoom, 7.4),
             ctrl.signal,
             activeFhr,
             loc.lat,
@@ -1392,7 +1421,8 @@ export const SynopticMap: React.FC<Props> = ({
           )
           .then((data) => {
             if (ctrl.signal.aborted || activeFhr !== fhrRef.current || isHfRxActiveRef.current) return;
-            if (!acceptsFrame(data, activeFhr)) {
+            if (!acceptsFrame(data, activeFhr) ||
+                (replayCycleRef.current != null && modelRun(data) !== replayCycleRef.current)) {
               throw new Error("Requested frame unavailable");
             }
             setFrameError("");
@@ -2648,11 +2678,14 @@ export const SynopticMap: React.FC<Props> = ({
   return (
     <div className="panel synoptic-panel">
       <div className="panel-head map-heading">
-        <strong>Synoptic map</strong>
-        <span title={gridInfo} className={stamp ? "map-warn" : ""}>{source}</span>
+        <strong>{inHistory ? "Observation history" : "Synoptic map"}</strong>
+        <span title={inHistory ? "AviationWeather · Latest METAR in each UTC hour" : gridInfo} className={stamp ? "map-warn" : ""}>
+          {inHistory ? (replay.frame?.reports.length ?? 0) + " METARs · Live layers paused" : source}
+        </span>
         {isHrrrWarming && <span title="Regional model downloading">HRRR pending</span>}
         <span className="map-context" aria-live="polite">
-          {frameError ? <b className="map-warn">{frameError}</b>
+          {inHistory ? <b>{replay.frame && utc(replay.frame.start) + " hour"}</b>
+            : frameError ? <b className="map-warn">{frameError}</b>
             : mesoLoading || (!synoptic && !isHfRxActive) ? <><Loader2 size={12} className="spin" /> Loading grid</>
             : isHfRxActive ? "Packet locked"
             : isForecastMode ? <b className="map-warn">+{forecastHour}h · Live layers paused</b>
@@ -2668,9 +2701,12 @@ export const SynopticMap: React.FC<Props> = ({
         onMouseLeave={() => setHover(null)}
       >
         <div ref={mapDivRef} style={{ width: "100%", height: "100%" }} />
-        <canvas ref={canvasRef} className="map-canvas-overlay" />
+        <canvas ref={canvasRef} className="map-canvas-overlay" hidden={inHistory} />
+        {inHistory && mapReady && mapRef.current && <ReplayMap map={mapRef.current} replay={replay} units={units} top={topBarBottom}/>}
 
         <div ref={topBarRef} className="map-overlay-top">
+          {inHistory ? <HistoryStatus replay={replay} refresh={() => replay.open(stationIds, true)}
+            enabled={stationIds.length > 0} /> :
           <MapLayers layers={layers} change={onLayers} packet={isHfRxActive} future={isForecastMode}
             open={layerOpen} setOpen={v => openPanel(v ? "layers" : null)} source={gridInfo}
             refresh={retry} details={{
@@ -2679,7 +2715,7 @@ export const SynopticMap: React.FC<Props> = ({
               radar: radarNote, sat_ir: satNote, metar_pins: count(synoptic?.metar_pins.length),
               buoys: count(synoptic?.buoy_pins?.length), grayline: "Current sun",
               hf_rx: count(packetPins?.length), offline_map: offlineLayersReady ? "Vector coastlines" : "Loading",
-            }} />
+            }} />}
           {radarReady && <div className="map-buttons radar-play">
             <button aria-pressed={looping} onClick={() => setLooping(v => !v)}
               aria-label={looping ? "Pause radar" : "Play radar"} title="Animate radar frames independently of model forecasts">
@@ -2699,10 +2735,10 @@ export const SynopticMap: React.FC<Props> = ({
             <button onClick={() => mapRef.current?.zoomIn()} title="Zoom in"><ZoomIn /></button>
             <button onClick={() => mapRef.current?.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: mapDuration(450) })}
               title="Recenter on viewed station"><LocateFixed /></button>
-            <button aria-expanded={routeOpen} onClick={() => openPanel(routeOpen ? null : "route")}>
+            {!inHistory && <><button aria-expanded={routeOpen} onClick={() => openPanel(routeOpen ? null : "route")}>
               <Route /> Route
             </button>
-            <button aria-expanded={legendOpen} onClick={() => openPanel(legendOpen ? null : "legend")}>Legend</button>
+            <button aria-expanded={legendOpen} onClick={() => openPanel(legendOpen ? null : "legend")}>Legend</button></>}
           </div>
         </div>
 
@@ -3448,6 +3484,7 @@ export const SynopticMap: React.FC<Props> = ({
       </div>
 
       <div className="map-readout">
+        {inHistory ? <HistoryReadout units={units} replay={replay} /> : <>
         <strong>{location.grid}</strong>
         {isForecastMode ? qth && synoptic ? (
           <>
@@ -3465,8 +3502,19 @@ export const SynopticMap: React.FC<Props> = ({
           <span>{cur.condition}</span>
         </>}
         <span className="map-hint">Click map to inspect</span>
+        </>}
       </div>
       {!isHfRxActive && <ForecastTimeline grid={synoptic} selected={forecastHour} requested={requestedTime}
+        replay={replay} toggleHistory={() => {
+          if (replay.active) { replay.close(); chooseHour(0); }
+          else {
+            const base = dashboardSynoptic ?? candidate;
+            const cycle = modelRun(base);
+            setReplayPlan({ cycle, hours: replayHours(frameHours(base), cycle, Date.now()) });
+            replay.open(stationIds, !offlineMapEnabled);
+            chooseHour(-1);
+          }
+        }}
         hours={availableFhrs} playing={fhrPlaying} loading={mesoLoading} error={frameError}
         select={chooseHour} toggle={() => {
           if (frameError) retry();

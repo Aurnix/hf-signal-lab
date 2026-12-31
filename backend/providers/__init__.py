@@ -1,1 +1,1 @@
-# Live data providers for HF-AI Signal Lab
+# Live data providers for Aurnix Skywave

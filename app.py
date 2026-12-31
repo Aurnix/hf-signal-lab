@@ -1,4 +1,4 @@
-"""Desktop launcher for HF-AI Signal Lab — Weather Station & Comms Terminal.
+"""Desktop launcher for Aurnix Skywave — Weather Station & Comms Terminal.
 
 Runs the local FastAPI backend in-process and opens a native Windows WebView2
 window (via pywebview). Use --web to open in the default browser instead,
@@ -29,7 +29,7 @@ def _wait_for_server(url: str, timeout_s: float = 15.0) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="HF-AI Signal Lab Desktop App")
+    parser = argparse.ArgumentParser(description="Aurnix Skywave Desktop App")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 for LAN PWS push)")
     parser.add_argument("--port", type=int, default=8765, help="Local HTTP port")
     parser.add_argument("--web", action="store_true", help="Open in default browser instead of native window")
@@ -54,11 +54,11 @@ def main() -> int:
 
     url = f"http://127.0.0.1:{args.port}"
     if not _wait_for_server(f"{url}/api/health"):
-        print("ERROR: HF-AI Signal Lab backend failed to start.", file=sys.stderr)
+        print("ERROR: Aurnix Skywave backend failed to start.", file=sys.stderr)
         return 1
 
     if args.web:
-        print(f"HF-AI Signal Lab running at {url}")
+        print(f"Aurnix Skywave running at {url}")
         webbrowser.open(url)
         try:
             while t.is_alive():
@@ -70,7 +70,7 @@ def main() -> int:
     import webview
 
     webview.create_window(
-        title="HF-AI Signal Lab — Weather Station v1.0.0-beta",
+        title="Aurnix Skywave — Weather Station v1.0.0-beta",
         url=url,
         width=1560,
         height=940,

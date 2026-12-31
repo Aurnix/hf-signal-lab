@@ -21,6 +21,7 @@ export interface Trial {
   wire_bytes: number;
   seconds: number;
   snr_db: number;
+  burst?: number;
   bursts: number;
   controls: number;
   mcs: number[];
@@ -41,7 +42,7 @@ export function labelFrame(encoded: string) {
 export function toSample(t: Trial) {
   if (!Number.isSafeInteger(t.app_bytes) || t.app_bytes <= 0 || !Number.isFinite(t.seconds) || t.seconds <= 0) return null;
   return { bytes: String(t.app_bytes), elapsed: String(t.seconds), active: true,
-    source: (t.crc ? "WX2 loopback · " + t.crc : "Imported loopback · " + t.source) + " · " + t.snr_db + " dB" };
+    source: (t.crc ? "WX2 loopback · " + t.crc : "Imported loopback · " + t.source) + " · " + t.snr_db + " dB" + (t.burst ? " · burst " + t.burst : "") };
 }
 
 export async function fireballRequest<T>(action: "status" | "loopback", body: object, signal: AbortSignal): Promise<T> {
@@ -50,7 +51,7 @@ export async function fireballRequest<T>(action: "status" | "loopback", body: ob
     headers: { "Content-Type": "application/json", "X-Signal-Lab": "fireball" },
     body: JSON.stringify(body),
   });
-  if ([404, 405].includes(response.status)) throw Error("Restart the updated Signal Lab backend for Fireball support.");
+  if ([404, 405].includes(response.status)) throw Error("Restart the updated Skywave backend for Fireball support.");
   const data = await response.json();
   if (!response.ok) throw Error(typeof data.detail === "string" ? data.detail : "Cannot read Fireball results.");
   return data;
@@ -81,4 +82,18 @@ export function importTrial(text: string): Trial {
   }
   return { app_bytes: +n[1], wire_bytes: +n[2], mcs: path, bursts: +n[4], controls: +n[5],
     seconds, snr_db: +h[2], raw_bps: raw, effective_bps: effective, crc: "", source: h[1] };
+}
+
+// The v0.2 CLI gives total session time but omits the timing trace.
+// 2.4 kHz SC-FDE data uses a 108.33 ms preamble/filter allowance plus
+// 19 x 50 ms blocks per subframe. A partial retry can use fewer slots,
+// so only show the estimate for a matching, single-round timeline.
+export function burstTiming(t: Trial) {
+  if (!t.crc || !t.burst || t.burst < 1 || t.burst > 5 || t.bursts < 1 ||
+      t.controls !== 2 || t.mcs.some(m => m < 2 || m > 10) || t.mcs.length !== t.bursts) return null;
+  const data = t.bursts * (13/120 + .95 * t.burst);
+  const controls = 2 * 1.645 + (2 + t.bursts) * 1.47;
+  const turns = (2 + t.bursts) * .55;
+  if (Math.abs(data + controls + turns - t.seconds) > .011) return null;
+  return {data, controls, turns};
 }

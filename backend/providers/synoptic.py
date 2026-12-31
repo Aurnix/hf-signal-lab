@@ -14,7 +14,7 @@ from . import gfs_global, hrrr_conus
 from .maidenhead import grayline_terminator
 from .weather import c_to_f, kmh_to_kt
 
-HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
+HEADERS = {"User-Agent": "Aurnix-Skywave/1.0"}
 USE_GLOBAL_GFS = True
 USE_CONUS_HRRR = True
 NEXRAD_HD_TILE_URL = (
