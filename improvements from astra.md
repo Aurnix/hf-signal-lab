@@ -13,7 +13,7 @@ The first implementation pass covers provider health, packet handling, WX Dispat
 
 **Next review**
 
-Review the B3 live checks below. Prioritize native WebView2 scaling, regional model transitions and packet isolation. Extend the health model to the remaining products.
+Review the B3 and [operator workspace checks](#operator-workspaces) below. Prioritize native WebView2 scaling, regional model transitions and packet isolation. Extend the health model to the remaining products.
 
 The tasks below are a suggested sequence. Each row is a unit of review. Check the actual branch before starting a row. An item marked **planned** describes desired behavior, not current behavior. Existing tests and source take precedence over stale handoff claims. New paths and API fields are proposals unless explicitly identified as existing.
 
@@ -478,3 +478,32 @@ The first pass left interactive browser and WebView2 behavior, Windows scaling, 
 - Ran 49 backend and 15 frontend tests, a production TypeScript/Vite build and 12 temporary render checks across four workspaces with dashboard, packet and partial inputs. Existing bundle size and TestClient deprecation warnings remain.
 - Exercised the local browser at 1180×740, 1280×720 and 1560×940 across the pass. Checked live GFS, keyboard stepping, radar and forecast playback, forecast layer locks, Marine and Custom, map focus, both rails, inspection, waypoint creation, the legend, and bidirectional time alignment. Confirmed both chart endpoints and a +48h pin across New Year. A requested 2 January 06:00Z correctly reported the nearest available frame at 00:00Z. Returned to Analysis.
 - Still to exercise on target hardware are scaled WebView2 layouts, live HRRR warm-up and cycle changes, packet switching during a fetch, context restoration and prolonged pan/zoom. The save form was opened without writing a test location. Clipboard writes and a real hourly rollover were not exercised.
+
+<a id="operator-workspaces"></a>
+### Comms Terminal and WX Dispatch · 31 December 2026
+
+Three independent reviews covered the terminal, bulletin and packet handling, and operator tasks spanning both workspaces.
+
+**Comms Terminal**
+
+- The directory selects a peer and shows its draft. Choose All traffic for the combined log. Search covers peers, message text and metadata. The packet and session filters use the same direction and peer rules. Browsing history pauses automatic scrolling. Latest returns to the end.
+- The composer shows the destination, UTF-8 bytes and an estimated compressed size and airtime. Enter simulates a transmission and Shift+Enter adds a line. Simulated TX starts at zero, separate from sample traffic. Diagnostics can be hidden to give the session more room.
+- Home and the weather source have separate identities. In packet mode, the simulated position beacon and peer inspector still use Home. Decode Dashboard is a preview. Sim WX2 adds simulated traffic. The decoder distinguishes a CRC mismatch from other failures. Loading the current local frame uses local weather provenance.
+
+**WX Dispatch**
+
+- Request builder and Bulletin reader share the center pane. Selecting a NOAA product opens the reader. Search the catalog by region, title or product ID. During a bulletin change, previous content is cleared and copy and pop-out require a successful response matching the selected ID.
+- Save setup remembers coordinates, grid resolution, times, fields and local forecast hour in this workspace until reload. The query is text for an external mail client. Review in Comms stages a snapshot of it with a UTC timestamp and raw byte estimate. Choose the simulated destination, then insert or append. Staging, insertion and simulation are separate actions. The simulator does not contact Saildocs.
+- The GRIB estimate describes the query response. The local GFS encoder produces one fixed-field WX2 for a chosen hour. Its preview reports the actual encoded size and CRC. Saving still uses the server's matching preview check. Changing bounds or the local hour hides a mismatched result.
+- Search the inbox by callsign, source, grid or CRC. An active packet cannot be deleted here. Deletion requires confirmation against a specific packet ID. In the Import WX2 tab, verify a file or pasted frame, inspect the result, then explicitly save and optionally open in Weather. The Comms import shortcut retains its labeled combined save-and-load action.
+
+**Verification**
+
+The production build, 26 frontend tests, 49 backend tests and 12 temporary server-render checks passed. Vite reported large bundles and FastAPI TestClient reported its httpx deprecation warning. Local browser checks included 1180×740 and 1560×940, a multibyte peer draft, staging and append, peer isolation, local simulated TX, decoder preview, diagnostics, bulletin selection, inbox search, invalid WX2 rejection, and a restored New England setup with WAVES and a +12h local GFS preview. Switching to Home hid the previous result. The live test did not save or delete inbox packets, send mail, key a radio, or exercise native WebView2.
+
+**Follow-up ideas from the reviews**
+
+1. **One inbox across workspaces.** Centralize record identity, refresh and mutation events across Weather, Dispatch, the field modal and Comms. Test two records with identical CRCs, deletion during refresh, and a pending import that finishes after navigation. A new record should appear once and never hijack the current view.
+2. **Airtime budget.** Let the operator set a time ceiling for a selected link rate. Compare query reply estimates against it. Offer explicit alternatives using fewer hours, a coarser grid or a smaller area. Keep the original settings available and show which fields each alternative retains.
+3. **Session review.** Add an opt-in local export of selected frames and a read-only replay mode. Preserve peer, source, UTC, direction and integrity flags. Preview included fields, allow removal of positions and payloads, and label simulated frames in both the export and replay. Replay must never enqueue an action.
+4. **Regression harness.** Run deterministic browser fixtures for slow bulletin A followed by fast B, an invalid replacement file, an expired cached bulletin, a model cycle change before save, and a remote packet viewed while composing a Home beacon. Assert both visible status and that no unintended store mutation or workspace jump occurs.

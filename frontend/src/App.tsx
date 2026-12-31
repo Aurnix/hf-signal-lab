@@ -16,6 +16,7 @@ import { SpaceWeatherView } from "./components/SpaceWeatherView";
 import { OfflineFieldModal } from "./components/OfflineFieldModal";
 import { WaterfallStrip } from "./components/WaterfallStrip";
 import { WeatherView } from "./components/WeatherView";
+import type { StagedRequest } from "./dispatch";
 import { WxDispatchView } from "./components/WxDispatchView";
 import type {
   AppConfig,
@@ -84,6 +85,7 @@ function formatUtcShort(iso: string | undefined): string {
 
 export default function App() {
   const desk = useWeatherLayout();
+  const [stagedRequest, setStagedRequest] = useState<StagedRequest | null>(null);
   const [mode, setMode] = useState<AppMode>("weather");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [activeLocation, setActiveLocation] = useState<SavedLocation | null>(null);
@@ -862,6 +864,10 @@ export default function App() {
 
         {mode === "comms" && (
           <CommsView
+            homeLocation={activeLocation}
+            onOpenDispatch={() => setMode("dispatch")}
+            stagedRequest={stagedRequest}
+            onClearRequest={() => setStagedRequest(null)}
             config={config}
             location={viewing}
             contacts={contacts}
@@ -877,12 +883,15 @@ export default function App() {
 
         {mode === "dispatch" && (
           <WxDispatchView
+            onStageRequest={command => {
+              setStagedRequest({ command, created: new Date().toISOString() });
+              setMode("comms");
+            }}
             config={config}
             location={activeLocation}
             dashboard={dashboard}
             units={config.units}
             onInspectPayload={(title, content) => setInspect({ title, content })}
-            onLoadHfRxDashboard={handleLoadHfRxDashboard}
             onLoadHfRxPacket={handleLoadHfRxPacket}
             onOpenOffline={() => setShowOffline(true)}
           />

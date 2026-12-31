@@ -1,3 +1,8 @@
+import "./dispatch.css";
+import { DispatchSetups } from "./DispatchSetups";
+import { WxImport } from "./WxImport";
+import { deletionAllowed, packetMatches, extractErrorMessage } from "../dispatch";
+import { bulletinBody, filterBulletins, updateBulletinCache } from "../bulletin";
 import { packetLabel } from "../feeds";
 import { useWorkspaceState } from "../workspace";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -15,7 +20,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
-  Upload,
   Waves,
   X,
 } from "lucide-react";
@@ -37,9 +41,9 @@ export interface WxDispatchViewProps {
   dashboard: DashboardPayload | null;
   units: UnitSystem;
   onInspectPayload: (title: string, content: string) => void;
-  onLoadHfRxDashboard: (dash: DashboardPayload) => void;
   onLoadHfRxPacket: (packetId: string) => void;
   onOpenOffline: () => void;
+  onStageRequest?: (command: string) => void;
 }
 
 type CatalogCategory = "ALL" | "HIGH SEAS" | "OFFSHORE" | "TROPICAL" | "SPACE WX";
@@ -61,14 +65,7 @@ interface SaildocsEstimate {
   saildocs_cmd: string;
   ny: number;
   nx: number;
-  grid_points: number;
-  v2_grid_dims: [number, number];
   est_grib_bytes: number;
-  est_wx_grid_v2_bytes: number;
-  est_compression_ratio: number;
-  tx_time_s_4kbps: number;
-  tx_time_s_2400bps: number;
-  tx_time_s_1200bps: number;
   grib_tx_time_s_4kbps: number;
   grib_tx_time_s_2400bps: number;
   grib_tx_time_s_1200bps: number;
@@ -81,13 +78,11 @@ interface LocalResult {
   cycle_label: string;
   v2_binary: WxGridV2Info;
   packet?: HfRxPacketRecord;
-  dashboard?: DashboardPayload;
   bounds: BoxCoords;
 }
 
 interface PeerSimToast {
   packet: HfRxPacketRecord;
-  dashboard: DashboardPayload;
 }
 
 const CATALOG_CATEGORIES: CatalogCategory[] = [
@@ -107,12 +102,12 @@ const REMOTE_PEER_PRESETS: { preset: string; callsign: string; label: string }[]
 ];
 
 const OCEAN_PRESETS: OceanPreset[] = [
-  { id: "qth", label: "[QTH BOX]" },
-  { id: "ca", label: "[CA OFFSHORE]", bounds: { lat_min: 30, lat_max: 42, lon_min: -130, lon_max: -117 } },
-  { id: "nw", label: "[NW PACIFIC]", bounds: { lat_min: 40, lat_max: 55, lon_min: -140, lon_max: -122 } },
-  { id: "ne", label: "[NEW ENGLAND]", bounds: { lat_min: 38, lat_max: 46, lon_min: -75, lon_max: -63 } },
-  { id: "gulf", label: "[GULF]", bounds: { lat_min: 20, lat_max: 31, lon_min: -98, lon_max: -81 } },
-  { id: "hawaii", label: "[HAWAII]", bounds: { lat_min: 15, lat_max: 27, lon_min: -165, lon_max: -150 } },
+  { id: "qth", label: "Home" },
+  { id: "ca", label: "CA offshore", bounds: { lat_min: 30, lat_max: 42, lon_min: -130, lon_max: -117 } },
+  { id: "nw", label: "NW Pacific", bounds: { lat_min: 40, lat_max: 55, lon_min: -140, lon_max: -122 } },
+  { id: "ne", label: "New England", bounds: { lat_min: 38, lat_max: 46, lon_min: -75, lon_max: -63 } },
+  { id: "gulf", label: "Gulf", bounds: { lat_min: 20, lat_max: 31, lon_min: -98, lon_max: -81 } },
+  { id: "hawaii", label: "Hawaii", bounds: { lat_min: 15, lat_max: 27, lon_min: -165, lon_max: -150 } },
 ];
 
 const RES_OPTIONS = [0.25, 0.5, 1.0];
@@ -259,9 +254,6 @@ function numField(obj: Record<string, unknown>, key: string, fallback = 0): numb
 }
 
 function parseSaildocsEstimate(raw: Record<string, unknown>): SaildocsEstimate {
-  const dimsRaw = Array.isArray(raw.v2_grid_dims) ? raw.v2_grid_dims : [0, 0];
-  const vny = typeof dimsRaw[0] === "number" ? dimsRaw[0] : 0;
-  const vnx = typeof dimsRaw[1] === "number" ? dimsRaw[1] : 0;
   const airtime =
     raw.airtime && typeof raw.airtime === "object"
       ? (raw.airtime as Record<string, { grib_s?: number; v2_s?: number }>)
@@ -270,14 +262,7 @@ function parseSaildocsEstimate(raw: Record<string, unknown>): SaildocsEstimate {
     saildocs_cmd: typeof raw.saildocs_cmd === "string" ? raw.saildocs_cmd : "",
     ny: numField(raw, "ny"),
     nx: numField(raw, "nx"),
-    grid_points: numField(raw, "grid_points"),
-    v2_grid_dims: [vny, vnx],
     est_grib_bytes: numField(raw, "est_grib_bytes"),
-    est_wx_grid_v2_bytes: numField(raw, "est_wx_grid_v2_bytes"),
-    est_compression_ratio: numField(raw, "est_compression_ratio", 1),
-    tx_time_s_4kbps: numField(raw, "tx_time_s_4kbps", airtime.fireball_mcs6_4070bps?.v2_s ?? 0),
-    tx_time_s_2400bps: numField(raw, "tx_time_s_2400bps", airtime.vara_hf_2400bps?.v2_s ?? 0),
-    tx_time_s_1200bps: numField(raw, "tx_time_s_1200bps", airtime.robust_mcs2_1200bps?.v2_s ?? 0),
     grib_tx_time_s_4kbps: numField(raw, "grib_tx_time_s_4kbps", airtime.fireball_mcs6_4070bps?.grib_s ?? 0),
     grib_tx_time_s_2400bps: numField(raw, "grib_tx_time_s_2400bps", airtime.vara_hf_2400bps?.grib_s ?? 0),
     grib_tx_time_s_1200bps: numField(raw, "grib_tx_time_s_1200bps", airtime.robust_mcs2_1200bps?.grib_s ?? 0),
@@ -325,21 +310,6 @@ function fmtUtcStamp(iso: string | null | undefined): string {
   return d.toISOString().replace("T", " ").slice(0, 16) + "Z";
 }
 
-function extractErrorMessage(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  const braceIdx = raw.indexOf("{");
-  if (braceIdx !== -1) {
-    try {
-      const parsed = JSON.parse(raw.slice(braceIdx)) as { detail?: unknown; error?: unknown };
-      if (typeof parsed.detail === "string" && parsed.detail.trim()) return parsed.detail.trim();
-      if (typeof parsed.error === "string" && parsed.error.trim()) return parsed.error.trim();
-    } catch {
-      // fall back to raw message
-    }
-  }
-  return raw;
-}
-
 async function copyText(text: string): Promise<boolean> {
   if (!text) return false;
   try {
@@ -365,34 +335,6 @@ async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
-async function readWx2FileToBase64(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  let printableAscii = true;
-  for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i];
-    if (b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126)) continue;
-    printableAscii = false;
-    break;
-  }
-  if (printableAscii) {
-    const text = new TextDecoder("ascii").decode(bytes).replace(/\s+/g, "");
-    if (text.length >= 16 && /^[A-Za-z0-9+/=_-]+$/.test(text)) {
-      return text;
-    }
-  }
-  return bytesToBase64(bytes);
 }
 
 function categoryTone(category: string): string {
@@ -486,670 +428,7 @@ function getSvgRectsForBox(box: BoxCoords): { x: number; y: number; w: number; h
   return [{ x, y, w: rawW, h: rawH }];
 }
 
-const SCOPED_CSS = `
-.wxd-grid {
-  display: grid;
-  grid-template-columns: 310px minmax(0, 1fr) 300px;
-  gap: 6px;
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-}
 
-.wxd-col {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.wxd-panel-grow {
-  flex: 1 1 0;
-  min-height: 0;
-}
-
-.wxd-col:nth-child(2) { overflow-y: auto; }
-.wxd-col:nth-child(2) .wxd-panel-grow { min-height: 165px; }
-.wxd-panel-fixed {
-  flex: 0 0 auto;
-}
-
-.wxd-head-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  flex-wrap: nowrap;
-}
-
-.wxd-head-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wxd-head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-
-.wxd-chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  align-items: center;
-}
-
-.wxd-cat-bar {
-  padding: 5px 6px;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 55%, var(--panel) 45%);
-  flex-shrink: 0;
-}
-
-.wxd-chip {
-  font-size: 9.5px;
-  padding: 1.5px 5px;
-  line-height: 1.3;
-  letter-spacing: 0.03em;
-}
-
-.wxd-chip.amber.active {
-  background: color-mix(in srgb, var(--warn) 18%, var(--panel) 82%);
-  border-color: var(--warn);
-  color: var(--warn);
-}
-
-.wxd-catalog-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.wxd-cat-item {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 5px 7px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--border);
-  background: var(--bg);
-  cursor: pointer;
-  text-align: left;
-  width: 100%;
-  font-family: var(--font-mono);
-  color: var(--text);
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-
-.wxd-cat-item:hover {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--panel) 85%, var(--accent) 15%);
-}
-
-.wxd-cat-item.active {
-  border-color: var(--accent);
-  border-left: 3px solid var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel) 88%);
-}
-
-.wxd-cat-title {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--text-value);
-  line-height: 1.25;
-}
-
-.wxd-cat-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.wxd-cat-region {
-  font-size: 9.5px;
-  color: var(--text-dim);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wxd-cat-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-}
-
-.wxd-mini-pill {
-  font-size: 8.5px;
-  padding: 0 4px;
-  line-height: 14px;
-}
-
-.wxd-peer-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-}
-
-.wxd-peer-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
-  font-size: 9.5px;
-  justify-content: flex-start;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wxd-peer-btn:last-child:nth-child(odd) {
-  grid-column: 1 / -1;
-}
-
-.wxd-peer-btn:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
-.wxd-toast-bar {
-  margin-top: 5px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 5px;
-  padding: 4px 6px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--ok);
-  background: color-mix(in srgb, var(--ok) 12%, var(--bg) 88%);
-  font-size: 9.5px;
-  color: var(--text-value);
-}
-
-.wxd-toast-info {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wxd-composer-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1.38fr) minmax(220px, 1fr);
-  gap: 8px;
-  align-items: stretch;
-  min-width: 0;
-}
-
-.wxd-comp-left {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-
-.wxd-comp-right {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-
-.wxd-coord-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-}
-
-.wxd-field {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.wxd-field-lbl {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  color: var(--text-dim);
-  white-space: nowrap;
-}
-
-.wxd-coord-input {
-  padding: 3px 5px;
-  font-size: 11px;
-  height: 24px;
-  min-width: 0;
-}
-
-.wxd-opts-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.wxd-opt-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.wxd-cmd-bar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-btn);
-  padding: 3px 5px;
-  min-width: 0;
-}
-
-.wxd-cmd-text {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--accent);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  user-select: all;
-}
-
-.wxd-tx-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.wxd-tx-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 18%, var(--panel) 82%);
-  color: var(--text-value);
-}
-
-.wxd-tx-btn:disabled {
-  opacity: 0.65;
-  cursor: wait;
-}
-
-.wxd-verified-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 4px 7px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--ok);
-  background: color-mix(in srgb, var(--ok) 12%, var(--bg) 88%);
-  font-size: 10px;
-  color: var(--text-value);
-}
-
-.wxd-map-frame {
-  position: relative;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-btn);
-  background: color-mix(in srgb, var(--bg) 92%, #07131f 8%);
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.wxd-map-svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  aspect-ratio: 360 / 150;
-}
-
-@keyframes wxd-qth-pulse {
-  0% {
-    r: 3.2;
-    opacity: 0.95;
-  }
-  70% {
-    r: 9.5;
-    opacity: 0;
-  }
-  100% {
-    r: 9.5;
-    opacity: 0;
-  }
-}
-
-.wxd-qth-ring {
-  animation: wxd-qth-pulse 2.2s ease-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wxd-qth-ring {
-    animation: none;
-    opacity: 0.35;
-  }
-}
-
-.wxd-est-box {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-btn);
-  background: var(--bg);
-  padding: 4px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.wxd-est-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 5px;
-  flex-wrap: wrap;
-  font-size: 9.5px;
-  color: var(--text-soft);
-  border-bottom: 1px dashed var(--border);
-  padding-bottom: 2px;
-}
-
-.wxd-est-bytes {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 5px;
-  font-size: 10px;
-  color: var(--text-value);
-}
-
-.wxd-modem-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 3px;
-}
-
-.wxd-modem-cell {
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--panel);
-  padding: 2px 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.wxd-modem-lbl {
-  font-size: 8.5px;
-  color: var(--text-dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.wxd-modem-val {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--ok);
-  white-space: nowrap;
-}
-
-.wxd-modem-grib {
-  font-size: 8.5px;
-  color: var(--text-dim);
-  white-space: nowrap;
-}
-
-.wxd-reader-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 3px 8px;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 60%, var(--panel) 40%);
-  font-size: 9.5px;
-  color: var(--text-soft);
-  flex-shrink: 0;
-}
-
-.wxd-reader-pre {
-  margin: 0;
-  padding: 8px 10px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.48;
-  color: var(--text);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--bg);
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.wxd-inbox-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.wxd-pkt-card {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 6px 7px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-btn);
-  transition: border-color 0.14s ease;
-}
-
-.wxd-pkt-card:hover {
-  border-color: var(--accent);
-}
-
-.wxd-pkt-card.active {
-  border-color: var(--warn);
-  border-left: 3px solid var(--warn);
-  background: color-mix(in srgb, var(--warn) 8%, var(--bg) 92%);
-}
-
-.wxd-pkt-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.wxd-pkt-call {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--text-value);
-}
-
-.wxd-pkt-station {
-  font-size: 9.5px;
-  color: var(--text-soft);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wxd-pkt-wx {
-  font-size: 10px;
-  color: var(--text);
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.wxd-pkt-wire {
-  font-size: 9px;
-  color: var(--text-dim);
-}
-
-.wxd-pkt-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 1px;
-}
-
-.wxd-pkt-load {
-  flex: 1;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 3px 5px;
-  font-size: 9.2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.wxd-pkt-del {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 3px 5px;
-  font-size: 9.2px;
-  flex-shrink: 0;
-}
-
-.wxd-pkt-del:hover:not(:disabled) {
-  border-color: var(--err);
-  color: var(--err);
-}
-
-.wxd-import-form {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.wxd-import-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 5px;
-  align-items: end;
-}
-
-.wxd-b64-input {
-  min-height: 46px;
-  max-height: 92px;
-  resize: vertical;
-  font-size: 10px;
-  line-height: 1.3;
-  word-break: break-all;
-  padding: 4px 6px;
-}
-
-.wxd-inline-err {
-  display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  padding: 4px 6px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--err);
-  background: color-mix(in srgb, var(--err) 14%, var(--bg) 86%);
-  color: #ffd5d2;
-  font-size: 9.5px;
-  line-height: 1.3;
-}
-
-.wxd-inline-ok {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 6px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--ok);
-  background: color-mix(in srgb, var(--ok) 12%, var(--bg) 88%);
-  color: var(--ok);
-  font-size: 9.5px;
-}
-
-.wxd-empty {
-  padding: 12px 8px;
-  text-align: center;
-  font-size: 10.5px;
-  color: var(--text-dim);
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-btn);
-  background: var(--bg);
-}
-
-@media (max-width: 1360px) {
-  .wxd-grid {
-    grid-template-columns: 254px minmax(0, 1fr) 258px;
-    gap: 5px;
-  }
-
-  .wxd-col {
-    gap: 5px;
-  }
-
-  .wxd-composer-split {
-    grid-template-columns: minmax(0, 1.3fr) minmax(195px, 1fr);
-    gap: 6px;
-  }
-
-  .wxd-cat-item {
-    padding: 4px 5px;
-  }
-
-  .wxd-cat-title {
-    font-size: 10px;
-  }
-
-  .wxd-peer-btn {
-    font-size: 8.8px;
-    padding: 3px 4px;
-  }
-
-  .wxd-coord-input {
-    font-size: 10px;
-    padding: 2px 4px;
-    height: 22px;
-  }
-
-  .wxd-chip {
-    font-size: 8.8px;
-    padding: 1px 4px;
-  }
-
-  .wxd-pkt-load {
-    font-size: 8.5px;
-  }
-}
-`;
 
 export function WxDispatchView({
   config,
@@ -1157,21 +436,31 @@ export function WxDispatchView({
   dashboard,
   units,
   onInspectPayload,
-  onLoadHfRxDashboard,
   onLoadHfRxPacket,
   onOpenOffline,
+  onStageRequest,
 }: WxDispatchViewProps) {
+  const [task, setTask] = useWorkspaceState<"compose" | "bulletins">("dispatch.task", "compose");
+  const [inboxSearch, setInboxSearch] = useWorkspaceState("dispatch.inboxSearch", "");
+  const [importOpen, setImportOpen] = useWorkspaceState("dispatch.importOpen", false);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const inboxSeq = useRef(0);
+  const [copyFailed, setCopyFailed] = useState(false);
   // --- Left: NOAA Catalog + Peer Sim ---
   const [catalog, setCatalog] = useState<WinlinkCatalogItem[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogErr, setCatalogErr] = useState<string | null>(null);
   const [category, setCategory] = useWorkspaceState<CatalogCategory>("WxDispatchView.category", "ALL");
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [search, setSearch] = useWorkspaceState("dispatch.bulletinSearch", "");
+  const [selectedId, setSelectedId] = useWorkspaceState<string | null>("dispatch.bulletinId", null);
+  const initialSelection = useRef(selectedId);
+  const catalogReqSeq = useRef(0);
+  const copySeq = useRef(0);
   const [product, setProduct] = useState<WinlinkProductPayload | null>(null);
   const [productLoading, setProductLoading] = useState(false);
   const [productErr, setProductErr] = useState<string | null>(null);
-  const [readerCopied, setReaderCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const productReqSeq = useRef(0);
 
   const [simBusyPreset, setSimBusyPreset] = useState<string | null>(null);
@@ -1194,8 +483,9 @@ export function WxDispatchView({
   const [copied, setCopied] = useState("");
 
   const [gribBusy, setGribBusy] = useState(false);
-  const [gribErr, setGribErr] = useState<string | null>(null);
-  const [saved, setSaved] = useState<LocalResult | null>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
+  const [failedPreview, setFailedPreview] = useState<{ key: string; message: string } | null>(null);
+  const [saved, setSaved] = useWorkspaceState<LocalResult | null>("dispatch.localPreview", null);
 
   const [coastPaths, setCoastPaths] = useState<string[]>(() => _coastlinePathsCache ?? []);
 
@@ -1206,14 +496,6 @@ export function WxDispatchView({
   const [inboxLoading, setInboxLoading] = useState(false);
   const [inboxErr, setInboxErr] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
-
-  const [importCall, setImportCall] = useState("");
-  const [importB64, setImportB64] = useState("");
-  const [importFileName, setImportFileName] = useState<string | null>(null);
-  const [importBusy, setImportBusy] = useState(false);
-  const [importErr, setImportErr] = useState<string | null>(null);
-  const [importOk, setImportOk] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -1235,15 +517,18 @@ export function WxDispatchView({
   }, [coastPaths.length]);
 
   const refreshInbox = useCallback(async () => {
+    const id = ++inboxSeq.current;
+    setConfirmId(null);
     setInboxLoading(true);
     setInboxErr(null);
     try {
       const res = await api.listHfRxPackets();
+      if (id !== inboxSeq.current) return;
       setPackets(res.packets || []);
     } catch (e) {
-      setInboxErr(extractErrorMessage(e));
+      if (id === inboxSeq.current) setInboxErr(extractErrorMessage(e));
     } finally {
-      setInboxLoading(false);
+      if (id === inboxSeq.current) setInboxLoading(false);
     }
   }, []);
 
@@ -1252,21 +537,16 @@ export function WxDispatchView({
     setSelectedId(productId);
     setProductLoading(true);
     setProductErr(null);
-    setReaderCopied(false);
+    setProduct(null);
+    copySeq.current++;
+    setCopyStatus("idle");
     try {
       const res = await api.winlinkProduct(productId, forceRefresh);
       if (seq !== productReqSeq.current) return;
+      if (res.id !== productId) throw new Error("Unexpected bulletin returned. Refresh to retry.");
+      setCatalog(items => updateBulletinCache(items, res));
+      if (!bulletinBody(productId, res)) throw new Error(res.error || "No bulletin text available.");
       setProduct(res);
-      if (res.ok) {
-        // Reflect updated cache badge immediately
-        setCatalog((prev) =>
-          prev.map((it) =>
-            it.id === productId
-              ? { ...it, cached: true, cached_at: res.fetched_at || it.cached_at }
-              : it
-          )
-        );
-      }
     } catch (e) {
       if (seq !== productReqSeq.current) return;
       setProductErr(extractErrorMessage(e));
@@ -1275,30 +555,30 @@ export function WxDispatchView({
     }
   }, []);
 
-  const loadCatalog = useCallback(
-    async (autoSelectFirst = false) => {
-      setCatalogLoading(true);
-      setCatalogErr(null);
-      try {
-        const res = await api.winlinkCatalog();
-        const items = res.products || [];
-        setCatalog(items);
-        if (autoSelectFirst && items.length > 0) {
-          void loadProduct(items[0].id, false);
-        }
-      } catch (e) {
-        setCatalogErr(extractErrorMessage(e));
-      } finally {
-        setCatalogLoading(false);
+  const loadCatalog = useCallback(async () => {
+    const seq = ++catalogReqSeq.current;
+    setCatalogLoading(true);
+    setCatalogErr(null);
+    try {
+      const res = await api.winlinkCatalog();
+      if (seq !== catalogReqSeq.current) return;
+      setCatalog(res.products || []);
+      // Fetch only an explicit selection, including one restored from this session.
+      if (initialSelection.current) {
+        void loadProduct(initialSelection.current);
+        initialSelection.current = null;
       }
-    },
-    [loadProduct]
-  );
+    } catch (e) {
+      if (seq === catalogReqSeq.current) setCatalogErr(extractErrorMessage(e));
+    } finally {
+      if (seq === catalogReqSeq.current) setCatalogLoading(false);
+    }
+  }, [loadProduct]);
 
-  // Initial mount loads
   useEffect(() => {
-    void loadCatalog(true);
+    void loadCatalog();
     void refreshInbox();
+    return () => { catalogReqSeq.current++; productReqSeq.current++; copySeq.current++; inboxSeq.current++; };
   }, [loadCatalog, refreshInbox]);
 
   // --- Parsed bounding box & debounced Saildocs estimate ---
@@ -1315,6 +595,7 @@ export function WxDispatchView({
   useEffect(() => {
     setQuote(null);
     setCopied("");
+    setCopyFailed(false);
     if (!parsedBox.box) {
       setEstLoading(false);
       return;
@@ -1355,7 +636,11 @@ export function WxDispatchView({
   const cmdCopied = !!displayCmd && displayCmd === copied;
   const inputKey = JSON.stringify([parsedBox.box, localHour, config.callsign]);
   const gribResult = saved?.inputKey === inputKey ? saved : null;
-  useEffect(() => { setGribErr(null); }, [inputKey]);
+  const gribErr = failedPreview?.key === inputKey ? failedPreview.message : null;
+
+  useEffect(() => {
+    if (!gribBusy && (gribResult || gribErr)) resultRef.current?.scrollIntoView({ block: "nearest" });
+  }, [gribBusy, gribResult, gribErr]);
 
   const applyPreset = (preset: OceanPreset) => {
     const b = preset.id === "qth" ? makeQthBox(location) : preset.bounds;
@@ -1364,7 +649,7 @@ export function WxDispatchView({
     setLatMaxStr(String(b.lat_max));
     setLonMinStr(String(b.lon_min));
     setLonMaxStr(String(b.lon_max));
-    setGribErr(null);
+    setFailedPreview(null);
   };
 
   const isPresetActive = (preset: OceanPreset): boolean => {
@@ -1399,32 +684,37 @@ export function WxDispatchView({
   const handleCopyCmd = async () => {
     if (!displayCmd) return;
     const ok = await copyText(displayCmd);
+    setCopyFailed(!ok);
     if (ok) {
       setCopied(displayCmd);
       window.setTimeout(() => setCopied(""), 1800);
     }
   };
 
+  const selectedItem = catalog.find(item => item.id === selectedId);
+  const readerText = productLoading || productErr ? "" : bulletinBody(selectedId, product);
+  const readerTitle = product?.title || selectedItem?.title || selectedId || "NOAA Bulletin Reader";
   const handleCopyReader = async () => {
-    const text = product?.body || product?.error || "";
-    if (!text) return;
-    const ok = await copyText(text);
-    if (ok) {
-      setReaderCopied(true);
-      window.setTimeout(() => setReaderCopied(false), 1800);
-    }
+    if (!readerText) return;
+    const seq = ++copySeq.current;
+    const ok = await copyText(readerText);
+    if (seq !== copySeq.current) return;
+    setCopyStatus(ok ? "copied" : "failed");
+    window.setTimeout(() => {
+      if (seq === copySeq.current) setCopyStatus("idle");
+    }, 2200);
   };
 
   const handleLocal = async (preview?: LocalResult) => {
     if (!parsedBox.box) {
-      setGribErr(parsedBox.error || "Invalid bounding box.");
+      setFailedPreview({ key: inputKey, message: parsedBox.error || "Invalid bounding box." });
       return;
     }
     const box = parsedBox.box;
-    const callsign = (config.callsign || "W1AW-10").trim().toUpperCase();
+    const callsign = config.callsign?.trim().toUpperCase() || "LOCAL";
     const label = `GFS f${String(localHour).padStart(2, "0")} ${fmtLatShort(box.lat_min)}–${fmtLatShort(box.lat_max)} ${fmtLonShort(box.lon_min)}–${fmtLonShort(box.lon_max)}`;
     setGribBusy(true);
-    setGribErr(null);
+    setFailedPreview(null);
     setSaved(null);
     try {
       const res = await api.winlinkGribRequest({
@@ -1443,17 +733,14 @@ export function WxDispatchView({
         inputKey, fhr: res.fhr, valid_time: res.valid_time, cycle_label: res.cycle_label,
         v2_binary: res.v2_binary,
         packet: res.packet,
-        dashboard: res.dashboard,
         bounds: res.bounds,
       });
-      if (!preview) return;
-      if (res.dashboard?.hf_rx_packets) {
-        setPackets(res.dashboard.hf_rx_packets);
-      } else {
+      if (preview) {
+        setInboxSearch("");
         void refreshInbox();
       }
     } catch (e) {
-      setGribErr(extractErrorMessage(e));
+      setFailedPreview({ key: inputKey, message: extractErrorMessage(e) });
     } finally {
       setGribBusy(false);
     }
@@ -1464,10 +751,8 @@ export function WxDispatchView({
     setSimErr(null);
     try {
       const res = await api.simulateHfPeer({ preset });
-      setSimToast({ packet: res.packet, dashboard: res.dashboard });
-      if (res.dashboard.hf_rx_packets) {
-        setPackets(res.dashboard.hf_rx_packets);
-      }
+      setSimToast({ packet: res.packet });
+      setInboxSearch("");
       void refreshInbox();
     } catch (e) {
       setSimErr(extractErrorMessage(e));
@@ -1477,13 +762,16 @@ export function WxDispatchView({
   };
 
   const handleDeletePacket = async (pktId: string) => {
+    if (!deletionAllowed(pktId, activeHfRxId, confirmId, !!busyDeleteId)) return;
+    setConfirmId(null);
     setBusyDeleteId(pktId);
     setInboxErr(null);
     try {
       const res = await api.deleteHfRxPacket(pktId);
       setPackets(res.packets || []);
       if (simToast?.packet.id === pktId) setSimToast(null);
-      if (gribResult?.packet?.id === pktId) setSaved(null);
+      if (saved?.packet?.id === pktId) setSaved(null);
+      void refreshInbox();
     } catch (e) {
       setInboxErr(extractErrorMessage(e));
     } finally {
@@ -1491,64 +779,12 @@ export function WxDispatchView({
     }
   };
 
-  const handleWx2File = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setImportErr(null);
-    setImportOk(null);
-    try {
-      const b64 = await readWx2FileToBase64(file);
-      setImportB64(b64);
-      setImportFileName(file.name);
-      if (!importCall.trim()) {
-        const stem = file.name.replace(/\.[^.]+$/, "");
-        const guess = stem.split("_")[0]?.toUpperCase().replace(/[^A-Z0-9/-]/g, "");
-        if (guess && guess.length >= 3 && guess.length <= 16) setImportCall(guess);
-      }
-    } catch (err) {
-      setImportErr(`File read failed: ${extractErrorMessage(err)}`);
-    } finally {
-      e.target.value = "";
-    }
-  };
-
-  const handleImportSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = importB64.replace(/\s+/g, "");
-    if (!cleaned) {
-      setImportErr("Paste a Base64 wx_grid_v2 frame or choose a .wx2 file.");
-      return;
-    }
-    setImportBusy(true);
-    setImportErr(null);
-    setImportOk(null);
-    try {
-      const res = await api.ingestWxPacket({
-        wire_b64: cleaned,
-        from_callsign: importCall.trim().toUpperCase() || undefined,
-      });
-      if (res.dashboard.hf_rx_packets) {
-        setPackets(res.dashboard.hf_rx_packets);
-      } else {
-        void refreshInbox();
-      }
-      setImportOk(`CRC OK ${res.packet.crc32_hex} · ${res.packet.wire_bytes} B loaded`);
-      setImportB64("");
-      setImportFileName(null);
-      onLoadHfRxDashboard(res.dashboard);
-    } catch (err) {
-      setImportErr(extractErrorMessage(err));
-    } finally {
-      setImportBusy(false);
-    }
-  };
-
   // --- Derived display state ---
   const cachedCount = useMemo(() => catalog.filter((c) => c.cached).length, [catalog]);
-  const filteredCatalog = useMemo(() => {
-    if (category === "ALL") return catalog;
-    return catalog.filter((it) => it.category.toUpperCase() === category);
-  }, [catalog, category]);
+  const filteredCatalog = useMemo(
+    () => filterBulletins(catalog, category, search),
+    [catalog, category, search]
+  );
 
   const activeHfRxId = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta.packet_id : null;
 
@@ -1565,14 +801,10 @@ export function WxDispatchView({
   const neLabelX = clamp(primaryRect.x + primaryRect.w - 2, 68, MAP_W - 3);
   const neLabelY = clamp(primaryRect.y - 3, 9, MAP_H - 12);
 
-  const gribSavingsPct =
-    estimate && estimate.est_grib_bytes > 0
-      ? Math.max(0, Math.round((1 - estimate.est_wx_grid_v2_bytes / estimate.est_grib_bytes) * 100))
-      : 0;
+  const visiblePackets = packets.filter(pkt => packetMatches(pkt, inboxSearch));
 
   return (
     <div className="wxd-grid">
-      <style>{SCOPED_CSS}</style>
 
       {/* ==================== LEFT COLUMN ==================== */}
       <div className="wxd-col">
@@ -1598,7 +830,7 @@ export function WxDispatchView({
               <button
                 type="button"
                 className="bracket-btn wxd-chip"
-                onClick={() => void loadCatalog(false)}
+                onClick={() => void loadCatalog()}
                 disabled={catalogLoading}
                 title="Refresh NOAA catalog cache status"
               >
@@ -1613,12 +845,15 @@ export function WxDispatchView({
           </div>
 
           <div className="wxd-cat-bar">
+            <input type="search" className="input-field wxd-cat-search" aria-label="Search NOAA bulletins"
+              placeholder="Search region, title or ID" value={search} onChange={e => setSearch(e.target.value)} />
             <div className="wxd-chip-row">
               {CATALOG_CATEGORIES.map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   className={`bracket-btn wxd-chip ${category === cat ? "active" : ""}`}
+                  aria-pressed={category === cat}
                   onClick={() => setCategory(cat)}
                 >
                   {cat}
@@ -1638,7 +873,10 @@ export function WxDispatchView({
             {catalogLoading && catalog.length === 0 ? (
               <div className="wxd-empty">Loading NOAA catalog...</div>
             ) : filteredCatalog.length === 0 ? (
-              <div className="wxd-empty">No bulletins in {category}.</div>
+              <div className="wxd-empty">No matching bulletins.{" "}
+                <button className="bracket-btn wxd-chip" onClick={() => { setSearch(""); setCategory("ALL"); }}>
+                  Clear filters
+                </button></div>
             ) : (
               <div className="wxd-catalog-list">
                 {filteredCatalog.map((item) => {
@@ -1648,7 +886,8 @@ export function WxDispatchView({
                       key={item.id}
                       type="button"
                       className={`wxd-cat-item ${isActive ? "active" : ""}`}
-                      onClick={() => void loadProduct(item.id, false)}
+                      aria-current={isActive ? "true" : undefined}
+                      onClick={() => { initialSelection.current = null; setTask("bulletins"); void loadProduct(item.id); }}
                       title={item.summary}
                     >
                       <span className="wxd-cat-title">{item.title}</span>
@@ -1659,7 +898,9 @@ export function WxDispatchView({
                             {item.category}
                           </span>
                           {item.cached && (
-                            <span className="pill ok wxd-mini-pill">CACHED</span>
+                            <span className="pill info wxd-mini-pill" title={fmtUtcStamp(item.cached_at)}>
+                              CACHE {fmtUtcAge(item.cached_at, nowMs)}
+                            </span>
                           )}
                         </span>
                       </span>
@@ -1726,7 +967,7 @@ export function WxDispatchView({
                   <button
                     type="button"
                     className="btn-primary wxd-chip"
-                    onClick={() => onLoadHfRxDashboard(simToast.dashboard)}
+                    onClick={() => onLoadHfRxPacket(simToast.packet.id)}
                   >
                     [LOAD]
                   </button>
@@ -1746,28 +987,35 @@ export function WxDispatchView({
         </section>
       </div>
 
-      {/* ==================== CENTER COLUMN ==================== */}
-      <div className="wxd-col">
-        {/* Top: Saildocs / Winlink / Fireball GRIB Composer */}
-        <section className="panel wxd-panel-fixed">
-          <div className="panel-head">
-            <span className="wxd-head-group">
-              <Send size={12} color="var(--warn)" />
-              <span className="wxd-head-title">
-                SAILDOCS QUERY & LOCAL GFS
-              </span>
-            </span>
-            <span className="wxd-head-actions">
-              <span className="pill info wxd-mini-pill">
-                DE {(config.callsign || "W1AW-10").toUpperCase()}
-              </span>
-              <span className="pill wxd-mini-pill">GFS 0.25°</span>
-            </span>
-          </div>
-
-          <div className="panel-body tight">
+      <div className="wxd-col wxd-center">
+        <nav className="wxd-nav" aria-label="Dispatch task">
+          <button aria-pressed={task === "compose"} onClick={() => setTask("compose")}>
+            <Send size={12} /> Request builder
+          </button>
+          <button aria-pressed={task === "bulletins"} onClick={() => setTask("bulletins")}>
+            <FileText size={12} /> Bulletin reader
+          </button>
+          <span title={location.name}>Home · {location.grid}</span>
+        </nav>
+        {task === "compose" && <section className="panel wxd-panel-grow wxd-builder">
+          <div className="panel-body">
+            <div className="wxd-section">
+              <strong>Forecast area</strong>
+              <DispatchSetups setup={parsedBox.box ? {
+                area: [latMinStr, latMaxStr, lonMinStr, lonMaxStr], resolution: resDeg, hours, fields, localHour,
+              } : null} restore={({ area, resolution, hours, fields, localHour }) => {
+                setLatMinStr(area[0]);
+                setLatMaxStr(area[1]);
+                setLonMinStr(area[2]);
+                setLonMaxStr(area[3]);
+                setResDeg(resolution);
+                setHours(hours);
+                setFields(fields);
+                setLocalHour(localHour);
+                setFailedPreview(null);
+              }} />
+            </div>
             <div className="wxd-composer-split">
-              {/* Left (~58%): Controls, command bar, TX button */}
               <div className="wxd-comp-left">
                 <div className="wxd-chip-row">
                   {OCEAN_PRESETS.map((p) => (
@@ -1775,7 +1023,7 @@ export function WxDispatchView({
                       key={p.id}
                       type="button"
                       className={`bracket-btn wxd-chip amber ${isPresetActive(p) ? "active" : ""}`}
-                      onClick={() => applyPreset(p)}
+                      aria-pressed={isPresetActive(p)} onClick={() => applyPreset(p)}
                     >
                       {p.label}
                     </button>
@@ -1833,6 +1081,14 @@ export function WxDispatchView({
                   </label>
                 </div>
 
+                {parsedBox.error && (
+                  <div className="wxd-inline-err">
+                    <AlertTriangle size={10} style={{ flexShrink: 0, marginTop: 1 }} />
+                    <span>{parsedBox.error}</span>
+                  </div>
+                )}
+
+                <div className="wxd-section"><strong>Saildocs query</strong><span>Text only · No email sent</span></div>
                 <div className="wxd-opts-row">
                   <div className="wxd-opt-group">
                     <span className="wxd-field-lbl">RESOLUTION</span>
@@ -1842,7 +1098,7 @@ export function WxDispatchView({
                           key={r}
                           type="button"
                           className={`bracket-btn wxd-chip ${resDeg === r ? "active" : ""}`}
-                          onClick={() => setResDeg(r)}
+                          aria-pressed={resDeg === r} onClick={() => setResDeg(r)}
                         >
                           {r === 1 ? "1.0°" : `${r}°`}
                         </button>
@@ -1858,7 +1114,7 @@ export function WxDispatchView({
                           key={h}
                           type="button"
                           className={`bracket-btn wxd-chip ${hours.includes(h) ? "active" : ""}`}
-                          onClick={() => toggleHour(h)}
+                          aria-pressed={hours.includes(h)} onClick={() => toggleHour(h)}
                         >
                           +{h}h
                         </button>
@@ -1874,7 +1130,7 @@ export function WxDispatchView({
                           key={f}
                           type="button"
                           className={`bracket-btn wxd-chip ${fields.includes(f) ? "active" : ""}`}
-                          onClick={() => toggleField(f)}
+                          aria-pressed={fields.includes(f)} onClick={() => toggleField(f)}
                         >
                           {f}
                         </button>
@@ -1883,101 +1139,21 @@ export function WxDispatchView({
                   </div>
                 </div>
 
-                {parsedBox.error && (
-                  <div className="wxd-inline-err">
-                    <AlertTriangle size={10} style={{ flexShrink: 0, marginTop: 1 }} />
-                    <span>{parsedBox.error}</span>
-                  </div>
-                )}
-
-                <span className="wxd-field-lbl">SAILDOCS · Copy for query@saildocs.com</span>
                 <div className="wxd-cmd-bar">
-                  <code className="wxd-cmd-text" title={displayCmd || "Check area bounds"}>
-                    {displayCmd || "Check area bounds"}
-                  </code>
-                  <button
-                    type="button"
-                    className={`bracket-btn wxd-chip ${cmdCopied ? "ok-active" : ""}`}
-                    onClick={() => void handleCopyCmd()}
-                    disabled={!displayCmd}
-                    style={{ display: "inline-flex", alignItems: "center", gap: 3, flexShrink: 0 }}
-                  >
-                    {cmdCopied ? <Check size={9} /> : <Copy size={9} />}
-                    <span>{cmdCopied ? "COPIED ✓" : "[COPY]"}</span>
-                  </button>
-                </div>
-
-                <div style={{ borderTop: "1px solid var(--border)", paddingTop: 6, fontSize: 11 }}>
-                  <strong>LOCAL GFS</strong> · Same area, one time. Pressure, wind and temperature on a 13×17 grid. No message sent.
-                </div>
-                <div className="wxd-tx-row">
-                  <select aria-label="Local GFS forecast hour" className="chrome-select"
-                    value={localHour} onChange={e => setLocalHour(Number(e.target.value))}>
-                    {[0, 6, 12, 18, 24, 36, 48, 72].map(h =>
-                      <option key={h} value={h}>{h === 0 ? "f00" : "+" + h + "h"}</option>
-                    )}
-                  </select>
-                  <button
-                    type="button"
-                    className="btn-primary wxd-tx-btn"
-                    onClick={() => void handleLocal()}
-                    disabled={gribBusy || Boolean(parsedBox.error)}
-                  >
-                    {gribBusy ? (
-                      <RefreshCw size={11} className="spin" />
-                    ) : (
-                      <Radio size={11} />
-                    )}
-                    <span>
-                      {gribBusy
-                        ? "SLICING GFS & ENCODING..."
-                        : "[PREVIEW WX2]"}
-                    </span>
-                  </button>
-                </div>
-
-                {gribErr && (
-                  <div className="wxd-inline-err" role="alert">
-                    <ShieldAlert size={11} style={{ flexShrink: 0, marginTop: 1 }} />
-                    <span>{gribErr}</span>
+                  <span className="wxd-field-lbl">To · query@saildocs.com</span>
+                  <code className="wxd-cmd-text">{displayCmd || "Check area bounds"}</code>
+                  <div className="wxd-tx-row">
+                    <button type="button" className="chrome-btn accent" onClick={() => void handleCopyCmd()} disabled={!displayCmd}>
+                      {cmdCopied ? <Check size={12}/> : <Copy size={12}/>} {cmdCopied ? "Copied" : "Copy query"}
+                    </button>
+                    {onStageRequest && <button type="button" className="chrome-btn" disabled={!displayCmd}
+                      title="Review in the simulator before adding to a peer draft"
+                      onClick={() => onStageRequest(displayCmd)}>Review in Comms</button>}
                   </div>
-                )}
-
-                {gribResult && (
-                  <div className="wxd-verified-banner">
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <ShieldCheck size={12} color="var(--ok)" />
-                      <span>
-                        <strong>{gribResult.packet ? "SAVED" : "PREVIEW"} · f{gribResult.fhr}</strong> · {gribResult.cycle_label} · Valid {gribResult.valid_time} ·{" "}
-                        {gribResult.v2_binary.grid_dims.join("×")} · {gribResult.v2_binary.wire_bytes ?? gribResult.v2_binary.compressed_bytes} B ·
-                        CRC <strong>{gribResult.v2_binary.crc32_hex}</strong> ·{" "}
-                        {gribResult.v2_binary.compression_ratio.toFixed(1)}× ·{" "}
-                        {fmtAirtime(gribResult.v2_binary.tx_time_s_4kbps)} @4.07k
-                      </span>
-                    </span>
-                    {!gribResult.packet ? (
-                      <button type="button" className="btn-primary wxd-chip" disabled={gribBusy || !gribResult.v2_binary.wire_b64}
-                        onClick={() => void handleLocal(gribResult)}>
-                        [SAVE TO INBOX]
-                      </button>
-                    ) : <button
-                      type="button"
-                      className="btn-primary wxd-chip"
-                      onClick={() => {
-                        if (gribResult.dashboard) {
-                          onLoadHfRxDashboard(gribResult.dashboard);
-                        } else if (gribResult.packet) {
-                          onLoadHfRxPacket(gribResult.packet.id);
-                        }
-                      }}
-                    >
-                      [LOAD INTO WEATHER STATION]
-                    </button>}
-                  </div>
-                )}
+                  {copyFailed && <span role="alert">Copy failed. Select the query above.</span>}
+                </div>
               </div>
 
-              {/* Right (~42%): Live SVG Bounding-Box Preview Mini-Map + Byte/Airtime Readout */}
               <div className="wxd-comp-right">
                 <div className="wxd-map-frame">
                   {!parsedBox.box ? <span>Enter valid bounds for preview</span> : <svg
@@ -2146,92 +1322,109 @@ export function WxDispatchView({
                   </svg>}
                 </div>
 
-                {/* Byte & HF Airtime Comparison */}
                 <div className="wxd-est-box">
-                  <div className="wxd-est-top">
-                    <span>
-                      QUERY EST.{" "}
-                      <strong style={{ color: "var(--text-value)" }}>
-                        {estimate ? `${estimate.ny}×${estimate.nx}` : "—"}
-                      </strong>{" "}
-                      ({estimate ? estimate.grid_points.toLocaleString() : "—"} pts)
-                      {estimate?.v2_grid_dims?.[0] ? (
-                        <> · v2 {estimate.v2_grid_dims[0]}×{estimate.v2_grid_dims[1]}</>
-                      ) : null}
-                    </span>
-                    <span style={{ color: estLoading ? "var(--warn)" : "var(--text-dim)" }}>
-                      {estLoading ? "EST..." : `${hours.length}f · ${fields.length}fld`}
-                    </span>
-                  </div>
-
-                  <div className="wxd-est-bytes">
-                    <span>
-                      <span style={{ color: "var(--text-dim)" }}>
-                        {estimate ? fmtBytes(estimate.est_grib_bytes) : "—"}
-                      </span>{" "}
-                      →{" "}
-                      <strong style={{ color: "var(--ok)" }}>
-                        {estimate ? fmtBytes(estimate.est_wx_grid_v2_bytes) : "—"}
-                      </strong>
-                    </span>
-                    {estimate && (
-                      <span className="pill ok wxd-mini-pill">
-                        {estimate.est_compression_ratio.toFixed(1)}× · -{gribSavingsPct}%
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="wxd-modem-grid">
-                    <div className="wxd-modem-cell" title="Fireball MCS 6 (4.07 kbps)">
-                      <span className="wxd-modem-lbl">FIREBALL 4.07k</span>
-                      <span className="wxd-modem-val">
-                        {estimate ? fmtAirtime(estimate.tx_time_s_4kbps) : "—"}
-                      </span>
-                      <span className="wxd-modem-grib">
-                        grib {estimate ? fmtAirtime(estimate.grib_tx_time_s_4kbps) : "—"}
-                      </span>
+                  <div className="wxd-section"><strong>GRIB reply</strong><span>Estimated airtime</span></div>
+                  {estimate ? <>
+                    <div className="wxd-est-top">
+                      <strong>{fmtBytes(estimate.est_grib_bytes)}</strong>
+                      <span>{estimate.ny}×{estimate.nx} · {hours.length} times · {fields.length} fields</span>
                     </div>
-                    <div className="wxd-modem-cell" title="VARA HF (2.4 kbps)">
-                      <span className="wxd-modem-lbl">VARA HF 2.4k</span>
-                      <span className="wxd-modem-val">
-                        {estimate ? fmtAirtime(estimate.tx_time_s_2400bps) : "—"}
-                      </span>
-                      <span className="wxd-modem-grib">
-                        grib {estimate ? fmtAirtime(estimate.grib_tx_time_s_2400bps) : "—"}
-                      </span>
+                    <div className="wxd-modem-grid">
+                      {([["4.07 kbps", estimate.grib_tx_time_s_4kbps], ["2.4 kbps", estimate.grib_tx_time_s_2400bps],
+                        ["1.2 kbps", estimate.grib_tx_time_s_1200bps]] as const).map(([rate, seconds]) =>
+                        <div className="wxd-modem-cell" key={rate}>
+                          <span className="wxd-modem-lbl">{rate}</span>
+                          <span className="wxd-modem-val">{fmtAirtime(seconds)}</span>
+                        </div>)}
                     </div>
-                    <div className="wxd-modem-cell" title="Robust MCS 2 (1.2 kbps)">
-                      <span className="wxd-modem-lbl">ROBUST 1.2k</span>
-                      <span className="wxd-modem-val">
-                        {estimate ? fmtAirtime(estimate.tx_time_s_1200bps) : "—"}
-                      </span>
-                      <span className="wxd-modem-grib">
-                        grib {estimate ? fmtAirtime(estimate.grib_tx_time_s_1200bps) : "—"}
-                      </span>
-                    </div>
-                  </div>
+                  </> : <span>{estLoading ? "Estimating…" : parsedBox.error ? "Check area bounds" : "Estimate unavailable"}</span>}
                 </div>
               </div>
             </div>
-          </div>
-        </section>
+            <section className="wxd-local">
+              <div className="wxd-section"><strong>Local GFS → WX2</strong><span>Single frame · No RF</span></div>
+              <p>Uses the area above with fixed pressure, wind and temperature fields on a 13×17 grid.</p>
+                <div className="wxd-tx-row">
+                  <span>Forecast hour</span>
+                  <select aria-label="Local GFS forecast hour" className="chrome-select"
+                    value={localHour} onChange={e => setLocalHour(Number(e.target.value))}>
+                    {[0, 6, 12, 18, 24, 36, 48, 72].map(h =>
+                      <option key={h} value={h}>{h === 0 ? "f00" : "+" + h + "h"}</option>
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-primary wxd-tx-btn"
+                    onClick={() => void handleLocal()}
+                    disabled={gribBusy || Boolean(parsedBox.error)}
+                  >
+                    {gribBusy ? (
+                      <RefreshCw size={11} className="spin" />
+                    ) : (
+                      <Radio size={11} />
+                    )}
+                    <span>
+                      {gribBusy
+                        ? "SLICING GFS & ENCODING..."
+                        : "Preview WX2"}
+                    </span>
+                  </button>
+                </div>
 
-        {/* Bottom: NOAA Bulletin Reader */}
-        <section className="panel wxd-panel-grow">
+                <div ref={resultRef} aria-live="polite">
+                {gribErr && (
+                  <div className="wxd-inline-err" role="alert">
+                    <ShieldAlert size={11} style={{ flexShrink: 0, marginTop: 1 }} />
+                    <span>{gribErr}</span>
+                  </div>
+                )}
+
+                {gribResult && (
+                  <div className="wxd-verified-banner">
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <ShieldCheck size={12} color="var(--ok)" />
+                      <span>
+                        <strong>{gribResult.packet ? "SAVED" : "PREVIEW"} · f{gribResult.fhr}</strong> · {gribResult.cycle_label} · Valid {gribResult.valid_time} ·{" "}
+                        {gribResult.v2_binary.grid_dims.join("×")} · {gribResult.v2_binary.wire_bytes ?? gribResult.v2_binary.compressed_bytes} B ·
+                        CRC <strong>{gribResult.v2_binary.crc32_hex}</strong> ·{" "}
+                        {gribResult.v2_binary.compression_ratio.toFixed(1)}× ·{" "}
+                        {fmtAirtime(gribResult.v2_binary.tx_time_s_4kbps)} @4.07k
+                      </span>
+                    </span>
+                    {!gribResult.packet ? (
+                      <button type="button" className="btn-primary wxd-chip" disabled={gribBusy || !gribResult.v2_binary.wire_b64}
+                        onClick={() => void handleLocal(gribResult)}>
+                        Save to inbox
+                      </button>
+                    ) : <button
+                      type="button"
+                      className="btn-primary wxd-chip"
+                      onClick={() => gribResult.packet && onLoadHfRxPacket(gribResult.packet.id)}
+                    >
+                      Open in Weather
+                    </button>}
+                  </div>
+                )}
+                </div>
+            </section>
+          </div>
+        </section>}
+
+        {task === "bulletins" && <section className="panel wxd-panel-grow">
           <div className="panel-head">
             <span className="wxd-head-group">
               <FileText size={12} color="var(--accent)" />
               <span
                 className="wxd-head-title"
-                title={product?.title || "NOAA Bulletin Reader"}
+                title={readerTitle}
               >
-                {product?.title || "NOAA BULLETIN READER"}
+                {readerTitle}
               </span>
               {product && (
                 product.stale ? (
                   <span className="pill warn wxd-mini-pill">STALE · OFFLINE CACHE</span>
                 ) : product.from_cache ? (
-                  <span className="pill info wxd-mini-pill">OFFLINE CACHE</span>
+                  <span className="pill info wxd-mini-pill">CACHED</span>
                 ) : product.ok ? (
                   <span className="pill ok wxd-mini-pill">LIVE</span>
                 ) : (
@@ -2257,22 +1450,21 @@ export function WxDispatchView({
               </button>
               <button
                 type="button"
-                className={`bracket-btn wxd-chip ${readerCopied ? "ok-active" : ""}`}
+                className={`bracket-btn wxd-chip ${copyStatus === "copied" ? "ok-active" : ""}`}
                 onClick={() => void handleCopyReader()}
-                disabled={!product?.body && !product?.error}
+                disabled={!readerText}
                 style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
               >
-                {readerCopied ? <Check size={9} /> : <Copy size={9} />}
-                <span>{readerCopied ? "COPIED ✓" : "[COPY]"}</span>
+                {copyStatus === "copied" ? <Check size={9} /> : <Copy size={9} />}
+                <span>{copyStatus === "copied" ? "COPIED ✓" : copyStatus === "failed" ? "COPY FAILED" : "[COPY]"}</span>
               </button>
               <button
                 type="button"
                 className="bracket-btn wxd-chip"
                 onClick={() => {
-                  if (!product) return;
-                  onInspectPayload(product.title, product.body || product.error || "");
+                  if (readerText) onInspectPayload(readerTitle, readerText);
                 }}
-                disabled={!product}
+                disabled={!readerText}
                 style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
               >
                 <ExternalLink size={9} />
@@ -2322,9 +1514,9 @@ export function WxDispatchView({
             </div>
           )}
 
-          {productLoading && !product ? (
+          {productLoading ? (
             <div className="panel-body">
-              <div className="wxd-empty">Fetching NOAA bulletin...</div>
+              <div role="status" className="wxd-empty">Fetching NOAA bulletin…</div>
             </div>
           ) : productErr ? (
             <div className="panel-body">
@@ -2335,27 +1527,39 @@ export function WxDispatchView({
             </div>
           ) : product ? (
             <pre className="wxd-reader-pre">
-              {product.body || product.error || "(Empty bulletin)"}
+              {readerText}
             </pre>
           ) : (
             <div className="panel-body">
               <div className="wxd-empty">Select a NOAA marine, tropical, or space-wx product.</div>
             </div>
           )}
-        </section>
+        </section>}
       </div>
 
       {/* ==================== RIGHT COLUMN ==================== */}
       <div className="wxd-col">
-        {/* Top: HF-RX Weather Inbox */}
+        <div className="wxd-nav">
+          <button aria-pressed={!importOpen} onClick={() => setImportOpen(false)}>Inbox · {packets.length}</button>
+          <button aria-pressed={importOpen} onClick={() => { setConfirmId(null); setImportOpen(true); }}>Import WX2</button>
+        </div>
+        <section className="panel wxd-panel-grow" style={{ display: importOpen ? "flex" : "none" }}>
+          <div className="panel-head">Import WX2 · Local verification</div>
+          <div className="panel-body"><WxImport open={onLoadHfRxPacket} saved={() => {
+            setInboxSearch("");
+            void refreshInbox();
+          }} /></div>
+        </section>
+        {!importOpen && <>
         <section className="panel wxd-panel-grow">
           <div className="panel-head">
             <span className="wxd-head-group">
               <Radio size={12} color="var(--ok)" />
-              <span className="wxd-head-title">HF-RX WEATHER INBOX</span>
+              <span className="wxd-head-title">WX2 packets</span>
             </span>
             <span className="wxd-head-actions">
-              <span className="pill info wxd-mini-pill">{packets.length}</span>
+              <button className="bracket-btn wxd-chip" aria-label="Refresh inbox" disabled={inboxLoading}
+                onClick={() => void refreshInbox()}><RefreshCw size={11} className={inboxLoading ? "spin" : ""}/></button>
               <button
                 type="button"
                 className="bracket-btn wxd-chip"
@@ -2369,6 +1573,11 @@ export function WxDispatchView({
             </span>
           </div>
 
+          <div className="wxd-cat-bar">
+            <input type="search" className="input-field wxd-cat-search" aria-label="Search packet inbox"
+              placeholder="Callsign, grid, source or CRC" value={inboxSearch}
+              onChange={e => { setConfirmId(null); setInboxSearch(e.target.value); }} />
+          </div>
           <div className="panel-body tight">
             {inboxErr && (
               <div className="wxd-inline-err" style={{ marginBottom: 6 }}>
@@ -2384,9 +1593,11 @@ export function WxDispatchView({
                 No packets stored. Run a GRIB request, simulate a remote peer, or import a{" "}
                 <code>.wx2</code> frame.
               </div>
+            ) : !visiblePackets.length ? (
+              <div className="wxd-empty">No matching packets. <button className="chrome-btn" onClick={() => setInboxSearch("")}>Clear search</button></div>
             ) : (
               <div className="wxd-inbox-list">
-                {packets.map((pkt) => {
+                {visiblePackets.map((pkt) => {
                   const isActive = Boolean(activeHfRxId) && activeHfRxId === pkt.id;
                   const s = pkt.summary;
                   const baroInhg =
@@ -2441,19 +1652,25 @@ export function WxDispatchView({
                           title={`Load ${pkt.from_callsign} packet into Weather Station`}
                         >
                           <Radio size={9} />
-                          <span>[LOAD INTO WEATHER STATION]</span>
+                          <span>Open in Weather</span>
                         </button>
                         <button
                           type="button"
                           className="btn-ghost wxd-pkt-del"
-                          onClick={() => void handleDeletePacket(pkt.id)}
-                          disabled={busyDeleteId === pkt.id}
-                          title="Delete stored packet"
+                          onClick={() => setConfirmId(confirmId === pkt.id ? null : pkt.id)}
+                          disabled={isActive || !!busyDeleteId}
+                          title={isActive ? "Leave packet view before deleting" : "Delete stored packet"}
+                          aria-label={"Delete packet " + pkt.crc32_hex + " received " + pkt.received_at}
+                          aria-expanded={confirmId === pkt.id}
                         >
-                          <Trash2 size={9} />
-                          <span>[DEL]</span>
+                          <Trash2 size={11} />
                         </button>
                       </div>
+                      {confirmId === pkt.id && !isActive && <div className="wxd-confirm">
+                        Delete {pkt.from_callsign} · {pkt.crc32_hex}?
+                        <button className="chrome-btn" onClick={() => setConfirmId(null)}>Cancel</button>
+                        <button className="chrome-btn" onClick={() => void handleDeletePacket(pkt.id)}>Delete</button>
+                      </div>}
                     </div>
                   );
                 })}
@@ -2462,128 +1679,7 @@ export function WxDispatchView({
           </div>
         </section>
 
-        {/* Bottom: Import .wx2 / Paste Base64 Packet */}
-        <section className="panel wxd-panel-fixed">
-          <div className="panel-head">
-            <span className="wxd-head-group">
-              <Upload size={12} color="var(--accent)" />
-              <span className="wxd-head-title">IMPORT .WX2 / BASE64</span>
-            </span>
-            {importFileName && (
-              <span
-                className="pill ok wxd-mini-pill"
-                style={{ maxWidth: 110, overflow: "hidden", textOverflow: "ellipsis" }}
-                title={importFileName}
-              >
-                {importFileName}
-              </span>
-            )}
-          </div>
-
-          <div className="panel-body tight">
-            <form className="wxd-import-form" onSubmit={(e) => void handleImportSubmit(e)}>
-              <div className="wxd-import-row">
-                <label className="wxd-field">
-                  <span className="wxd-field-lbl">SENDER CALLSIGN</span>
-                  <input
-                    type="text"
-                    className="input-field wxd-coord-input"
-                    placeholder="W1AW-10"
-                    value={importCall}
-                    onChange={(e) => setImportCall(e.target.value)}
-                    maxLength={24}
-                  />
-                </label>
-
-                <div>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".wx2,.txt,.bin"
-                    onChange={(e) => void handleWx2File(e)}
-                    style={{ display: "none" }}
-                  />
-                  <button
-                    type="button"
-                    className="btn-ghost wxd-chip"
-                    style={{ height: 24, display: "inline-flex", alignItems: "center", gap: 4 }}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    <Upload size={10} />
-                    <span>.WX2 FILE</span>
-                  </button>
-                </div>
-              </div>
-
-              <label className="wxd-field">
-                <span className="wxd-field-lbl">WX_GRID_V2 BASE64 FRAME</span>
-                <textarea
-                  className="input-field wxd-b64-input"
-                  placeholder="Paste Base64 wx_grid_v2 payload..."
-                  value={importB64}
-                  onChange={(e) => {
-                    setImportB64(e.target.value);
-                    if (importErr) setImportErr(null);
-                    if (importOk) setImportOk(null);
-                  }}
-                  rows={2}
-                  spellCheck={false}
-                />
-              </label>
-
-              {importErr && (
-                <div className="wxd-inline-err" role="alert">
-                  <ShieldAlert size={11} style={{ flexShrink: 0, marginTop: 1 }} />
-                  <span>{importErr}</span>
-                </div>
-              )}
-
-              {importOk && (
-                <div className="wxd-inline-ok">
-                  <CheckCircle2 size={10} style={{ flexShrink: 0 }} />
-                  <span>{importOk}</span>
-                </div>
-              )}
-
-              <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  disabled={importBusy}
-                  style={{
-                    flex: 1,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 4,
-                    padding: "4px 8px",
-                    fontSize: 10,
-                  }}
-                >
-                  {importBusy ? (
-                    <RefreshCw size={10} className="spin" />
-                  ) : (
-                    <ShieldCheck size={11} />
-                  )}
-                  <span>{importBusy ? "VERIFYING..." : "[VERIFY CRC & LOAD]"}</span>
-                </button>
-                {(importB64 || importFileName) && (
-                  <button
-                    type="button"
-                    className="btn-ghost wxd-chip"
-                    onClick={() => {
-                      setImportB64("");
-                      setImportFileName(null);
-                      setImportErr(null);
-                    }}
-                  >
-                    CLR
-                  </button>
-                )}
-              </div>
-            </form>
-          </div>
-        </section>
+        </>}
       </div>
     </div>
   );

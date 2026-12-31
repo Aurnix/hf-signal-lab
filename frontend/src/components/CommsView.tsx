@@ -1,3 +1,7 @@
+import "./comms.css";
+import { DispatchTransfer, type StagedRequest } from "./DispatchTransfer";
+import { prepareMessage, inScope, linkSummary, crcMismatch } from "../comms";
+import { packetLabel } from "../feeds";
 import { useWorkspaceState, useWorkspaceRef } from "../workspace";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -39,6 +43,10 @@ import type {
 interface Props {
   config: AppConfig;
   location: SavedLocation;
+  stagedRequest?: StagedRequest | null;
+  onClearRequest?: () => void;
+  homeLocation?: SavedLocation;
+  onOpenDispatch?: () => void;
   contacts: CommsContact[];
   dashboard: DashboardPayload | null;
   onInspectPayload: (title: string, content: string) => void;
@@ -85,6 +93,7 @@ interface StreamMsg {
   ts: string;
   dir: MsgDir;
   from: string;
+  peer?: string;
   text: string;
   meta: string;
   crcOk?: boolean | null;
@@ -723,6 +732,10 @@ const SynopticHeatmap: React.FC<SynopticHeatmapProps> = ({ synoptic, units }) =>
 export const CommsView: React.FC<Props> = ({
   config,
   location,
+  stagedRequest,
+  onClearRequest,
+  homeLocation = location,
+  onOpenDispatch,
   contacts,
   dashboard,
   onInspectPayload,
@@ -738,7 +751,22 @@ export const CommsView: React.FC<Props> = ({
   const [drafts, setDrafts] = useWorkspaceState<Record<string, string>>("CommsView.drafts", {});
   const draft = drafts[activePeer] ?? "";
   const setDraft = (value: string) => setDrafts(prev => ({ ...prev, [activePeer]: value }));
-  const [txCount, setTxCount] = useWorkspaceState("CommsView.txCount", 14);
+  const prepared = useMemo(() => prepareMessage(draft), [draft]);
+  const [txCount, setTxCount] = useWorkspaceState("CommsView.txCount", 0);
+  const [peerOnly, setPeerOnly] = useWorkspaceState("CommsView.peerOnly", false);
+  const [diag, setDiag] = useWorkspaceState<boolean | null>("CommsView.diag", null);
+  const [compact, setCompact] = useState(false);
+  const diagnostics = diag ?? !compact;
+  const streamRef = useRef<HTMLDivElement>(null);
+  const [following, setFollowing] = useState(true);
+  const [sentNotice, setSentNotice] = useState("");
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1300px), (max-height: 780px)");
+    const update = () => setCompact(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
   const [messages, setMessages] = useWorkspaceState<StreamMsg[]>("CommsView.messages", []);
   const [frames, setFrames] = useWorkspaceState<ArqFrame[]>("CommsView.frames", []);
   const [evmReadout, setEvmReadout] = useState(4.2);
@@ -753,9 +781,9 @@ export const CommsView: React.FC<Props> = ({
   // WX_V2 Off-Grid Ingestion / Paste / Remote Peer Simulator state
   const [ingestingLive, setIngestingLive] = useState(false);
   const [simPeerBusy, setSimPeerBusy] = useState<string | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
-  const [importCallsign, setImportCallsign] = useState("");
-  const [importB64, setImportB64] = useState("");
+  const [importOpen, setImportOpen] = useWorkspaceState("CommsView.importOpen", false);
+  const [importCallsign, setImportCallsign] = useWorkspaceState("CommsView.importCallsign", "");
+  const [importB64, setImportB64] = useWorkspaceState("CommsView.importB64", "");
   const [importError, setImportError] = useState<string | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [importDragOver, setImportDragOver] = useState(false);
@@ -768,6 +796,7 @@ export const CommsView: React.FC<Props> = ({
   const txTimeoutsRef = useRef<number[]>([]);
   const clearArmTimerRef = useRef<number | null>(null);
   const decodeReqIdRef = useRef(0);
+  const fileReqIdRef = useRef(0);
   const unmountedRef = useRef(false);
   const seededRef = useWorkspaceRef("CommsView.seededRef", false);
   const lastLocIdRef = useWorkspaceRef<string | null>("CommsView.lastLocIdRef", null);
@@ -776,6 +805,16 @@ export const CommsView: React.FC<Props> = ({
   const bundle = dashboard?.wx_bundle;
   const v2Info: WxGridV2Info | null | undefined = bundle?.v2_binary;
   const v2WireBytes = v2Info ? (v2Info.wire_bytes ?? v2Info.compressed_bytes) : null;
+
+  const packet = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta : null;
+  const wxSource = packet ? packetLabel(packet) : "Dashboard";
+  const wxCall = packet?.from_callsign || config.callsign || "LOCAL";
+  const decoderBusy = ingestingLive || importBusy || !!simPeerBusy || wxV2State.status === "decoding";
+  const isCrcFailure = crcMismatch(wxV2State.errorDetail);
+  useEffect(() => {
+    decodeReqIdRef.current++;
+    setWxV2State(INITIAL_WXV2_STATE);
+  }, [location.id, packet?.packet_id, v2Info?.wire_b64]);
 
   const clearTxTimeouts = () => {
     for (const id of txTimeoutsRef.current) {
@@ -841,13 +880,14 @@ export const CommsView: React.FC<Props> = ({
     from: string,
     text: string,
     meta: string,
-    crcOk?: boolean | null
+    crcOk?: boolean | null,
+    peer: string | undefined = dir === "TX" ? activePeer : dir === "RX" ? from : undefined
   ) => {
     msgIdRef.current += 1;
     const ts = new Date().toISOString().slice(11, 19) + "Z";
     setMessages((prev) => [
-      ...prev.slice(-60),
-      { id: `msg-${msgIdRef.current}-${Date.now()}`, ts, dir, from, text, meta, crcOk },
+      ...prev.slice(-59),
+      { id: `msg-${msgIdRef.current}-${Date.now()}`, ts, dir, from, peer, text, meta, crcOk },
     ]);
   };
 
@@ -870,11 +910,16 @@ export const CommsView: React.FC<Props> = ({
       config.units
     );
 
+    // A delayed first sync must never replace an operator's existing log.
+    if (!seededRef.current && seqRef.current > 0) {
+      seededRef.current = true;
+      lastLocIdRef.current = location.id;
+    }
     if (!seededRef.current) {
       seededRef.current = true;
       lastLocIdRef.current = location.id;
       const sysText = `ARQ LINK READY [SIMULATED] · PEER ${activePeer} · MCS 6 (16-QAM / LDPC 2/3 IR-HARQ)`;
-      const wxText = `WX PKT #01: ${location.name} (${location.grid}) ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`;
+      const wxText = `[SIM] WX PKT #01: ${location.name} (${location.grid}) ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`;
       const propText = dashboard.bulletins.find(b => b.id === "swx-hf-prop")?.body
         ?? "Propagation bulletin unavailable.";
 
@@ -893,6 +938,7 @@ export const CommsView: React.FC<Props> = ({
           ts: now,
           dir: "RX",
           from: activePeer,
+          peer: activePeer,
           text: wxText,
           meta: `${m.fireball_l4_est_bytes} B L4-RWKV (${m.effective_ratio}x)`,
           crcOk: true,
@@ -902,6 +948,7 @@ export const CommsView: React.FC<Props> = ({
           ts: now,
           dir: "RX",
           from: "NOAA-SWPC",
+          peer: "NOAA-SWPC",
           text: propText,
           meta: "SIMULATED SESSION",
           crcOk: true,
@@ -939,7 +986,7 @@ export const CommsView: React.FC<Props> = ({
         crc32: crc32Hex(JSON.stringify(dashboard.wx_bundle.bundle ?? {})),
         snrDb: 12.1,
         ok: true,
-        payload: wxText,
+        payload: JSON.stringify(dashboard.wx_bundle.bundle ?? {}),
       };
       const propRawBytes = byteLen(propText);
       const f3: ArqFrame = {
@@ -968,7 +1015,7 @@ export const CommsView: React.FC<Props> = ({
       msgIdRef.current += 1;
       const id = `qth-${msgIdRef.current}-${location.id}`;
       setMessages((prev) => [
-        ...prev.slice(-60),
+        ...prev.slice(-59),
         {
           id,
           ts: now,
@@ -1045,7 +1092,7 @@ export const CommsView: React.FC<Props> = ({
     });
 
     const render = () => {
-      if (unmountedRef.current || document.hidden) return;
+      if (unmountedRef.current || document.hidden || !diagnostics) return;
       const w = canvas.clientWidth || 180;
       const h = canvas.clientHeight || 120;
       if (canvas.width !== w || canvas.height !== h) {
@@ -1141,7 +1188,7 @@ export const CommsView: React.FC<Props> = ({
     };
     const startLoop = () => {
       stopLoop();
-      if (!document.hidden && !unmountedRef.current) {
+      if (diagnostics && !document.hidden && !unmountedRef.current) {
         render();
         timer = window.setInterval(render, 90);
       }
@@ -1162,13 +1209,11 @@ export const CommsView: React.FC<Props> = ({
       styleObserver.disconnect();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, []);
+  }, [diagnostics]);
 
   const handleSend = () => {
-    const txt = draft.trim();
+    const { text: txt, rawBytes, estimatedBytes: compBytes } = prepared;
     if (!txt) return;
-    const rawBytes = byteLen(txt);
-    const compBytes = Math.max(8, Math.round(rawBytes / 2.6));
     const rv: "RV0" | "RV1" = rawBytes > 120 || seqRef.current % 5 === 4 ? "RV1" : "RV0";
     const snr = rv === "RV1" ? 9.6 + Math.random() * 1.1 : 11.4 + Math.random() * 1.8;
     const frame = appendFrame(
@@ -1192,6 +1237,8 @@ export const CommsView: React.FC<Props> = ({
     triggerTxBurst(`MSG #${frame.seq}`, rv, rv === "RV1" ? 1700 : 1350);
     setTxCount((c) => c + 1);
     setDraft("");
+    setSentNotice(`Simulated #${frame.seq} to ${activePeer}`);
+    setFollowing(true);
     if (streamTab === "wxv2" || streamTab === "hex") {
       setStreamTab("session");
     }
@@ -1225,13 +1272,9 @@ export const CommsView: React.FC<Props> = ({
     setTxCount((c) => c + 1);
   };
 
-  /**
-   * Flagship Live Demo:
-   * Transmits the real `wx_grid_v2` binary frame from `dashboard.wx_bundle.v2_binary.wire_b64`,
-   * animates the Fireball IR-HARQ TX burst with exact byte size & airtime, logs a real WX_GRID_V2 frame,
-   * and invokes the real FastAPI `/api/wx-bundle/decode` binary codec + IEEE 802.3 CRC-32 verifier.
-   */
-  const txAndDecodeWxV2 = async () => {
+  // Preview and simulation share the decoder. Only an explicit simulation logs a TX.
+  const decodeDashboard = async (simulateTx = false) => {
+    if (decoderBusy) return;
     setStreamTab("wxv2");
     if (!v2Info?.wire_b64) {
       setWxV2State({
@@ -1250,33 +1293,35 @@ export const CommsView: React.FC<Props> = ({
     const txTime1200 = v2Info.tx_time_s_1200bps;
     const ratio = v2Info.compression_ratio;
     const crcHex = v2Info.crc32_hex.toUpperCase();
-    const rv: "RV0" | "RV1" = "RV0";
-    const burstMs = Math.round(clamp(txTime4k * 900, 1200, 2600));
-    const snr = 12.2 + Math.random() * 1.1;
+    if (simulateTx) {
+      const rv: "RV0" | "RV1" = "RV0";
+      const burstMs = Math.round(clamp(txTime4k * 900, 1200, 2600));
+      const snr = 12.2 + Math.random() * 1.1;
 
-    const frame = appendFrame(
-      "TX",
-      activePeer,
-      "WX_GRID_V2",
-      "MCS 6",
-      rawBytes,
-      wireBytes,
-      rv,
-      `WX2Z v${v2Info.version} BINARY FRAME (${rawBytes}B raw -> ${wireBytes}B wire, ${ratio.toFixed(1)}x)\nCRC-32: 0x${crcHex}\nAirtime @ 4.07 kbps: ${txTime4k.toFixed(2)}s | @ 1200 bps: ${txTime1200.toFixed(2)}s\nGrid: ${v2Info.grid_dims[0]}x${v2Info.grid_dims[1]}\n\nwire_b64:\n${wireB64}`,
-      snr,
-      { crc32: crcHex, ok: true, ratio }
-    );
+      const frame = appendFrame(
+        "TX",
+        activePeer,
+        "WX_GRID_V2",
+        "MCS 6",
+        rawBytes,
+        wireBytes,
+        rv,
+        `WX2Z v${v2Info.version} BINARY FRAME (${rawBytes}B raw -> ${wireBytes}B wire, ${ratio.toFixed(1)}x)\nCRC-32: 0x${crcHex}\nAirtime @ 4.07 kbps: ${txTime4k.toFixed(2)}s | @ 1200 bps: ${txTime1200.toFixed(2)}s\nGrid: ${v2Info.grid_dims[0]}x${v2Info.grid_dims[1]}\n\nwire_b64:\n${wireB64}`,
+        snr,
+        { crc32: crcHex, ok: true, ratio }
+      );
 
-    pushMsg(
-      "TX",
-      config.callsign,
-      `[WX_GRID_V2] Binary HF broadcast TX — ${wireBytes} B wire (${rawBytes} B raw, ${ratio.toFixed(1)}x) · ${txTime4k.toFixed(2)}s @ MCS 6`,
-      `#${frame.seq} · WX2Z v${v2Info.version} · 0x${crcHex}`,
-      true
-    );
+      pushMsg(
+        "TX",
+        config.callsign,
+        `[WX_GRID_V2] Simulated TX — ${wireBytes} B wire (${rawBytes} B raw, ${ratio.toFixed(1)}x) · ${txTime4k.toFixed(2)}s @ MCS 6`,
+        `#${frame.seq} · WX2Z v${v2Info.version} · 0x${crcHex}`,
+        true
+      );
 
-    triggerTxBurst(`WX_V2 ${wireBytes}B · ${txTime4k.toFixed(2)}s`, rv, burstMs);
-    setTxCount((c) => c + 1);
+      triggerTxBurst(`WX_V2 ${wireBytes}B · ${txTime4k.toFixed(2)}s`, rv, burstMs);
+      setTxCount((c) => c + 1);
+    }
 
     const reqId = ++decodeReqIdRef.current;
     setWxV2State({
@@ -1313,8 +1358,8 @@ export const CommsView: React.FC<Props> = ({
           flipInfo: null,
           receivedAt: rxTime,
           version: decoded.version ?? v2Info.version,
-          sourceCallsign: activePeer,
-          sourceLabel: "DASHBOARD FRAME",
+          sourceCallsign: wxCall,
+          sourceLabel: wxSource,
           loadedDashboard: null,
           loadedIntoWx: false,
         });
@@ -1337,10 +1382,10 @@ export const CommsView: React.FC<Props> = ({
         flipInfo: null,
         receivedAt: rxTime,
         version: decoded.version ?? v2Info.version,
-        sourceCallsign: activePeer,
-        sourceLabel: "DASHBOARD FRAME",
-        loadedDashboard: null,
-        loadedIntoWx: false,
+        sourceCallsign: wxCall,
+        sourceLabel: wxSource,
+        loadedDashboard: packet ? dashboard : null,
+        loadedIntoWx: !!packet,
       });
     } catch (err) {
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
@@ -1361,8 +1406,8 @@ export const CommsView: React.FC<Props> = ({
         flipInfo: null,
         receivedAt: new Date().toISOString().slice(11, 19) + "Z",
         version: v2Info.version,
-        sourceCallsign: activePeer,
-        sourceLabel: "DASHBOARD FRAME",
+        sourceCallsign: wxCall,
+        sourceLabel: wxSource,
         loadedDashboard: null,
         loadedIntoWx: false,
       });
@@ -1374,6 +1419,7 @@ export const CommsView: React.FC<Props> = ({
    * to demonstrate IEEE 802.3 CRC-32 error detection and frame rejection on-screen.
    */
   const simulateCorruptWxV2 = async () => {
+    if (decoderBusy) return;
     setStreamTab("wxv2");
     if (!v2Info?.wire_b64) return;
 
@@ -1490,6 +1536,10 @@ export const CommsView: React.FC<Props> = ({
       const msg = err instanceof Error ? err.message : String(err);
       const parsed = parseCrcMismatch(msg);
       const rxTime = new Date().toISOString().slice(11, 19) + "Z";
+      if (!crcMismatch(msg)) {
+        setWxV2State({ ...INITIAL_WXV2_STATE, status: "rejected", errorDetail: msg, flipInfo });
+        return;
+      }
       const frame = appendFrame(
         "RX",
         activePeer,
@@ -1505,9 +1555,9 @@ export const CommsView: React.FC<Props> = ({
       pushMsg(
         "SYS",
         "WX2Z-DECODER",
-        `CRC-32 MISMATCH — FRAME REJECTED (flipped byte #${flipInfo.byteIndex} bit ${flipInfo.bit}: 0x${flipInfo.origHex}→0x${flipInfo.newHex}) · Requesting HARQ RV1 retransmit`,
+        `CRC-32 MISMATCH — FRAME REJECTED (flipped byte #${flipInfo.byteIndex} bit ${flipInfo.bit}: 0x${flipInfo.origHex}→0x${flipInfo.newHex}) · Simulated corruption test`,
         `#${frame.seq} · EXP 0x${parsed.expected ?? crcHex} ≠ GOT 0x${parsed.computed ?? "????????"}`,
-        false
+        false, activePeer
       );
       setWxV2State({
         status: "rejected",
@@ -1571,14 +1621,15 @@ export const CommsView: React.FC<Props> = ({
 
   // Archive this dashboard locally without attributing it to a radio peer.
   const ingestAndLoadLiveWxV2 = async () => {
+    if (decoderBusy || packet) return;
     setStreamTab("wxv2");
     if (!v2Info?.wire_b64) return;
     const reqId = ++decodeReqIdRef.current;
     setIngestingLive(true);
     const wireB64 = v2Info.wire_b64;
 
-    setWxV2State((prev) => ({
-      ...prev,
+    setWxV2State(() => ({
+      ...INITIAL_WXV2_STATE,
       status: "decoding",
       wireB64,
       errorDetail: null,
@@ -1620,7 +1671,7 @@ export const CommsView: React.FC<Props> = ({
         errorDetail: msg,
         receivedAt: new Date().toISOString().slice(11, 19) + "Z",
         version: v2Info.version,
-        sourceCallsign: activePeer,
+        sourceCallsign: wxCall,
         sourceLabel: "INGEST FAILED",
       });
     } finally {
@@ -1632,6 +1683,7 @@ export const CommsView: React.FC<Props> = ({
    * Decodes and ingests an external pasted/dropped `.wx2` or base64 `wx_grid_v2` packet.
    */
   const ingestImportedWxV2 = async () => {
+    if (decoderBusy) return;
     const cleanB64 = importB64.replace(/\s+/g, "").replace(/^data:[^,]+,/, "");
     if (!cleanB64) {
       setImportError("Paste a base64 wire payload or import a .wx2 file first.");
@@ -1642,8 +1694,8 @@ export const CommsView: React.FC<Props> = ({
     setImportError(null);
     setImportBusy(true);
 
-    setWxV2State((prev) => ({
-      ...prev,
+    setWxV2State(() => ({
+      ...INITIAL_WXV2_STATE,
       status: "decoding",
       wireB64: cleanB64,
       errorDetail: null,
@@ -1655,6 +1707,7 @@ export const CommsView: React.FC<Props> = ({
         wire_b64: cleanB64,
         from_callsign: callsign,
         mode: "WX_V2 IMPORT",
+        origin: "import",
       });
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
       const { wb, crc } = populateVerifiedWxV2FromIngest(
@@ -1691,16 +1744,20 @@ export const CommsView: React.FC<Props> = ({
   };
 
   const handleWx2File = async (file: File | null | undefined) => {
-    if (!file) return;
+    if (!file || importBusy) return;
+    const id = ++fileReqIdRef.current;
+    setImportCallsign("");
+    setImportOpen(true);
+    setImportB64("");
     setImportError(null);
     try {
       const b64 = await extractWireB64FromFile(file);
-      if (unmountedRef.current) return;
+      if (unmountedRef.current || id !== fileReqIdRef.current) return;
       setImportB64(b64);
       setImportOpen(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!unmountedRef.current) setImportError(`File import error: ${msg}`);
+      if (!unmountedRef.current && id === fileReqIdRef.current) setImportError(`File import error: ${msg}`);
     }
   };
 
@@ -1708,13 +1765,13 @@ export const CommsView: React.FC<Props> = ({
    * Simulates receiving a real local-GFS `wx_grid_v2` HF broadcast from a remote station preset.
    */
   const simulateRemotePeer = async (p: PeerPreset) => {
-    if (simPeerBusy) return;
+    if (decoderBusy) return;
     setStreamTab("wxv2");
     setSimPeerBusy(p.preset);
     const reqId = ++decodeReqIdRef.current;
     triggerTxBurst(`RX ${p.callsign}`, "RV0", 1600, "RX");
-    setWxV2State((prev) => ({
-      ...prev,
+    setWxV2State(() => ({
+      ...INITIAL_WXV2_STATE,
       status: "decoding",
       errorDetail: null,
       flipInfo: null,
@@ -1727,7 +1784,7 @@ export const CommsView: React.FC<Props> = ({
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
       const { wb, rb, tx4k, ratio, crc } = populateVerifiedWxV2FromIngest(
         res,
-        `REMOTE PEER · ${res.packet.station_name || p.label}`,
+        `SIMULATED PEER · ${res.packet.station_name || p.label}`,
         false
       );
       const qthGrid = res.decoded.qth?.grid || "—";
@@ -1740,14 +1797,14 @@ export const CommsView: React.FC<Props> = ({
         rb,
         wb,
         "RV0",
-        `REMOTE HF BROADCAST RX\nStation: ${res.packet.from_callsign} — ${res.packet.station_name}\nFreq: ${freqMHz} MHz · SNR +${(res.packet.snr_db ?? 11.8).toFixed(1)} dB\nQTH: ${qthGrid} (${res.decoded.qth.lat.toFixed(2)}, ${res.decoded.qth.lon.toFixed(2)})\nWire: ${wb} B / Raw: ${rb} B (${ratio.toFixed(1)}x) · ${tx4k.toFixed(2)}s @ 4.07k\nCRC-32: 0x${crc}\n\nwire_b64:\n${res.packet.wire_b64}`,
+        `SIMULATED HF BROADCAST RX\nStation: ${res.packet.from_callsign} — ${res.packet.station_name}\nFreq: ${freqMHz} MHz · SNR +${(res.packet.snr_db ?? 11.8).toFixed(1)} dB\nQTH: ${qthGrid} (${res.decoded.qth.lat.toFixed(2)}, ${res.decoded.qth.lon.toFixed(2)})\nWire: ${wb} B / Raw: ${rb} B (${ratio.toFixed(1)}x) · ${tx4k.toFixed(2)}s @ 4.07k\nCRC-32: 0x${crc}\n\nwire_b64:\n${res.packet.wire_b64}`,
         res.packet.snr_db ?? 11.8,
         { crc32: crc, ok: true, ratio }
       );
       pushMsg(
         "RX",
         res.packet.from_callsign,
-        `[WX_GRID_V2] Remote broadcast RX from ${res.packet.station_name} (${qthGrid}) — ${wb} B wire (${ratio.toFixed(1)}x) · Ready to load into Weather Station`,
+        `[WX_GRID_V2] Simulated RX from ${res.packet.station_name} (${qthGrid}) — ${wb} B wire (${ratio.toFixed(1)}x) · Ready to load into Weather Station`,
         `#${frame.seq} · ${freqMHz} MHz · 0x${crc}`,
         true
       );
@@ -1772,7 +1829,7 @@ export const CommsView: React.FC<Props> = ({
    * Uses cached `loadedDashboard` when available, otherwise ingests via `api.ingestWxPacket`.
    */
   const loadCurrentDecodedIntoWxStation = async () => {
-    if (wxV2State.status !== "verified" || !wxV2State.wireB64) return;
+    if (decoderBusy || wxV2State.status !== "verified" || !wxV2State.wireB64 || wxV2State.flipInfo) return;
     if (wxV2State.loadedDashboard) {
       onLoadHfRxDashboard?.(wxV2State.loadedDashboard);
       setWxV2State((prev) => ({ ...prev, loadedIntoWx: true }));
@@ -1785,32 +1842,13 @@ export const CommsView: React.FC<Props> = ({
       );
       return;
     }
-    setIngestingLive(true);
-    try {
-      const call = wxV2State.sourceCallsign || "EXT-WX";
-      const res = await api.ingestWxPacket({
-        wire_b64: wxV2State.wireB64,
-        from_callsign: call,
-        mode: "WX_V2 IMPORT",
-      });
-      if (unmountedRef.current) return;
-      populateVerifiedWxV2FromIngest(
-        res,
-        wxV2State.sourceLabel || "LOADED TO WX STATION",
-        true
-      );
-      onLoadHfRxDashboard?.(res.dashboard);
-    } catch (err) {
-      if (unmountedRef.current) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      setWxV2State((prev) => ({ ...prev, errorDetail: msg }));
-    } finally {
-      if (!unmountedRef.current) setIngestingLive(false);
-    }
+    // A remote or imported packet already has a loadedDashboard. Never
+    // attribute dashboard previews to the currently selected destination.
+    if (!packet && v2Info?.wire_b64 === wxV2State.wireB64) await ingestAndLoadLiveWxV2();
   };
 
   const sendPosBeacon = () => {
-    const text = `DE ${config.callsign} QTH ${location.grid} (${location.lat.toFixed(4)}, ${location.lon.toFixed(4)}) SIGNAL LAB WX NODE`;
+    const text = `DE ${config.callsign} QTH ${homeLocation.grid} (${homeLocation.lat.toFixed(4)}, ${homeLocation.lon.toFixed(4)}) SIGNAL LAB WX NODE`;
     const rawBytes = byteLen(text);
     const l4Bytes = 24;
     const frame = appendFrame(
@@ -1824,7 +1862,8 @@ export const CommsView: React.FC<Props> = ({
       text,
       12.4 + Math.random() * 0.8
     );
-    pushMsg("TX", config.callsign, text, `#${frame.seq} · BEACON 24B · 0x${frame.crc32}`, true);
+    pushMsg("TX", config.callsign, text, `#${frame.seq} · BEACON 24B · 0x${frame.crc32}`, true, "BEACON");
+    setPeerOnly(false);
     triggerTxBurst(`BEACON #${frame.seq}`, "RV0", 1100);
     setTxCount((c) => c + 1);
   };
@@ -1838,7 +1877,7 @@ export const CommsView: React.FC<Props> = ({
       "FIREBALL-TNC",
       `LINK PROBE SENT → SNR +${frame.snrDb.toFixed(1)} dB · DOPPLER +0.28 Hz · 0x${frame.crc32}`,
       `#${frame.seq} · PROBE OK`,
-      true
+      true, activePeer
     );
     triggerTxBurst("PROBE", "RV0", 900);
   };
@@ -1860,46 +1899,17 @@ export const CommsView: React.FC<Props> = ({
       clearArmTimerRef.current = null;
     }
     setClearArmed(false);
+    seededRef.current = true;
+    lastLocIdRef.current = location.id;
     setMessages([]);
     setFrames([]);
+    setTxCount(0);
+    setSentNotice("");
     setDirFilter("ALL");
     setSearchQuery("");
   };
 
-  // Cumulative HARQ distribution + real CRC error stats
-  const linkStats = useMemo(() => {
-    let rv0 = 11;
-    let rv1 = 1;
-    let rv2 = 0;
-    let rv0Count = 0;
-    let rv1Count = 0;
-    let rv2Count = 0;
-    let errCount = 0;
-    for (const f of frames) {
-      if (f.rv === "RV0") {
-        rv0 += 1;
-        rv0Count += 1;
-      } else if (f.rv === "RV1") {
-        rv1 += 1;
-        rv1Count += 1;
-      } else {
-        rv2 += 1;
-        rv2Count += 1;
-      }
-      if (!f.ok) errCount += 1;
-    }
-    const tot = Math.max(1, rv0 + rv1 + rv2);
-    return {
-      rv0Pct: Math.round((rv0 / tot) * 100),
-      rv1Pct: Math.round((rv1 / tot) * 100),
-      rv2Pct: rv2 === 0 ? 0 : Math.round((rv2 / tot) * 100),
-      rv0Count,
-      rv1Count,
-      rv2Count,
-      errCount,
-      blerPct: frames.length > 0 ? (errCount / frames.length) * 100 : 0,
-    };
-  }, [frames]);
+  const linkStats = useMemo(() => linkSummary(frames), [frames]);
 
   // Propagation status summary for top center strip
   const propStrip = useMemo(() => {
@@ -1974,24 +1984,26 @@ export const CommsView: React.FC<Props> = ({
   );
 
   // Filtered Session messages & ARQ frames
+  const scope = peerOnly ? activePeer : null;
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const filteredMessages = useMemo(() => {
     return messages.filter((m) => {
-      if (dirFilter !== "ALL" && m.dir !== dirFilter) return false;
+      if (!inScope(m, scope, dirFilter)) return false;
       if (!normalizedQuery) return true;
       return (
+        m.peer?.toLowerCase().includes(normalizedQuery) ||
         m.from.toLowerCase().includes(normalizedQuery) ||
         m.text.toLowerCase().includes(normalizedQuery) ||
         m.meta.toLowerCase().includes(normalizedQuery) ||
         m.dir.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [messages, dirFilter, normalizedQuery]);
+  }, [messages, dirFilter, normalizedQuery, scope]);
 
   const filteredFrames = useMemo(() => {
     return frames.filter((f) => {
-      if (dirFilter !== "ALL" && f.dir !== dirFilter) return false;
+      if (!inScope(f, scope, dirFilter)) return false;
       if (!normalizedQuery) return true;
       return (
         f.peer.toLowerCase().includes(normalizedQuery) ||
@@ -2004,14 +2016,23 @@ export const CommsView: React.FC<Props> = ({
         f.payload.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [frames, dirFilter, normalizedQuery]);
+  }, [frames, dirFilter, normalizedQuery, scope]);
+
+  useEffect(() => {
+    const el = streamRef.current;
+    if (el && following && streamTab === "session") el.scrollTop = el.scrollHeight;
+  }, [streamTab, filteredMessages, following]);
+  useEffect(() => {
+    setFollowing(true);
+    setClearArmed(false);
+  }, [scope, dirFilter, normalizedQuery, streamTab]);
 
   const hexDump = useMemo(() => {
     if (streamTab !== "hex") return "";
     if (hexSource === "v2" && v2Info?.wire_b64) {
       try {
         const bytes = base64ToBytes(v2Info.wire_b64);
-        return `// LIVE WX_GRID_V2 BINARY WIRE FRAME (${bytes.length} B, CRC32 0x${v2Info.crc32_hex.toUpperCase()}, FIRST 256 B)\n${formatBytesHexDump(bytes, 256)}`;
+        return `// DASHBOARD WX_GRID_V2 BINARY WIRE FRAME (${bytes.length} B, CRC32 0x${v2Info.crc32_hex.toUpperCase()}, FIRST 256 B)\n${formatBytesHexDump(bytes, 256)}`;
       } catch {
         return "// Unable to decode v2_binary wire_b64";
       }
@@ -2046,7 +2067,7 @@ export const CommsView: React.FC<Props> = ({
     };
   }, [v2Info]);
 
-  const effRatio = bundle?.metrics.effective_ratio ?? 9.4;
+  const effRatio = bundle?.metrics.effective_ratio;
   const activePeerStats = activeContact ? peerMetaMap.get(activeContact.callsign) : undefined;
   const latestBulletin = bulletins[0] ?? null;
 
@@ -2054,7 +2075,7 @@ export const CommsView: React.FC<Props> = ({
     const st = peerMetaMap.get(c.callsign);
     onInspectPayload(
       `PEER LINK — ${c.callsign}`,
-      `Callsign: ${c.callsign}\nFrequency: ${(c.freq_hz / 1e6).toFixed(4)} MHz\nMode: ${c.mode}\nStatus: ${c.status}\nFrames this session: ${st?.count ?? 0}\nTotal L4 bytes: ${st?.totalBytes ?? 0} B\nLast frame UTC: ${st?.lastTs ?? "—"}\nLocal QTH: ${location.name} (${location.grid})`
+      `Callsign: ${c.callsign}\nFrequency: ${(c.freq_hz / 1e6).toFixed(4)} MHz\nMode: ${c.mode}\nStatus: ${c.status}\nFrames in log: ${st?.count ?? 0}\nTotal L4 bytes: ${st?.totalBytes ?? 0} B\nLast frame UTC: ${st?.lastTs ?? "—"}\nHome QTH: ${homeLocation.name} (${homeLocation.grid})`
     );
   };
 
@@ -2070,7 +2091,7 @@ export const CommsView: React.FC<Props> = ({
       ?.marine) ?? null;
 
   return (
-    <div className="grid-3col">
+    <div className="grid-3col comms-desk" data-diagnostics={diagnostics}>
       {/* LEFT RAIL: Station Directory + Live Weather Mailbox + TX Presets */}
       <div className="col-stack">
         <div className="panel" style={{ flex: "0 0 auto", maxHeight: "42%" }}>
@@ -2091,24 +2112,25 @@ export const CommsView: React.FC<Props> = ({
                   key={c.callsign}
                   className={`list-row ${isActive ? "active" : ""}`}
                   style={{ padding: "5px 6px", marginBottom: 3 }}
-                  onClick={() => setActivePeer(c.callsign)}
+                  onClick={() => { setActivePeer(c.callsign); setPeerOnly(true); setSentNotice(""); }}
                 >
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="list-title" style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 5 }}>
+                  <button className="comms-peer" aria-label={"Select " + c.callsign} aria-pressed={isActive}>
+                    <span className="list-title" style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 5 }}>
                       <span>{c.callsign}</span>
+                      {drafts[c.callsign]?.trim() && <small>Draft</small>}
                       {isActive && (
                         <span style={{ fontSize: 8.5, color: "var(--accent)", fontWeight: 700 }}>
                           ● ACTIVE
                         </span>
                       )}
-                    </div>
-                    <div className="list-sub" style={{ fontSize: 9.5 }}>
+                    </span>
+                    <span className="list-sub" style={{ fontSize: 9.5 }}>
                       {(c.freq_hz / 1e6).toFixed(3)} MHz · {c.mode}
-                    </div>
-                    <div className="list-sub" style={{ fontSize: 8.5, color: "var(--text-mute)" }}>
+                    </span>
+                    <span className="list-sub" style={{ fontSize: 8.5, color: "var(--text-mute)" }}>
                       {st ? `${st.lastTs} · ${st.totalBytes} B · ${st.count} frm` : "No frames yet"}
-                    </div>
-                  </div>
+                    </span>
+                  </button>
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 3, flexShrink: 0 }}>
                     <span className={`pill ${c.tone === "ok" ? "ok" : c.tone === "info" ? "info" : ""}`} style={{ fontSize: 9, padding: "0 4px" }}>
                       {statusGlyph} {c.status}
@@ -2142,8 +2164,8 @@ export const CommsView: React.FC<Props> = ({
           </div>
           <div className="panel-body tight">
             <div className="kv-row">
-              <span className="kv-label">Sent / Outbox</span>
-              <span className="kv-val">{txCount} / 0</span>
+              <span className="kv-label">Simulated TX since clear</span>
+              <span className="kv-val">{txCount}</span>
             </div>
             <div style={{ marginTop: 6, fontSize: 9.5, color: "var(--text-dim)", marginBottom: 4, letterSpacing: "0.05em" }}>
               GENERATED BULLETINS
@@ -2176,7 +2198,7 @@ export const CommsView: React.FC<Props> = ({
 
         <div className="panel" style={{ flex: "0 0 auto" }}>
           <div className="panel-head">
-            <span>QUICK TX COMMANDS</span>
+            <span>SIMULATED TX</span>
             {v2WireBytes != null && (
               <span style={{ fontSize: 9, color: "var(--warn)", fontWeight: 700 }}>
                 V2 {v2WireBytes}B
@@ -2185,16 +2207,16 @@ export const CommsView: React.FC<Props> = ({
           </div>
           <div className="panel-body tight" style={{ display: "flex", flexDirection: "column", gap: 5 }}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
-              <button className="btn-primary" onClick={sendWxBundle} title="Send simulated Fireball L4 WX_BUNDLE_V1 frame">
-                SEND WX BUNDLE
+              <button className="btn-primary" disabled={!bundle} onClick={sendWxBundle} title="Send simulated Fireball L4 WX_BUNDLE_V1 frame">
+                SIM WX JSON
               </button>
               <button
                 className="btn-primary"
-                onClick={txAndDecodeWxV2}
-                disabled={!v2Info?.wire_b64}
+                onClick={() => decodeDashboard(true)}
+                disabled={!v2Info?.wire_b64 || decoderBusy}
                 title={
                   v2Info
-                    ? `Transmit & decode real wx_grid_v2 binary frame (${v2WireBytes} B wire, ${v2Info.tx_time_s_4kbps}s @ MCS 6)`
+                    ? `Simulate TX and decode real wx_grid_v2 binary frame (${v2WireBytes} B wire, ${v2Info.tx_time_s_4kbps}s @ MCS 6)`
                     : "Waiting for live wx_grid_v2 binary payload"
                 }
                 style={{
@@ -2210,12 +2232,12 @@ export const CommsView: React.FC<Props> = ({
                 }}
               >
                 <Zap size={11} />
-                TX WX_V2 BIN
+                SIM WX2
               </button>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4 }}>
-              <button className="btn-ghost" style={{ padding: "3px 5px", fontSize: 10 }} onClick={sendPosBeacon}>
-                BEACON
+              <button className="btn-ghost" style={{ padding: "3px 5px", fontSize: 10 }} onClick={sendPosBeacon} title={`Simulate position beacon from home · ${homeLocation.grid}`}>
+                HOME BCN
               </button>
               <button className="btn-ghost" style={{ padding: "3px 5px", fontSize: 10 }} onClick={sendLinkProbe}>
                 PROBE
@@ -2237,6 +2259,16 @@ export const CommsView: React.FC<Props> = ({
 
       {/* CENTER STAGE: Propagation Strip + Live Message Stream / Decoder + Constellation & HARQ */}
       <div className="col-stack">
+        <div className="comms-tools">
+          <strong><Terminal size={13} /> Comms</strong>
+          <span className="pill warn">SIM · NO RF</span>
+          <span className="comms-context" title={`${wxSource} · ${location.name} · ${wxCall}`}>
+            WX {location.grid} · {wxSource}
+          </span>
+          <button className="chrome-btn" aria-pressed={diagnostics}
+            onClick={() => setDiag(!diagnostics)}><Activity size={12} /> Diagnostics</button>
+          {onOpenDispatch && <button className="chrome-btn" onClick={onOpenDispatch}><Mail size={12} /> WX Dispatch</button>}
+        </div>
         {/* Live HF Path & Propagation Status Strip */}
         <div
           style={{
@@ -2294,7 +2326,7 @@ export const CommsView: React.FC<Props> = ({
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <span style={{ color: "var(--text-dim)" }}>
-              BEST BAND{" "}
+              BAND EST.{" "}
               <strong
                 style={{
                   color:
@@ -2311,7 +2343,7 @@ export const CommsView: React.FC<Props> = ({
               </strong>
             </span>
             <span style={{ color: "var(--text-dim)" }}>
-              QTH <strong style={{ color: "var(--accent)" }}>{location.grid}</strong>
+              Home <strong style={{ color: "var(--accent)" }}>{homeLocation.grid}</strong>
             </span>
           </div>
         </div>
@@ -2326,27 +2358,27 @@ export const CommsView: React.FC<Props> = ({
                 <Terminal size={11} />
               )}
               {streamTab === "wxv2"
-                ? "WX_GRID_V2 OFFLINE RECEIVER RECONSTRUCTOR"
-                : `LIVE STREAM — ${activePeer}`}
+                ? "WX2 inspector"
+                : streamTab === "hex" ? "Dashboard bytes" : scope || "All traffic"}
             </span>
             <div className="bracket-bar" style={{ flexWrap: "wrap" }}>
               <button
                 className={`bracket-btn ${streamTab === "session" ? "active" : ""}`}
-                onClick={() => setStreamTab("session")}
+                aria-pressed={streamTab === "session"} onClick={() => setStreamTab("session")}
               >
-                [Session]
+                Session
               </button>
               <button
                 className={`bracket-btn ${streamTab === "packets" ? "active" : ""}`}
-                onClick={() => setStreamTab("packets")}
+                aria-pressed={streamTab === "packets"} onClick={() => setStreamTab("packets")}
               >
-                [Packets ({frames.length})]
+                Packets ({filteredFrames.length})
               </button>
               <button
                 className={`bracket-btn ${streamTab === "hex" ? "active" : ""}`}
-                onClick={() => setStreamTab("hex")}
+                aria-pressed={streamTab === "hex"} onClick={() => setStreamTab("hex")}
               >
-                [Hex]
+                Hex
               </button>
               <button
                 className={`bracket-btn ${streamTab === "wxv2" ? "ok-active" : ""}`}
@@ -2357,9 +2389,9 @@ export const CommsView: React.FC<Props> = ({
                     ? { borderColor: "var(--warn)", color: "var(--warn)" }
                     : undefined
                 }
-                onClick={() => setStreamTab("wxv2")}
+                aria-pressed={streamTab === "wxv2"} onClick={() => setStreamTab("wxv2")}
               >
-                [WX_V2 DECODER]
+                WX2 decoder
               </button>
             </div>
           </div>
@@ -2378,6 +2410,11 @@ export const CommsView: React.FC<Props> = ({
                   flexShrink: 0,
                 }}
               >
+                <select aria-label="Traffic scope" className="chrome-select" value={peerOnly ? "peer" : "all"}
+                  onChange={e => setPeerOnly(e.target.value === "peer")}>
+                  <option value="all">All traffic</option>
+                  <option value="peer">{activePeer} only</option>
+                </select>
                 <div className="bracket-bar" role="group" aria-label="Filter by direction">
                   {(
                     [
@@ -2391,9 +2428,9 @@ export const CommsView: React.FC<Props> = ({
                       key={f.key}
                       className={`bracket-btn ${dirFilter === f.key ? "active" : ""}`}
                       style={{ fontSize: 9.5, padding: "1.5px 5px" }}
-                      onClick={() => setDirFilter(f.key)}
+                      aria-pressed={dirFilter === f.key} onClick={() => setDirFilter(f.key)}
                     >
-                      [{f.label}]
+                      {f.label}
                     </button>
                   ))}
                 </div>
@@ -2418,7 +2455,7 @@ export const CommsView: React.FC<Props> = ({
                         ? "Filter peer, label, CRC, MCS…"
                         : "Filter text, callsign, meta…"
                     }
-                    value={searchQuery}
+                    aria-label="Search traffic" value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
                   {searchQuery && (
@@ -2444,7 +2481,7 @@ export const CommsView: React.FC<Props> = ({
                   )}
                 </div>
 
-                {(dirFilter !== "ALL" || normalizedQuery) && (
+                {(scope || dirFilter !== "ALL" || normalizedQuery) && (
                   <span style={{ fontSize: 9.5, color: "var(--accent)", whiteSpace: "nowrap" }}>
                     {streamTab === "packets"
                       ? `${filteredFrames.length}/${frames.length}`
@@ -2456,7 +2493,7 @@ export const CommsView: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleClearLog}
-                  title="Clear session stream & packet table (click twice to confirm)"
+                  title="Clear the entire session and packet table for all peers (click twice)"
                   style={{
                     marginLeft: "auto",
                     display: "inline-flex",
@@ -2475,13 +2512,17 @@ export const CommsView: React.FC<Props> = ({
                   }}
                 >
                   <Trash2 size={10} />
-                  {clearArmed ? "CONFIRM CLEAR?" : "CLEAR LOG"}
+                  {clearArmed ? "Clear all peers?" : "Clear all"}
                 </button>
               </div>
             )}
 
             {/* Main Stream Content Area */}
-            <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
+            <div className="comms-stream" ref={streamRef} key={streamTab}
+              onScroll={e => {
+                const el = e.currentTarget;
+                if (streamTab === "session") setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 12);
+              }}>
               {streamTab === "hex" ? (
                 <>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexShrink: 0 }}>
@@ -2540,8 +2581,8 @@ export const CommsView: React.FC<Props> = ({
                     <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                       <button
                         className="btn-primary"
-                        onClick={txAndDecodeWxV2}
-                        disabled={!v2Info?.wire_b64 || wxV2State.status === "decoding"}
+                        onClick={() => decodeDashboard()}
+                        disabled={!v2Info?.wire_b64 || decoderBusy}
                         style={{
                           display: "inline-flex",
                           alignItems: "center",
@@ -2556,15 +2597,13 @@ export const CommsView: React.FC<Props> = ({
                         <Zap size={11} />
                         {wxV2State.status === "decoding"
                           ? "DECODING…"
-                          : wxV2State.status === "rejected"
-                          ? "RE-TX CLEAN PACKET"
-                          : "DECODE FRAME"}
+                          : "DECODE DASHBOARD"}
                       </button>
 
                       <button
                         className="btn-primary"
                         onClick={ingestAndLoadLiveWxV2}
-                        disabled={!v2Info?.wire_b64 || wxV2State.status === "decoding" || ingestingLive}
+                        disabled={!v2Info?.wire_b64 || decoderBusy || !!packet}
                         title="Ingest the live wx_grid_v2 wire packet into the off-grid RX store and immediately drive the Weather Station offline"
                         style={{
                           display: "inline-flex",
@@ -2579,13 +2618,13 @@ export const CommsView: React.FC<Props> = ({
                         }}
                       >
                         <Download size={11} />
-                        {ingestingLive ? "INGESTING…" : "SAVE LOCAL WX & LOAD"}
+                        {packet ? "ARCHIVED PACKET" : ingestingLive ? "SAVING…" : "SAVE LOCAL WX & LOAD"}
                       </button>
 
                       <button
                         className="btn-ghost"
                         onClick={simulateCorruptWxV2}
-                        disabled={!v2Info?.wire_b64 || wxV2State.status === "decoding"}
+                        disabled={!v2Info?.wire_b64 || decoderBusy}
                         title="Flips 1 bit in the base64 wire frame and runs the real backend decoder to prove IEEE 802.3 CRC-32 rejection"
                         style={{
                           display: "inline-flex",
@@ -2604,7 +2643,7 @@ export const CommsView: React.FC<Props> = ({
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                      {wxV2State.decoded && (
+                      {wxV2State.status === "verified" && wxV2State.decoded && (
                         <button
                           className="bracket-btn"
                           style={{ fontSize: 9.5 }}
@@ -2671,7 +2710,7 @@ export const CommsView: React.FC<Props> = ({
                           key={p.preset}
                           type="button"
                           className="bracket-btn"
-                          disabled={simPeerBusy != null}
+                          disabled={decoderBusy}
                           onClick={() => simulateRemotePeer(p)}
                           title={`Simulate receiving a real local-GFS wx_grid_v2 broadcast from ${p.label}`}
                           style={{
@@ -2759,7 +2798,8 @@ export const CommsView: React.FC<Props> = ({
                               className="input-field"
                               style={{ width: 110, padding: "2px 6px", fontSize: 10 }}
                               placeholder="EXT-WX"
-                              value={importCallsign}
+                              disabled={importBusy}
+                            value={importCallsign}
                               onChange={(e) => setImportCallsign(e.target.value)}
                             />
                           </label>
@@ -2779,6 +2819,7 @@ export const CommsView: React.FC<Props> = ({
                             type="button"
                             className="btn-ghost"
                             style={{ fontSize: 9.5, padding: "3px 8px", display: "inline-flex", alignItems: "center", gap: 4 }}
+                            disabled={importBusy}
                             onClick={() => wx2FileInputRef.current?.click()}
                           >
                             <Upload size={10} />
@@ -2790,7 +2831,9 @@ export const CommsView: React.FC<Props> = ({
                               type="button"
                               className="bracket-btn"
                               style={{ fontSize: 9 }}
+                              disabled={importBusy}
                               onClick={() => {
+                                fileReqIdRef.current++;
                                 setImportB64("");
                                 setImportError(null);
                               }}
@@ -2802,7 +2845,7 @@ export const CommsView: React.FC<Props> = ({
                           <button
                             type="button"
                             className="btn-primary"
-                            disabled={importBusy || !importB64.trim()}
+                            disabled={decoderBusy || !importB64.trim()}
                             onClick={ingestImportedWxV2}
                             style={{
                               marginLeft: "auto",
@@ -2817,7 +2860,7 @@ export const CommsView: React.FC<Props> = ({
                             }}
                           >
                             <Download size={10} />
-                            {importBusy ? "DECODING…" : "DECODE & LOAD"}
+                            {importBusy ? "DECODING…" : "SAVE & LOAD"}
                           </button>
                         </div>
 
@@ -2832,8 +2875,10 @@ export const CommsView: React.FC<Props> = ({
                             lineHeight: 1.35,
                           }}
                           placeholder="Paste external station wx_grid_v2 base64 payload (or drop a .wx2 file anywhere on this box)…"
+                          disabled={importBusy}
                           value={importB64}
                           onChange={(e) => {
+                            fileReqIdRef.current++;
                             setImportB64(e.target.value);
                             if (importError) setImportError(null);
                           }}
@@ -2899,7 +2944,7 @@ export const CommsView: React.FC<Props> = ({
                         <button
                           type="button"
                           className="btn-primary"
-                          disabled={ingestingLive}
+                          disabled={decoderBusy || !!wxV2State.flipInfo}
                           onClick={loadCurrentDecodedIntoWxStation}
                           style={{
                             display: "inline-flex",
@@ -2916,7 +2961,7 @@ export const CommsView: React.FC<Props> = ({
                           {wxV2State.loadedIntoWx ? <CheckCircle2 size={11} /> : <Download size={11} />}
                           {wxV2State.loadedIntoWx
                             ? "LOADED IN WX STATION"
-                            : "LOAD INTO WEATHER STATION"}
+                            : wxV2State.loadedDashboard ? "OPEN IN WEATHER" : "SAVE LOCAL WX & LOAD"}
                         </button>
                       </div>
                     </div>
@@ -2941,53 +2986,21 @@ export const CommsView: React.FC<Props> = ({
                         <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                           <ShieldAlert size={16} color="#ff857f" style={{ flexShrink: 0 }} />
                           <span style={{ fontWeight: 800, fontSize: 11.5, letterSpacing: "0.04em" }}>
-                            ✕ CRC-32 MISMATCH — FRAME REJECTED
+                            {isCrcFailure ? "CRC-32 mismatch · Frame rejected" : "WX2 operation failed"}
                           </span>
                         </div>
-                        <span className="pill err" style={{ fontSize: 9 }}>
-                          ✕ HARQ NACK → RV1
-                        </span>
                       </div>
-
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-                          gap: 6,
-                          fontSize: 10,
-                          background: "rgba(0,0,0,0.28)",
-                          padding: "6px 8px",
-                          borderRadius: 3,
-                        }}
-                      >
-                        <div>
-                          <span style={{ color: "#ffb8b3" }}>EXPECTED CRC: </span>
-                          <strong>0x{wxV2State.expectedCrc ?? "????????"}</strong>
-                        </div>
-                        <div>
-                          <span style={{ color: "#ffb8b3" }}>COMPUTED CRC: </span>
-                          <strong style={{ color: "#ff9b95" }}>
-                            0x{wxV2State.computedCrc ?? "REJECTED"}
-                          </strong>
-                        </div>
-                        {wxV2State.flipInfo && (
-                          <div>
-                            <span style={{ color: "#ffb8b3" }}>RF BIT FLIP: </span>
-                            <strong>
-                              byte #{wxV2State.flipInfo.byteIndex}/{wxV2State.flipInfo.totalBytes - 1} bit{" "}
-                              {wxV2State.flipInfo.bit} (0x{wxV2State.flipInfo.origHex}→0x
-                              {wxV2State.flipInfo.newHex})
-                            </strong>
-                          </div>
-                        )}
-                      </div>
-
+                      {isCrcFailure && <div>
+                        Expected {wxV2State.expectedCrc || "unknown"} · Computed {wxV2State.computedCrc || "unknown"}
+                        {wxV2State.flipInfo && <span> · Simulated bit flip at byte #{wxV2State.flipInfo.byteIndex}</span>}
+                      </div>}
                       <div style={{ fontSize: 9.5, color: "#ffd0cc", wordBreak: "break-word" }}>
-                        Backend codec response: {wxV2State.errorDetail}
+                        {wxV2State.errorDetail}
                       </div>
                       <div style={{ fontSize: 9.5, color: "#ffe2df", opacity: 0.9 }}>
-                        Corrupted telemetry was discarded before map/forecast update. Click{" "}
-                        <strong>RE-TX CLEAN PACKET</strong> above to retransmit an uncorrupted frame.
+                        Weather unchanged. {wxV2State.flipInfo
+                          ? "Choose Decode dashboard for the original frame."
+                          : "Review the source and retry."}
                       </div>
                     </div>
                   )}
@@ -3014,7 +3027,7 @@ export const CommsView: React.FC<Props> = ({
                             DASHBOARD BINARY FRAME ({v2Info ? `${v2WireBytes} B wire · 0x${v2Info.crc32_hex.toUpperCase()}` : "waiting for payload"})
                           </div>
                           <div style={{ fontSize: 9.5, color: "var(--text-soft)" }}>
-                            Click <strong>DECODE FRAME</strong> (or <strong>TX WX_V2 BIN</strong>) to transmit, verify CRC-32, and reconstruct the synoptic field offline.
+                            Decode dashboard previews the current frame. Sim WX2 also adds it to the simulated TX log.
                           </div>
                         </div>
                       </div>
@@ -3038,15 +3051,13 @@ export const CommsView: React.FC<Props> = ({
                         fontWeight: 700,
                       }}
                     >
-                      ▲ DEMODULATING WX2Z FRAME &amp; RUNNING IEEE 802.3 CRC-32 CHECK…
+                      Checking WX2 frame and CRC-32…
                     </div>
                   )}
 
                   {/* Tier Byte Budget Bar (shown for matching local v2Info frame) */}
                   {tierBudget &&
-                    (wxV2State.status !== "verified" ||
-                      !wxV2State.wireB64 ||
-                      wxV2State.wireB64 === v2Info?.wire_b64) && (
+                    (wxV2State.status === "idle" || wxV2State.wireB64 === v2Info?.wire_b64) && (
                     <div
                       style={{
                         background: "var(--panel-alt)",
@@ -3385,7 +3396,7 @@ export const CommsView: React.FC<Props> = ({
                                 {decodedF48.map((slot, idx) => {
                                   const rawSlot = slot as unknown as Record<string, unknown>;
                                   const cond = asStr(rawSlot.condition_abbr) ?? asStr(rawSlot.cond_abbr) ?? "—";
-                                  const pprob = asNum(rawSlot.precip_prob) ?? 0;
+                                  const pprob = asNum(rawSlot.precip_prob);
                                   return (
                                     <tr key={idx} style={{ borderBottom: "1px dashed rgba(255,255,255,0.06)" }}>
                                       <td style={{ padding: "2.5px 5px", color: "var(--text-value)", fontWeight: 700 }}>
@@ -3398,8 +3409,8 @@ export const CommsView: React.FC<Props> = ({
                                       <td style={{ padding: "2.5px 5px", color: "var(--text-soft)" }}>
                                         {fmtDecodedWind(slot.wind_dir_card || "—", slot.wind_kt, null, config.units)}
                                       </td>
-                                      <td style={{ padding: "2.5px 5px", textAlign: "right", color: pprob >= 40 ? "var(--accent)" : "var(--text-dim)" }}>
-                                        {pprob}%
+                                      <td style={{ padding: "2.5px 5px", textAlign: "right", color: pprob != null && pprob >= 40 ? "var(--accent)" : "var(--text-dim)" }}>
+                                        {pprob == null ? "—" : pprob + "%"}
                                       </td>
                                     </tr>
                                   );
@@ -3415,13 +3426,14 @@ export const CommsView: React.FC<Props> = ({
               ) : streamTab === "packets" ? (
                 filteredFrames.length === 0 ? (
                   <div style={{ padding: 14, textAlign: "center", color: "var(--text-dim)", fontSize: 10.5 }}>
-                    No packets match the current filter.{" "}
-                    {(dirFilter !== "ALL" || normalizedQuery) && (
+                    {scope && !normalizedQuery && dirFilter === "ALL" ? `No frames with ${scope} yet.` : "No packets in this view."}{" "}
+                    {(scope || dirFilter !== "ALL" || normalizedQuery) && (
                       <button
                         className="bracket-btn"
                         style={{ marginLeft: 6 }}
                         onClick={() => {
                           setDirFilter("ALL");
+                          setPeerOnly(false);
                           setSearchQuery("");
                         }}
                       >
@@ -3466,6 +3478,10 @@ export const CommsView: React.FC<Props> = ({
                         {filteredFrames.map((f) => (
                           <tr
                             key={f.seq}
+                            tabIndex={0}
+                            onKeyDown={e => {
+                              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); }
+                            }}
                             title={`${f.ts} · ${f.peer} · ${f.label} — Click to inspect payload`}
                             onClick={() =>
                               onInspectPayload(
@@ -3549,13 +3565,14 @@ export const CommsView: React.FC<Props> = ({
                 )
               ) : filteredMessages.length === 0 ? (
                 <div style={{ padding: 14, textAlign: "center", color: "var(--text-dim)", fontSize: 10.5 }}>
-                  No session messages match the current filter.{" "}
-                  {(dirFilter !== "ALL" || normalizedQuery) && (
+                  {scope && !normalizedQuery && dirFilter === "ALL" ? `No traffic with ${scope} yet.` : "No messages in this view."}{" "}
+                  {(scope || dirFilter !== "ALL" || normalizedQuery) && (
                     <button
                       className="bracket-btn"
                       style={{ marginLeft: 6 }}
                       onClick={() => {
                         setDirFilter("ALL");
+                        setPeerOnly(false);
                         setSearchQuery("");
                       }}
                     >
@@ -3566,7 +3583,7 @@ export const CommsView: React.FC<Props> = ({
               ) : (
                 filteredMessages.map((m) => (
                   <div
-                    key={m.id}
+                    key={m.id} className="comms-message"
                     style={{
                       padding: "6px 8px",
                       borderRadius: "var(--radius-btn)",
@@ -3603,7 +3620,7 @@ export const CommsView: React.FC<Props> = ({
                           {dirGlyph(m.dir)}
                         </span>
                         <strong style={{ color: m.crcOk === false ? "#ffd0cc" : "var(--text-value)" }}>
-                          {m.from}
+                          {m.from}{m.dir === "TX" && m.peer ? " → " + m.peer : ""}
                         </strong>
                         <span style={{ color: "var(--text-dim)" }}>{m.ts}</span>
                       </span>
@@ -3621,7 +3638,7 @@ export const CommsView: React.FC<Props> = ({
                         <span>{m.meta}</span>
                       </span>
                     </div>
-                    <div style={{ color: m.crcOk === false ? "#ffe2df" : "var(--text-value)", fontSize: 11.2 }}>
+                    <div className="comms-text" style={{ color: m.crcOk === false ? "#ffe2df" : "var(--text-value)", fontSize: 11.2 }}>
                       {m.text}
                     </div>
                   </div>
@@ -3629,29 +3646,39 @@ export const CommsView: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Composer Input Row */}
-            <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-              <input
-                className="input-field"
-                placeholder={`Transmit message to ${activePeer} (Fireball L4 ARQ simulator)…`}
+            {stagedRequest && <DispatchTransfer request={stagedRequest} peer={activePeer} draft={draft}
+              insert={v => { setDraft(v); setStreamTab("session"); setSentNotice(""); }} dismiss={() => onClearRequest?.()} />}
+            <div className="comms-composer">
+              <div>
+                <strong>To {activePeer}</strong>
+                <span>{prepared.rawBytes} B UTF-8</span>
+                {prepared.rawBytes > 0 && <span title="Simulated L4 compression at 4.07 kbps">
+                  Est. {prepared.estimatedBytes} B · {prepared.seconds.toFixed(2)} s
+                </span>}
+                {streamTab === "session" && !following
+                  ? <button className="chrome-btn" onClick={() => setFollowing(true)}>Latest ↓</button>
+                  : <span role="status">{sentNotice || "Enter to simulate · Shift+Enter for newline"}</span>}
+              </div>
+              <textarea className="input-field" rows={2}
+                aria-label={"Message to " + activePeer}
+                placeholder="Draft a message…"
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleSend()}
+                onChange={e => { setDraft(e.target.value); setSentNotice(""); }}
+                onKeyDown={e => {
+                  if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  e.preventDefault();
+                  if (!e.repeat) handleSend();
+                }}
               />
-              <button
-                className="btn-primary"
-                onClick={handleSend}
-                style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}
-              >
-                <Send size={11} />
-                SEND
+              <button className="btn-primary" disabled={!prepared.text} onClick={handleSend}>
+                <Send size={12} /> Simulate TX
               </button>
             </div>
           </div>
         </div>
 
         {/* Bottom Center: 16-QAM Constellation + HARQ/FEC Timeline */}
-        <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1.1fr", gap: 7, flex: 0.78, minHeight: 0, minWidth: 0 }}>
+        <div className="comms-plots" style={{ display: "grid", gridTemplateColumns: "0.9fr 1.1fr", gap: 7, flex: 0.78, minHeight: 0, minWidth: 0 }}>
           <div
             className="panel"
             style={{
@@ -3663,7 +3690,7 @@ export const CommsView: React.FC<Props> = ({
             }}
           >
             <div className="panel-head">
-              <span>16-QAM CONSTELLATION</span>
+              <span>16-QAM · SIM</span>
               <span
                 style={{
                   color: txBurstActive
@@ -3699,7 +3726,7 @@ export const CommsView: React.FC<Props> = ({
             }}
           >
             <div className="panel-head">
-              <span>HARQ &amp; LDPC FEC TIMELINE</span>
+              <span>HARQ · SIM</span>
               {txBurstActive ? (
                 <span className={`pill ${txBurstDir === "RX" ? "info" : "warn"}`}>
                   {txBurstDir === "RX" ? "▼" : "▲"} {txBurstLabel}
@@ -3755,7 +3782,7 @@ export const CommsView: React.FC<Props> = ({
                 })}
               </div>
               <div style={{ fontSize: 9.5, color: "var(--text-dim)", borderTop: "1px solid var(--border)", paddingTop: 3 }}>
-                TNC HOOKUP: <strong style={{ color: "var(--accent)" }}>127.0.0.1:8300</strong> (Fireball Phase 2)
+                TNC TARGET: <strong style={{ color: "var(--accent)" }}>127.0.0.1:8300</strong> (Fireball Phase 2)
               </div>
             </div>
           </div>
@@ -3768,7 +3795,7 @@ export const CommsView: React.FC<Props> = ({
           <div className="panel-head">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
               <Activity size={11} />
-              LINK PERFORMANCE &amp; PHY
+              SIMULATED LINK
             </span>
             <span className="pill info">SC-FDE</span>
           </div>
@@ -3780,16 +3807,16 @@ export const CommsView: React.FC<Props> = ({
             <div
               className="kv-row"
               style={{ alignItems: "center" }}
-              title={`Effective Rate (L4) = Raw PHY (4.07 kbps) × Codec Compression Ratio (${effRatio}x) = ${(4.07 * effRatio).toFixed(1)} kbps`}
+              title={effRatio ? `Effective Rate (L4) = Raw PHY (4.07 kbps) × Codec Compression Ratio (${effRatio}x) = ${effRatio ? (4.07 * effRatio).toFixed(1) + " kbps" : "—"}` : "Awaiting bundle"}
             >
               <span className="kv-label" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                 <span>Effective Rate (L4)</span>
                 <span style={{ fontSize: 8.5, color: "var(--text-mute)" }}>
-                  = 4.07k × {effRatio}x ratio
+                  4.07k × estimated ratio
                 </span>
               </span>
               <span className="kv-val" style={{ color: "var(--ok)" }}>
-                {(4.07 * effRatio).toFixed(1)} kbps
+                {effRatio ? (4.07 * effRatio).toFixed(1) + " kbps" : "—"}
               </span>
             </div>
             <div className="kv-row">
@@ -3799,21 +3826,21 @@ export const CommsView: React.FC<Props> = ({
             <div className="kv-row">
               <span className="kv-label">Block Error Rate</span>
               <span className="kv-val" style={{ color: linkStats.errCount > 0 ? "var(--warn)" : "var(--ok)" }}>
-                {linkStats.errCount > 0
+                {linkStats.blerPct == null ? "No samples" : linkStats.errCount > 0
                   ? `✕ ${linkStats.blerPct.toFixed(1)}% (${linkStats.errCount} caught)`
                   : "✓ 0.00% (CRC-32)"}
               </span>
             </div>
             <div className="kv-row">
               <span className="kv-label">QRN Denoiser</span>
-              <span className="kv-val" style={{ color: "var(--accent)" }}>CNN-4ms [ACTIVE]</span>
+              <span className="kv-val" style={{ color: "var(--accent)" }}>CNN-4ms [SIM]</span>
             </div>
           </div>
         </div>
 
         <div className="panel" style={{ flex: 1.05 }}>
           <div className="panel-head">
-            <span>AI &amp; BINARY CODEC METRICS</span>
+            <span>DASHBOARD CODEC</span>
             <button
               className="bracket-btn"
               style={{ fontSize: 9, padding: "0 5px", color: "var(--warn)", borderColor: "var(--warn)" }}
@@ -3850,19 +3877,7 @@ export const CommsView: React.FC<Props> = ({
             <div className="kv-row">
               <span className="kv-label">WX_V2 CRC-32</span>
               <span className="kv-val" style={{ fontSize: 10.5 }}>
-                {wxV2State.status === "verified" ? (
-                  <span style={{ color: "var(--ok)", display: "inline-flex", alignItems: "center", gap: 3 }}>
-                    <CheckCircle2 size={10} /> 0x{wxV2State.decoded?.crc32_hex.toUpperCase()}
-                  </span>
-                ) : wxV2State.status === "rejected" ? (
-                  <span style={{ color: "var(--err)", display: "inline-flex", alignItems: "center", gap: 3 }}>
-                    <ShieldAlert size={10} /> REJECTED
-                  </span>
-                ) : v2Info ? (
-                  `0x${v2Info.crc32_hex.toUpperCase()}`
-                ) : (
-                  "—"
-                )}
+                {v2Info ? `0x${v2Info.crc32_hex.toUpperCase()}` : "—"}
               </span>
             </div>
           </div>
@@ -3929,7 +3944,7 @@ export const CommsView: React.FC<Props> = ({
             <div className="kv-row">
               <span className="kv-label">CPU / RSS</span>
               <span className="kv-val" style={{ fontSize: 10.5 }}>
-                {dashboard?.system.cpu_pct ?? 0}% · {dashboard?.system.mem_mb ?? 0} MB
+                {dashboard?.system.cpu_pct ?? "—"}% · {dashboard?.system.mem_mb ?? "—"} MB
               </span>
             </div>
             <div className="kv-row">
