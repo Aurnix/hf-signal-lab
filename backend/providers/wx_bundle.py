@@ -956,6 +956,27 @@ def decode_wx_grid_v2(wire: bytes | str) -> dict[str, Any]:
     }
 
 
+def _export_inputs(weather: dict, space_wx: dict) -> tuple[dict, dict]:
+    """Strip expired contributions without mutating the last-known display values."""
+    weather, space_wx = dict(weather), dict(space_wx)
+    for key, fields in {
+        "surface": ("current",), "aviation": ("metar",),
+        "forecast": ("grid_48h", "hourly"), "alerts": ("alerts",),
+    }.items():
+        if weather.get("health", {}).get(key, {}).get("state", "fresh") != "fresh":
+            for field in fields:
+                weather.pop(field, None)
+    for key, fields in {
+        "sfi": ("sfi", "propagation"), "kp": ("kp", "a_index", "propagation"),
+        "xray": ("xray_class", "propagation"), "wind": ("solar_wind_kms",),
+        "mag": ("imf_bz_nt",), "sunspots": ("sunspots",),
+    }.items():
+        if space_wx.get("health", {}).get(key, {}).get("state", "fresh") != "fresh":
+            for field in fields:
+                space_wx.pop(field, None)
+    return weather, space_wx
+
+
 def build_wx_bundle(
     weather: dict[str, Any],
     space_wx: dict[str, Any],
@@ -963,6 +984,7 @@ def build_wx_bundle(
     marine: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serialize live telemetry into the compact OpenX6X00/Fireball wire schema + real codec metrics."""
+    weather, space_wx = _export_inputs(weather, space_wx)
     loc = weather.get("location") or {}
     cur = weather.get("current") or {}
     metar = weather.get("metar") or {}
@@ -1022,7 +1044,7 @@ def build_wx_bundle(
         ],
     }
 
-    if synoptic:
+    if synoptic and synoptic.get("grid_state", "fresh") == "fresh":
         bundle["syn"] = {
             "hl": [[c["type"], c["lat"], c["lon"], c["hpa"]] for c in (synoptic.get("centers") or [])[:4]],
             "pr": [
@@ -1043,7 +1065,9 @@ def build_wx_bundle(
 
     v2_binary: dict[str, Any] | None = None
     try:
-        v2_binary = encode_wx_grid_v2(weather, space_wx, synoptic, marine=marine)
+        if (weather.get("health") or {}).get("surface", {}).get("state", "fresh") == "fresh":
+            grid = synoptic if (synoptic or {}).get("grid_state", "fresh") == "fresh" else None
+            v2_binary = encode_wx_grid_v2(weather, space_wx, grid, marine=marine)
     except Exception:
         v2_binary = None
 
@@ -1065,45 +1089,49 @@ def build_wx_bundle(
 
 def generate_wx_bulletins(weather: dict[str, Any], space_wx: dict[str, Any]) -> list[dict[str, Any]]:
     """Build real weather bulletins for the Comms Terminal Winlink/Mailbox folder."""
+    weather, space_wx = _export_inputs(weather, space_wx)
     loc = weather.get("location") or {}
     cur = weather.get("current") or {}
     metar = weather.get("metar") or {}
     alerts = weather.get("alerts") or []
     prop = space_wx.get("propagation") or {}
 
-    bulletins: list[dict[str, Any]] = [
-        {
-            "id": "wx-obs-now",
-            "title": f"SURFACE OBS — {loc.get('name', 'QTH')} ({loc.get('grid', '')})",
-            "timestamp": weather.get("fetched_at"),
-            "from": metar.get("icao") or "OPEN-METEO",
-            "body": (
-                f"STATION: {loc.get('name')} [{loc.get('grid')}]\n"
-                f"TEMP/DP: {cur.get('temp_f')}F / {cur.get('dewp_f')}F ({cur.get('temp_c')}C / {cur.get('dewp_c')}C)\n"
-                f"BARO:    {cur.get('baro_hpa')} hPa ({cur.get('baro_trend_3h')} /3h {cur.get('baro_trend_arrow')})\n"
-                f"WIND:    {cur.get('wind_dir_card')} {cur.get('wind_kt')} kt"
-                + (f" G{cur.get('gust_kt')} kt" if cur.get("gust_kt") else "")
-                + f"\nSKY/VIS: {cur.get('condition')} | {cur.get('cloud_cover_str')} | VIS {cur.get('visibility_sm')} sm [{cur.get('flight_cat')}]\n"
-                + (f"\nRAW METAR:\n{metar.get('raw_metar')}" if metar.get("raw_metar") else "")
-                + (f"\n\nRAW TAF:\n{metar.get('raw_taf')}" if metar.get("raw_taf") else "")
-            ),
-        },
-        {
-            "id": "swx-hf-prop",
-            "title": f"SWPC HF PROPAGATION — SFI {space_wx.get('sfi')} / Kp {space_wx.get('kp')}",
-            "timestamp": space_wx.get("fetched_at"),
-            "from": "NOAA-SWPC",
-            "body": (
-                f"SOLAR FLUX (10.7cm): {space_wx.get('sfi')}  SUNSPOTS: {space_wx.get('sunspots')}\n"
-                f"GEOMAGNETIC: Kp {space_wx.get('kp')}  A-INDEX: {space_wx.get('a_index')}  X-RAY: {space_wx.get('xray_class')} ({space_wx.get('xray_state')})\n"
-                f"SOLAR WIND:  {space_wx.get('solar_wind_kms') or 'N/A'} km/s  IMF Bz: {space_wx.get('imf_bz_nt') if space_wx.get('imf_bz_nt') is not None else 'N/A'} nT\n"
-                f"EST MUF(3000): {prop.get('muf_mhz')} MHz  (foF2 {prop.get('fof2_mhz')} MHz)\n"
-                "BANDS: "
-                + " | ".join(f"{b['band']}:{b['now']}" for b in (prop.get("bands") or []) if b["band"] in ("80m", "40m", "30m", "20m", "15m", "10m"))
-            ),
-        },
-    ]
+    bulletins: list[dict[str, Any]] = []
+    def fmt(value: Any, suffix: str = "") -> str:
+        return f"{value}{suffix}" if value is not None else "—"
 
+    health = weather.get("health", {})
+    surface = health.get("surface", {})
+    if surface.get("state", "fresh") == "fresh" and any(
+        cur.get(k) is not None for k in ("temp_c", "baro_hpa", "wind_kt", "visibility_sm")
+    ):
+        lines = [
+            f"STATION: {loc.get('name', 'QTH')} [{loc.get('grid', '—')}]",
+            f"TEMP/DP: {fmt(cur.get('temp_c'), 'C')} / {fmt(cur.get('dewp_c'), 'C')}",
+            f"BARO:    {fmt(cur.get('baro_hpa'), ' hPa')} ({fmt(cur.get('baro_trend_3h'))} /3h)",
+            f"WIND:    {cur.get('wind_dir_card') or '—'} {fmt(cur.get('wind_kt'), ' kt')}"
+            + (f" G{cur['gust_kt']} kt" if cur.get("gust_kt") is not None else ""),
+            f"SKY/VIS: {cur.get('condition') or 'Unknown'} | {cur.get('cloud_cover_str') or '—'}"
+            f" | VIS {fmt(cur.get('visibility_sm'), ' sm')} [{cur.get('flight_cat') or 'UNK'}]",
+        ]
+        for field, name in (("raw_metar", "METAR"), ("raw_taf", "TAF")):
+            if metar.get(field):
+                lines.append(f"RAW {name}:\n{metar[field]}")
+        bulletins.append({"id": "wx-obs-now", "title": f"SURFACE OBS — {loc.get('name', 'QTH')}",
+                          "timestamp": weather.get("fetched_at"), "from": surface.get("origin", "HF-RX"),
+                          "body": "\n".join(lines)})
+    if prop.get("bands") and space_wx.get("sfi") is not None and space_wx.get("kp") is not None:
+        lines = [
+            f"SOLAR FLUX: {space_wx['sfi']}  SUNSPOTS: {fmt(space_wx.get('sunspots'))}",
+            f"Kp: {space_wx['kp']}  A-INDEX: {fmt(space_wx.get('a_index'))}  X-RAY: {space_wx.get('xray_class') or '—'}",
+            f"SOLAR WIND: {fmt(space_wx.get('solar_wind_kms'), ' km/s')}  IMF Bz: {fmt(space_wx.get('imf_bz_nt'), ' nT')}",
+            f"EST MUF(3000): {fmt(prop.get('muf_mhz'), ' MHz')}",
+            "BANDS: " + " | ".join(f"{b['band']}:{b['now']}" for b in prop["bands"]),
+        ]
+        bulletins.append({"id": "swx-hf-prop", "title": f"HF PROPAGATION — SFI {space_wx['sfi']} / Kp {space_wx['kp']}",
+                          "timestamp": space_wx.get("fetched_at"), "from": "NOAA-SWPC", "body": "\n".join(lines)})
+    if health.get("alerts", {}).get("state") == "stale":
+        return bulletins
     for idx, a in enumerate(alerts[:3]):
         bulletins.append(
             {

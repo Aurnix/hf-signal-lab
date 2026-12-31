@@ -367,7 +367,13 @@ def compute_marine_safety(
             level = max(level, 1)
             reasons.append(f"Active advisory: {event or headline or 'Marine Advisory'}")
 
-    if level == 2:
+    if level < 2 and (wind is None or wave is None or alerts is None):
+        rating, tone = "INSUFFICIENT DATA", "warn"
+        summary = "Wave, wind and current advisory coverage are required."
+        reasons.extend(label for value, label in (
+            (wave, "Wave height unavailable"), (wind, "Wind unavailable"), (alerts, "Alert status unknown")
+        ) if value is None)
+    elif level == 2:
         rating, tone = "NO-GO", "err"
         summary = "Hazardous marine conditions — avoid small-craft/dive ops."
     elif level == 1:
@@ -811,7 +817,7 @@ def _slice_hourly_48h(om: dict[str, Any] | None) -> list[dict[str, Any]]:
 async def get_marine_conditions(
     lat: float,
     lon: float,
-    wind_kt: float = 0.0,
+    wind_kt: float | None = None,
     gust_kt: float | None = None,
     alerts: list[dict[str, Any]] | None = None,
     client: httpx.AsyncClient | None = None,
@@ -867,7 +873,7 @@ async def get_marine_conditions(
 
     eff_wind = _finite(wind_kt)
     eff_gust = _finite(gust_kt)
-    if (eff_wind is None or eff_wind == 0.0) and buoy_close and nearest_buoy["wind_kt"] is not None:
+    if eff_wind is None and buoy_close and nearest_buoy["wind_kt"] is not None:
         eff_wind = nearest_buoy["wind_kt"]
         if eff_gust is None:
             eff_gust = nearest_buoy["gust_kt"]

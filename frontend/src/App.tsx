@@ -1,3 +1,4 @@
+import { effectiveState, feedRows, feedSummary, packetLabel } from "./feeds";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { CommsView } from "./components/CommsView";
@@ -89,7 +90,13 @@ export default function App() {
   const [activeStation, setActiveStation] = useState<HFStation | null>(null);
   const [contacts, setContacts] = useState<CommsContact[]>([]);
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
-  const [activeHfRxId, setActiveHfRxId] = useState<string | null>(null);
+  const activeHfRxId = dashboard?.hf_rx_meta?.packet_id ?? null;
+  const [syncFailed, setSyncFailed] = useState(false);
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    const id = window.setInterval(() => setClock(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -161,7 +168,7 @@ export default function App() {
   configRef.current = config;
 
   const loadDashboard = useCallback(
-    async (locationId?: string, opts?: { notify?: boolean }) => {
+    async (locationId?: string, opts?: { notify?: boolean; requireLive?: boolean }) => {
       const reqId = ++dashboardReqIdRef.current;
       dashboardAbortRef.current?.abort();
       const controller = new AbortController();
@@ -183,17 +190,21 @@ export default function App() {
         }
         const data = (await resp.json()) as DashboardPayload;
         if (reqId !== dashboardReqIdRef.current) return;
-        if (!data.hf_rx_meta?.active) {
-          setActiveHfRxId(null);
+        const label = feedSummary(data);
+        if (opts?.requireLive && (data.hf_rx_meta?.active || effectiveState(data.weather.health?.surface) !== "fresh")) {
+          pushToast("Internet surface data unavailable. Keeping the selected packet.", "warn");
+          return;
         }
+        setSyncFailed(false);
         setDashboard(data);
         setError(null);
         if (opts?.notify) {
           const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
-          pushToast(`Feeds synced (${elapsedMs} ms)`, "ok");
+          pushToast(`${label} · ${data.location.name} (${elapsedMs} ms)`, label === "LIVE" ? "ok" : "warn");
         }
       } catch (e) {
         if (reqId !== dashboardReqIdRef.current || isAbortError(e)) return;
+        setSyncFailed(true);
         setError(String(e));
         if (opts?.notify) {
           pushToast("Feed sync failed", "err");
@@ -213,7 +224,7 @@ export default function App() {
       dashboardAbortRef.current?.abort();
       setLoading(false);
       setDashboard(dash);
-      setActiveHfRxId(dash.hf_rx_meta?.packet_id ?? null);
+      setSyncFailed(false);
       setMode("weather");
       setError(null);
       setShowOffline(false);
@@ -245,14 +256,10 @@ export default function App() {
   );
 
   const handleExitHfRx = useCallback(() => {
-    setActiveHfRxId(null);
     setShowOffline(false);
     const locId = activeLocationRef.current?.id;
-    if (locId) {
-      void loadDashboard(locId, { notify: false });
-    }
-    pushToast("Returned to Live Internet Feeds", "info");
-  }, [loadDashboard, pushToast]);
+    if (locId) void loadDashboard(locId, { notify: true, requireLive: true });
+  }, [loadDashboard]);
 
   const handlePackRouteWx = useCallback(
     async (
@@ -350,7 +357,7 @@ export default function App() {
     }
   }, [loadDashboard]);
 
-  // Initial bootstrap + auto-refresh every 5 minutes (paused during Off-Grid HF-RX mode)
+  // Initial bootstrap + auto-refresh on product expiry (paused during Off-Grid HF-RX mode)
   useEffect(() => {
     let cancelled = false;
     void runBootstrap(() => cancelled);
@@ -361,12 +368,16 @@ export default function App() {
 
   const activeLocId = activeLocation?.id ?? null;
   useEffect(() => {
-    if (!activeLocId || activeHfRxId !== null) return;
-    const id = window.setInterval(() => {
-      void loadDashboard(activeLocId);
-    }, 300_000);
-    return () => window.clearInterval(id);
-  }, [activeLocId, activeHfRxId, loadDashboard]);
+    if (!activeLocId || activeHfRxId !== null || loading) return;
+    // A cached response may expire well before the next five-minute poll.
+    const now = Date.now();
+    const remaining = dashboard ? feedRows(dashboard).map(([, h]) =>
+      effectiveState(h, now) === "fresh" ? Date.parse(h.expires_at!) - now + 1000 : 300_000
+    ) : [];
+    const delay = Math.max(15_000, Math.min(syncFailed ? 60_000 : 300_000, ...remaining));
+    const id = window.setTimeout(() => void loadDashboard(activeLocId), delay);
+    return () => window.clearTimeout(id);
+  }, [activeLocId, activeHfRxId, loadDashboard, dashboard, loading, syncFailed]);
 
   const handleSelectTheme = useCallback(
     async (themeId: string) => {
@@ -417,7 +428,7 @@ export default function App() {
         MODEL_LABELS[res.config.forecast_model] ?? res.config.forecast_model.toUpperCase();
       pushToast(`Forecast model → ${label}`, "info");
       const locId = activeLocationRef.current?.id;
-      if (locId) await loadDashboard(locId);
+      if (locId && !activeHfRxId) await loadDashboard(locId);
     } catch (e) {
       if (reqId !== modelReqIdRef.current) return;
       setError(String(e));
@@ -499,7 +510,7 @@ export default function App() {
     setConfig((prev) => (prev ? { ...prev, pws: res.config.pws } : res.config));
     pushToast(`PWS saved: ${res.config.pws.station_name || res.config.pws.mode}`, "ok");
     const locId = activeLocationRef.current?.id;
-    if (locId) await loadDashboard(locId);
+    if (locId && !activeHfRxId) await loadDashboard(locId);
   };
 
   const closeAllModals = useCallback(() => {
@@ -517,6 +528,7 @@ export default function App() {
   // Global keyboard shortcuts (paused whenever any modal is open except Escape / O toggle)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]") || e.defaultPrevented) return;
       if (e.key === "Escape") {
         if (anyModalOpen) {
           e.preventDefault();
@@ -555,6 +567,10 @@ export default function App() {
         setMode("dispatch");
       } else if (k === "r") {
         e.preventDefault();
+        if (activeHfRxId) {
+          setShowOffline(true);
+          return;
+        }
         const locId = activeLocationRef.current?.id;
         if (locId) void loadDashboard(locId, { notify: true });
       } else if (k === "l") {
@@ -584,6 +600,7 @@ export default function App() {
   }, [
     activeTheme,
     anyModalOpen,
+    activeHfRxId,
     closeAllModals,
     handleSelectTheme,
     inspect,
@@ -619,19 +636,23 @@ export default function App() {
     );
   }
 
+  const viewing = dashboard?.location ?? activeLocation;
+  const summary = feedSummary(dashboard, syncFailed, clock);
+  const refresh = () => activeHfRxId ? setShowOffline(true) : void loadDashboard(activeLocation.id, { notify: true });
   return (
     <div className="app-shell">
       <HeaderBar
         mode={mode}
         setMode={setMode}
         config={config}
-        activeLocation={activeLocation}
+        activeLocation={viewing}
         activeStation={activeStation}
         themes={themes}
         activeTheme={activeTheme}
         dashboard={dashboard}
         loading={loading}
-        onRefresh={() => void loadDashboard(activeLocation.id, { notify: true })}
+        failed={syncFailed}
+        onRefresh={refresh}
         onSelectTheme={handleSelectTheme}
         onSelectUnits={handleSelectUnits}
         onOpenLocations={() => setShowLocations(true)}
@@ -698,7 +719,7 @@ export default function App() {
                   flexShrink: 0,
                 }}
               />
-              OFF-GRID HF-RX
+              {packetLabel(dashboard.hf_rx_meta)}
             </span>
             <span style={{ whiteSpace: "nowrap" }}>
               FROM{" "}
@@ -769,7 +790,7 @@ export default function App() {
           <div className="error-banner-actions">
             <button
               className="error-banner-btn"
-              onClick={() => void loadDashboard(activeLocation.id, { notify: true })}
+              onClick={activeHfRxId ? handleExitHfRx : refresh}
               disabled={loading}
             >
               [RETRY]
@@ -790,7 +811,7 @@ export default function App() {
         {mode === "weather" && (
           <WeatherView
             config={config}
-            activeLocation={activeLocation}
+            activeLocation={viewing}
             activeStation={activeStation}
             stations={stations}
             dashboard={dashboard}
@@ -815,7 +836,7 @@ export default function App() {
         {mode === "comms" && (
           <CommsView
             config={config}
-            location={activeLocation}
+            location={viewing}
             contacts={contacts}
             dashboard={dashboard}
             onInspectPayload={(title, content) => setInspect({ title, content })}
@@ -824,7 +845,7 @@ export default function App() {
         )}
 
         {mode === "space" && (
-          <SpaceWeatherView location={activeLocation} dashboard={dashboard} />
+          <SpaceWeatherView location={viewing} dashboard={dashboard} />
         )}
 
         {mode === "dispatch" && (
@@ -846,25 +867,12 @@ export default function App() {
       <div className="status-bar">
         <div style={{ display: "flex", gap: 14 }}>
           <span>
-            STATUS:{" "}
-            <strong
-              style={{
-                color: loading
-                  ? "var(--warn)"
-                  : dashboard?.hf_rx_meta?.active
-                  ? "var(--warn)"
-                  : "var(--ok)",
-              }}
-            >
-              {loading
-                ? "SYNCING FEEDS"
-                : dashboard?.hf_rx_meta?.active
-                ? "OFF-GRID HF-RX"
-                : "LIVE NOMINAL"}
+            STATUS <strong style={{color: summary === "LIVE" ? "var(--ok)" : "var(--warn)"}}>
+              {loading ? "SYNCING" : summary}
             </strong>
           </span>
           <span>
-            QTH: <strong style={{ color: "var(--text-soft)" }}>{activeLocation.name}</strong> ({activeLocation.grid})
+            HOME <strong style={{ color: "var(--text-soft)" }}>{activeLocation.name}</strong> ({activeLocation.grid})
           </span>
           <span>
             PWS:{" "}
@@ -878,7 +886,7 @@ export default function App() {
             CPU: {dashboard?.system.cpu_pct ?? 0}% · RAM: {dashboard?.system.mem_mb ?? 0} MB
           </span>
           <span>RADIO: SIM (PHASE 2 RIGCTLD)</span>
-          <span>OPENX6X00 THEME ENGINE</span>
+          <span>{viewing.id !== activeLocation.id ? `VIEW ${viewing.grid}` : activeTheme.name}</span>
         </div>
       </div>
 
@@ -935,7 +943,7 @@ export default function App() {
               pushToast("PWS reading cleared", "info");
             }
             const locId = activeLocationRef.current?.id || activeLocation.id;
-            await loadDashboard(locId);
+            if (!activeHfRxId) await loadDashboard(locId);
           }}
         />
       )}

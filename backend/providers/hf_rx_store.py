@@ -94,8 +94,8 @@ _OFFSET_RE = re.compile(r"^\+?\s*(\d{1,3})\s*h?$", re.IGNORECASE)
 
 def _condition_from_abbr(abbr: str | None) -> tuple[str, int]:
     key = (abbr or "").strip().upper()
-    if not key:
-        return ("Unknown", 0)
+    if not key or key == "UNK":
+        return ("Unknown", -1)
     if key in _COND_ABBR_MAP:
         return _COND_ABBR_MAP[key]
     if "TS" in key:
@@ -247,10 +247,11 @@ def _build_summary(decoded: dict[str, Any]) -> dict[str, Any]:
 def ingest_wx_packet(
     wire_b64: str,
     from_callsign: str = "HF-PEER",
-    freq_hz: int = 7074000,
+    freq_hz: int | None = None,
     mode: str = "FIREBALL MCS 6",
-    snr_db: float = 11.5,
+    snr_db: float | None = None,
     station_name: str | None = None,
+    origin: str = "import",
 ) -> dict[str, Any]:
     """CRC-verify, decode, deduplicate, and persist a received `wx_grid_v2` HF packet."""
     clean_b64 = wire_b64.strip() if isinstance(wire_b64, str) else ""
@@ -271,6 +272,7 @@ def ingest_wx_packet(
                 idx
                 for idx, p in enumerate(packets)
                 if str(p.get("from_callsign") or "").upper() == callsign
+                and p.get("origin", "legacy") == origin
                 and str(p.get("crc32_hex") or "").upper() == crc32_hex
             ),
             None,
@@ -292,9 +294,10 @@ def ingest_wx_packet(
             "from_callsign": callsign,
             "station_name": name,
             "received_at": now_iso,
-            "freq_hz": int(freq_hz),
+            "origin": origin,
+            "freq_hz": freq_hz,
             "mode": str(mode),
-            "snr_db": round(float(snr_db), 1),
+            "snr_db": round(float(snr_db), 1) if snr_db is not None else None,
             "wire_b64": clean_b64,
             "wire_bytes": int(decoded["wire_bytes"]),
             "raw_bytes": int(decoded["raw_bytes"]),
@@ -376,22 +379,22 @@ def get_rx_map_pins() -> list[dict[str, Any]]:
 
 
 def _lerp_opt(a: float | None, b: float | None, t: float) -> float | None:
-    if a is None and b is None:
-        return None
-    if a is None:
-        return b
-    if b is None:
+    if t == 0:
         return a
+    if t == 1:
+        return b
+    if a is None or b is None:
+        return None
     return a + (b - a) * t
 
 
 def _lerp_angle_deg(a: float | None, b: float | None, t: float) -> float | None:
-    if a is None and b is None:
+    if t == 0:
+        return a
+    if t == 1:
+        return b
+    if a is None or b is None:
         return None
-    if a is None:
-        return round(b % 360.0, 0)  # type: ignore[operator]
-    if b is None:
-        return round(a % 360.0, 0)
     delta = ((b - a + 540.0) % 360.0) - 180.0
     return round((a + delta * t) % 360.0, 0)
 
@@ -423,20 +426,20 @@ def _reconstruct_hourly_and_grid48(
     base_dewp = cur.get("dewp_c")
     base_rh = cur.get("rh")
     base_baro = cur.get("baro_hpa")
-    base_wind = cur.get("wind_kt") if cur.get("wind_kt") is not None else 0.0
+    base_wind = cur.get("wind_kt")
     base_gust = cur.get("gust_kt")
     base_wdir = cur.get("wind_dir_deg")
-    base_pop = int(cur.get("precip_prob") or 0)
+    base_pop = cur.get("precip_prob")
     base_vis = cur.get("visibility_sm")
-    base_abbr = str(cur.get("condition_abbr") or "CLR")
+    base_abbr = str(cur.get("condition_abbr") or "UNK")
 
     anchors_by_h: dict[int, dict[str, Any]] = {
         0: {
             "offset_h": 0,
             "temp_c": float(base_temp) if isinstance(base_temp, (int, float)) else None,
-            "wind_kt": float(base_wind) if isinstance(base_wind, (int, float)) else 0.0,
+            "wind_kt": float(base_wind) if isinstance(base_wind, (int, float)) else None,
             "wind_dir_deg": float(base_wdir) if isinstance(base_wdir, (int, float)) else None,
-            "precip_prob": float(base_pop),
+            "precip_prob": float(base_pop) if base_pop is not None else None,
             "condition_abbr": base_abbr,
         }
     }
@@ -452,7 +455,7 @@ def _reconstruct_hourly_and_grid48(
         else:
             slot_deg = _card_to_deg(slot_card)
         slot_pop = slot.get("precip_prob")
-        slot_abbr = str(slot.get("condition_abbr") or base_abbr)
+        slot_abbr = str(slot.get("condition_abbr") or "UNK")
         slot_cond, _ = _condition_from_abbr(slot_abbr)
         slot_dt = base_dt + timedelta(hours=off_h)
         wkt_val = float(slot_wind) if isinstance(slot_wind, (int, float)) else None
@@ -475,7 +478,7 @@ def _reconstruct_hourly_and_grid48(
                 "wind_dir_card": slot_card or (compass_dir(slot_deg) if slot_deg is not None else "VRB"),
                 "wind_kt": round(wkt_val, 1) if wkt_val is not None else None,
                 "wind_kmh": round(wkt_val * 1.852, 1) if wkt_val is not None else None,
-                "precip_prob": int(round(float(slot_pop))) if isinstance(slot_pop, (int, float)) else 0,
+                "precip_prob": int(round(float(slot_pop))) if isinstance(slot_pop, (int, float)) else None,
                 "condition_abbr": slot_abbr,
                 "condition": slot_cond,
             }
@@ -503,16 +506,16 @@ def _reconstruct_hourly_and_grid48(
         tc_raw = _lerp_opt(a0["temp_c"], a1["temp_c"], frac)
         tc = round(tc_raw, 1) if tc_raw is not None else None
         wk_raw = _lerp_opt(a0["wind_kt"], a1["wind_kt"], frac)
-        wk = round(max(0.0, wk_raw), 1) if wk_raw is not None else 0.0
+        wk = round(max(0.0, wk_raw), 1) if wk_raw is not None else None
         wd = _lerp_angle_deg(a0["wind_dir_deg"], a1["wind_dir_deg"], frac)
         pop_raw = _lerp_opt(a0["precip_prob"], a1["precip_prob"], frac)
-        pop = int(round(max(0.0, min(100.0, pop_raw or 0.0))))
+        pop = int(round(max(0.0, min(100.0, pop_raw)))) if pop_raw is not None else None
         cond_abbr = a0["condition_abbr"] if frac < 0.5 else a1["condition_abbr"]
         cond_label, wcode = _condition_from_abbr(cond_abbr)
         step_dt = base_dt + timedelta(hours=h)
 
         # Keep dewpoint / gust grounded at t=0 without inventing unobserved swings
-        dewp_c = round(float(base_dewp), 1) if isinstance(base_dewp, (int, float)) else None
+        dewp_c = round(float(base_dewp), 1) if h == 0 and isinstance(base_dewp, (int, float)) else None
         gust_kt = round(float(base_gust), 1) if (h == 0 and isinstance(base_gust, (int, float))) else None
 
         hourly.append(
@@ -523,20 +526,20 @@ def _reconstruct_hourly_and_grid48(
                 "temp_f": c_to_f(tc),
                 "dewp_c": dewp_c,
                 "dewp_f": c_to_f(dewp_c),
-                "humidity": base_rh,
+                "humidity": base_rh if h == 0 else None,
                 "precip_prob": pop,
-                "precip_mm": 0.0,
-                "snowfall_cm": 0.0,
-                "pressure_hpa": round(float(base_baro), 1) if isinstance(base_baro, (int, float)) else None,
-                "cloud_cover": _cloud_cover_from_abbr(cond_abbr),
-                "visibility_sm": base_vis,
-                "wind_kmh": round(wk * 1.852, 1),
+                "precip_mm": None,
+                "snowfall_cm": None,
+                "pressure_hpa": round(float(base_baro), 1) if h == 0 and isinstance(base_baro, (int, float)) else None,
+                "cloud_cover": None,
+                "visibility_sm": base_vis if h == 0 else None,
+                "wind_kmh": round(wk * 1.852, 1) if wk is not None else None,
                 "wind_kt": wk,
                 "gust_kmh": round(gust_kt * 1.852, 1) if gust_kt is not None else None,
                 "gust_kt": gust_kt,
                 "wind_dir_deg": wd,
                 "wind_dir_card": compass_dir(wd) if wd is not None else "VRB",
-                "uv_index": 0.0,
+                "uv_index": None,
                 "weather_code": wcode,
                 "condition": cond_label,
                 "condition_abbr": cond_abbr,
@@ -684,109 +687,47 @@ def _reconstruct_space_weather(
     muf_dec = swx_dec.get("muf_mhz")
     raw_bands = swx_dec.get("bands") if isinstance(swx_dec.get("bands"), dict) else {}
 
-    sfi_f = float(sfi_val) if isinstance(sfi_val, (int, float)) else 0.0
-    kp_f = float(kp_val) if isinstance(kp_val, (int, float)) else 0.0
-    sfi_model = sfi_f if sfi_f > 0 else 100.0
-    a_index = int(a_val) if isinstance(a_val, (int, float)) else 0
+    # WX2 contains no observed X-ray series. Only show the transmitted band
+    # mask. Reconstruct the MUF curve only when both model inputs exist.
+    from . import space_weather as sw_mod
 
-    g_code, g_text = _kp_to_g_scale(kp_f)
-    scales = {
-        "R": "R0",
-        "S": "S0",
-        "G": g_code,
-        "R_text": "none",
-        "S_text": "none",
-        "G_text": g_text,
-    }
-
+    ready = sfi_val is not None and kp_val is not None
     el_now = solar_elevation_deg(lat, lon, base_dt)
     is_day = el_now > -4.0
     is_grayline = -8.0 <= el_now <= 8.0
-
-    # Reuse space_weather._estimate_fof2_muf & propagation helpers when importable
-    muf_24h: list[dict[str, Any]] = []
-    prop_base: dict[str, Any] | None = None
-    storm_alerts: list[dict[str, str]] = []
-    vhf_status: dict[str, str] | None = None
-    fof2_now = 0.0
-    muf_calc = 0.0
-    try:
-        from . import space_weather as sw_mod
-
-        fof2_raw, muf_calc = sw_mod._estimate_fof2_muf(sfi=sfi_model, kp=kp_f, el_deg=el_now)
-        fof2_now = round(fof2_raw, 1)
-        for offset_h in range(24):
-            dt_step = base_dt + timedelta(hours=offset_h)
-            el_step = solar_elevation_deg(lat, lon, dt_step)
-            fof2_s, muf_s = sw_mod._estimate_fof2_muf(sfi=sfi_model, kp=kp_f, el_deg=el_step)
-            muf_24h.append(
-                {
-                    "offset_h": offset_h,
-                    "utc_hour": dt_step.hour,
-                    "solar_el_deg": round(el_step, 1),
-                    "fof2_mhz": round(fof2_s, 1),
-                    "muf_mhz": muf_s,
-                }
-            )
-        prop_base = sw_mod._compute_hf_propagation(
-            sfi=sfi_model, kp=kp_f, xray_flux=1.0e-6, lat=lat, lon=lon
-        )
-        storm_alerts = sw_mod._build_storm_alerts(
-            kp=kp_f,
-            a_index=a_index,
-            bz_nt=None,
-            xray_flux=None,
-            xray_class="—",
-            wind_kms=None,
-            scales=scales,
-        )
-        vhf_status = sw_mod._compute_vhf_status(
-            kp=kp_f, bz_nt=None, sfi=sfi_model, lat=lat, now=base_dt
-        )
-    except Exception:
-        prop_base = None
-
-    muf_mhz = float(muf_dec) if isinstance(muf_dec, (int, float)) else muf_calc
-    if fof2_now <= 0.0 and muf_mhz > 0.0:
-        fof2_now = round(muf_mhz / 2.95, 1)
-
-    bands_out: list[dict[str, Any]] = []
-    if prop_base and isinstance(prop_base.get("bands"), list):
-        for b in prop_base["bands"]:
-            name = b["band"]
-            dec_status = str(raw_bands.get(name) or "").strip().upper()
-            if dec_status and dec_status != "UNK":
-                tone = _BAND_TONE.get(dec_status, b["tone"])
-                bands_out.append({**b, "now": dec_status, "tone": tone})
-            else:
-                bands_out.append(dict(b))
-    else:
-        for name, mhz in _BAND_FREQS_MHZ.items():
-            status = str(raw_bands.get(name) or "UNK").strip().upper()
-            tone = _BAND_TONE.get(status, "warn")
-            bands_out.append(
-                {
-                    "band": name,
-                    "freq_mhz": mhz,
-                    "now": status,
-                    "tone": tone,
-                    "day": status,
-                    "day_tone": tone,
-                    "night": status,
-                    "night_tone": tone,
-                }
-            )
-
-    kp_history = [{"time": fetched_at, "kp": round(kp_f, 2), "a": a_index}] if kp_val is not None else []
+    g_code, g_text = _kp_to_g_scale(kp_val) if kp_val is not None else ("G—", "unknown")
+    scales = {"R": "R—", "S": "S—", "G": g_code,
+              "R_text": "unknown", "S_text": "unknown", "G_text": g_text}
+    muf_24h = []
+    fof2_now = None
+    muf_mhz = muf_dec
+    vhf_status = None
+    if ready:
+        fof2, calculated = sw_mod._estimate_fof2_muf(sfi=sfi_val, kp=kp_val, el_deg=el_now)
+        fof2_now = round(fof2, 1)
+        if muf_mhz is None:
+            muf_mhz = calculated
+        muf_24h = sw_mod._compute_muf_24h(sfi=sfi_val, kp=kp_val, lat=lat, lon=lon, now=base_dt)
+        vhf_status = sw_mod._compute_vhf_status(kp=kp_val, bz_nt=None, sfi=sfi_val, lat=lat, now=base_dt)
+    bands_out = []
+    for name, mhz in _BAND_FREQS_MHZ.items():
+        value = raw_bands.get(name)
+        if value in _BAND_TONE and value != "UNK":
+            bands_out.append({"band": name, "freq_mhz": mhz, "now": value, "tone": _BAND_TONE[value],
+                              "day": "UNK", "day_tone": "warn", "night": "UNK", "night_tone": "warn"})
+    kp_history = [{"time": fetched_at, "kp": kp_val, "a": a_val}] if kp_val is not None else []
+    storm_alerts = sw_mod._build_storm_alerts(
+        kp=kp_val, a_index=a_val, bz_nt=None, xray_flux=None, xray_class="—", wind_kms=None, scales=scales,
+    )
 
     out: dict[str, Any] = {
         "fetched_at": fetched_at,
-        "sfi": round(sfi_f, 1),
-        "sunspots": int(sunspots) if isinstance(sunspots, (int, float)) else 0,
-        "kp": round(kp_f, 2),
+        "sfi": sfi_val,
+        "sunspots": sunspots,
+        "kp": kp_val,
         "kp_delta_3h": None,
-        "a_index": a_index,
-        "xray_flux": 0.0,
+        "a_index": a_val,
+        "xray_flux": None,
         "xray_class": "—",
         "xray_state": "Offline (HF-RX)",
         "xray_peak_6h": None,
@@ -804,7 +745,7 @@ def _reconstruct_space_weather(
             "is_day": is_day,
             "is_grayline": is_grayline,
             "fof2_mhz": fof2_now,
-            "muf_mhz": round(muf_mhz, 1),
+            "muf_mhz": round(muf_mhz, 1) if muf_mhz is not None else None,
             "bands": bands_out,
         },
     }
@@ -993,12 +934,12 @@ def build_dashboard_from_rx_packet(packet: dict[str, Any]) -> dict[str, Any]:
 
     wind_dir_deg = cur.get("wind_dir_deg")
     wind_dir_card = compass_dir(wind_dir_deg) if isinstance(wind_dir_deg, (int, float)) else "VRB"
-    wind_kt = round(float(cur["wind_kt"]), 1) if isinstance(cur.get("wind_kt"), (int, float)) else 0.0
+    wind_kt = cur.get("wind_kt")
     gust_kt = round(float(cur["gust_kt"]), 1) if isinstance(cur.get("gust_kt"), (int, float)) else None
     vis_sm = cur.get("visibility_sm")
     cond_abbr = str(cur.get("condition_abbr") or "")
     cond_label, _ = _condition_from_abbr(cond_abbr)
-    precip_type = "Snow" if "SN" in cond_abbr.upper() else "Rain"
+    precip_type = "Snow" if "SN" in cond_abbr.upper() else "Rain" if "RA" in cond_abbr.upper() else "—"
     is_day = solar_elevation_deg(lat, lon, base_dt) > -4.0
 
     hourly, grid_48h = _reconstruct_hourly_and_grid48(
@@ -1058,15 +999,15 @@ def build_dashboard_from_rx_packet(packet: dict[str, Any]) -> dict[str, Any]:
             "wind_dir_deg": wind_dir_deg,
             "wind_dir_card": wind_dir_card,
             "wind_kt": wind_kt,
-            "wind_kmh": round(wind_kt * 1.852, 1),
+            "wind_kmh": round(wind_kt * 1.852, 1) if wind_kt is not None else None,
             "gust_kt": gust_kt,
             "gust_kmh": round(gust_kt * 1.852, 1) if gust_kt is not None else None,
-            "precip_prob": int(cur.get("precip_prob") or 0),
+            "precip_prob": cur.get("precip_prob"),
             "precip_type": precip_type,
-            "precip_mm": 0.0,
-            "snowfall_cm": 0.0,
+            "precip_mm": None,
+            "snowfall_cm": None,
             "ceiling_ft": cur.get("ceiling_ft"),
-            "cloud_cover": _cloud_cover_from_abbr(cond_abbr),
+            "cloud_cover": None,
             "cloud_cover_str": cond_abbr or "N/A",
             "visibility_sm": vis_sm,
             "visibility_km": round(float(vis_sm) * 1.60934, 1) if isinstance(vis_sm, (int, float)) else None,
@@ -1139,7 +1080,8 @@ def build_dashboard_from_rx_packet(packet: dict[str, Any]) -> dict[str, Any]:
         "from_callsign": from_callsign,
         "station_name": station_name,
         "received_at": packet.get("received_at") or fetched_at,
-        "freq_hz": int(packet.get("freq_hz") or 7074000),
+        "origin": packet.get("origin", "legacy"),
+        "freq_hz": packet.get("freq_hz"),
         "mode": str(packet.get("mode") or "FIREBALL MCS 6"),
         "snr_db": packet.get("snr_db"),
         "wire_bytes": int(decoded["wire_bytes"]),

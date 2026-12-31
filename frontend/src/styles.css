@@ -2665,3 +2665,26 @@ td,
     bottom: 64px;
   }
 }
+
+button.freshness-pill { cursor: pointer; font-family: inherit; }
+.source-dialog {
+  margin: auto;
+  width: min(760px, 95vw);
+  max-height: 88vh;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+.source-dialog::backdrop { background: rgb(0 0 0 / 60%); }
+.source-dialog table { width: 100%; border-collapse: collapse; text-align: left; }
+.source-dialog :is(td, th) { padding: 5px; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.source-dialog [data-state] { color: var(--warn); text-transform: uppercase; }
+.source-dialog [data-state=fresh] { color: var(--ok); }
+.source-dialog [data-state=unsupported] { color: var(--text-dim); }
+.source-dialog p, .solar-partial p { margin-block: 12px; line-height: 1.6; }
+.solar-partial { flex: 1; }
+.solar-partial .panel-body { padding: 24px; }
+.solar-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-block: 20px; }
+.solar-values div { background: var(--panel-alt); padding: 14px; }
+.solar-values strong { display: block; font-size: 22px; color: var(--text-value); }

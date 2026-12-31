@@ -466,7 +466,7 @@ export function OfflineFieldModal({
                   {hfRxMeta.from_callsign}
                 </strong>
                 <span className="pill">{hfRxMeta.mode}</span>
-                <span className="pill">{fmtFreqMHz(hfRxMeta.freq_hz)} MHz</span>
+                {hfRxMeta.freq_hz != null && <span className="pill">{fmtFreqMHz(hfRxMeta.freq_hz)} MHz</span>}
                 <span className="pill">{hfRxMeta.wire_bytes} B</span>
                 <span className="pill">CRC {hfRxMeta.crc32_hex}</span>
                 <span className="hfrx-banner-age" title={hfRxMeta.received_at}>

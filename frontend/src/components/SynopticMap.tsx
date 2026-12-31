@@ -2594,6 +2594,9 @@ export const SynopticMap: React.FC<Props> = ({
 
   const gridBadgeText = isHfRxActive
     ? `HF-RX · ${hfRxMeta?.from_callsign || "OFF-GRID"}`
+    : synoptic?.grid_state === "unavailable" ? "GRID UNAVAILABLE"
+    : synoptic?.grid_state === "stale" ? "STALE GRID"
+    : synoptic?.grid_state === "partial" ? "PARTIAL GRID"
     : synoptic
     ? mesoLoading
       ? forecastHour > 0
@@ -2621,7 +2624,7 @@ export const SynopticMap: React.FC<Props> = ({
     <div className="panel" style={{ flex: 1.55 }}>
       <div className="panel-head" style={{ gap: 8 }}>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }}>
-          <span>SYNOPTIC WEATHER CHART &amp; LIVE WIND / RADAR FIELD</span>
+          <span>SYNOPTIC CHART · WIND / RADAR</span>
           {isHrrrTier && (
             <span
               style={{
@@ -2711,7 +2714,8 @@ export const SynopticMap: React.FC<Props> = ({
         </span>
         <span style={{ color: "var(--text-dim)", fontWeight: 500, whiteSpace: "nowrap" }}>
           {synoptic
-            ? `MSLP ${synoptic.pressure_range.min_hpa}–${synoptic.pressure_range.max_hpa} hPa · ${synoptic.isobars.length} ISOBARS · ${synoptic.centers.length} H/L`
+            ? synoptic.pressure_range.min_hpa == null ? "Pressure grid unavailable"
+                  : `${synoptic.grid_state && synoptic.grid_state !== "fresh" ? synoptic.grid_state.toUpperCase() + " · " : ""}MSLP ${synoptic.pressure_range.min_hpa}–${synoptic.pressure_range.max_hpa} hPa · ${synoptic.isobars.length} ISOBARS · ${synoptic.centers.length} H/L`
             : "LOADING SYNOPTIC GRID..."}
         </span>
       </div>

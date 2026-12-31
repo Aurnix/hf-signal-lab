@@ -1,3 +1,4 @@
+import { alertStatus, feedSummary } from "../feeds";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Compass, FileText, Plus, Radio, Search, Tv, Waves, X } from "lucide-react";
 import { fmtBaro, fmtFreqMHz, fmtTemp, fmtVis, fmtWind } from "../api";
@@ -45,7 +46,7 @@ interface Props {
 }
 
 function srcBadge(src: string | undefined): { label: string; cls: string } {
-  if (!src) return { label: "MODEL", cls: "" };
+  if (!src) return { label: "—", cls: "" };
   if (src.startsWith("HF-RX:")) return { label: "HF-RX", cls: "pws" };
   if (src.startsWith("PWS:")) return { label: "PWS", cls: "pws" };
   if (src.startsWith("METAR:")) return { label: src.replace("METAR:", ""), cls: "metar" };
@@ -415,6 +416,8 @@ export const WeatherView: React.FC<Props> = ({
   const cur = dashboard?.weather.current;
   const metar = dashboard?.weather.metar;
   const aqi = dashboard?.weather.aqi;
+  const alertInfo = alertStatus(dashboard, nowMs);
+  const viewed = dashboard?.location ?? activeLocation;
   const alerts: WeatherAlert[] = dashboard?.weather.alerts ?? [];
   const swx = dashboard?.space_weather;
   const bundle = dashboard?.wx_bundle;
@@ -537,14 +540,14 @@ export const WeatherView: React.FC<Props> = ({
       {
         name: isHfRx
           ? `HF_RX_${rxCall}_OBS.txt`
-          : `METAR_${metar?.icao || activeLocation.icao || "OBS"}_LIVE.txt`,
-        tag: isHfRx ? "HF-RX" : metar ? "METAR" : "MODEL",
+          : `METAR_${metar?.icao || activeLocation.icao || "OBS"}_OBS.txt`,
+        tag: isHfRx ? "HF-RX" : metar ? "METAR" : cur?.sources.temp || "—",
         tone: isHfRx ? "warn" : "ok",
         detail: isHfRx
           ? `Decoded from ${rxCall} · ${dashboard?.location?.name || displayGrid}`
           : metar
           ? `${metar.flight_cat} · ${(metar.raw_metar || "").slice(0, 26)}…`
-          : "Open-Meteo Surface",
+          : cur?.sources.temp || "No surface observation",
         getPayload: () =>
           metar
             ? `${metar.raw_metar || ""}\n\n${metar.raw_taf || "(No TAF available)"}`
@@ -600,15 +603,15 @@ export const WeatherView: React.FC<Props> = ({
       },
       {
         name: `SWPC_SOLAR_${swx?.xray_class || "XRAY"}.json`,
-        tag: swx ? `SFI ${Math.round(swx.sfi)}` : "SYNC",
-        tone: swx && swx.kp >= 5 ? "err" : swx && swx.kp >= 4 ? "warn" : "ok",
-        detail: swx ? `Kp ${swx.kp} · MUF ${swx.propagation.muf_mhz} MHz` : "NOAA SWPC",
+        tag: swx ? `SFI ${swx.sfi == null ? "—" : Math.round(swx.sfi)}` : "SYNC",
+        tone: swx?.kp != null && swx.kp >= 5 ? "err" : swx?.kp != null && swx.kp >= 4 ? "warn" : "ok",
+        detail: swx ? `Kp ${swx.kp ?? "—"} · MUF ${swx.propagation.muf_mhz ?? "—"} MHz` : "NOAA SWPC",
         getPayload: () => JSON.stringify(swx ?? {}, null, 2),
       },
     ];
   }, [activeFhr, activeLocation.grid, activeLocation.icao, bundle, cur, liveSyn, metar, swx]);
 
-  const kpTone = !swx ? "" : swx.kp >= 5 ? "err" : swx.kp >= 4 ? "warn" : "ok";
+  const kpTone = swx?.kp == null ? "" : swx.kp >= 5 ? "err" : swx.kp >= 4 ? "warn" : "ok";
   const isSevereBaroDrop = cur?.baro_trend_3h != null && cur.baro_trend_3h <= -6.0;
   const isGaleBaroDrop =
     cur?.baro_trend_3h != null && cur.baro_trend_3h <= -3.0 && !isSevereBaroDrop;
@@ -623,10 +626,10 @@ export const WeatherView: React.FC<Props> = ({
   const handleInspectMarine = useCallback(() => {
     if (!marine) return;
     onInspectPayload(
-      `MARINE, BUOYS & TIDES — ${activeLocation.name}`,
-      buildMarineInspectorText(marine, activeLocation, units)
+      `MARINE, BUOYS & TIDES — ${viewed.name}`,
+      buildMarineInspectorText(marine, viewed, units)
     );
-  }, [activeLocation, marine, onInspectPayload, units]);
+  }, [viewed, marine, onInspectPayload, units]);
 
   return (
     <div className="grid-3col">
@@ -1175,7 +1178,7 @@ export const WeatherView: React.FC<Props> = ({
           <div className="panel-head">
             <span>DECODE &amp; SYNC QUEUE</span>
             <span style={{ color: activeFhr > 0 ? "var(--warn)" : "var(--ok)" }}>
-              {activeFhr > 0 ? `MAP +${activeFhr}H` : "LIVE"}
+              {activeFhr > 0 ? `MAP +${activeFhr}H` : feedSummary(dashboard, false, nowMs)}
             </span>
           </div>
           <div className="panel-body tight">
@@ -1252,7 +1255,7 @@ export const WeatherView: React.FC<Props> = ({
                   className={`pill ${
                     cur.flight_cat === "VFR"
                       ? "ok"
-                      : cur.flight_cat === "MVFR"
+                      : cur.flight_cat === "MVFR" || cur.flight_cat === "UNK"
                       ? "info"
                       : "err"
                   }`}
@@ -1453,13 +1456,13 @@ export const WeatherView: React.FC<Props> = ({
                 <div className="kv-row">
                   <span className="kv-label">Precip / Type</span>
                   <span className="kv-val">
-                    {cur.precip_prob ?? "—"}% ({cur.precip_type})
+                    {cur.precip_prob == null ? "—" : `${cur.precip_prob}% (${cur.precip_type})`}
                   </span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Ceiling / Sky</span>
                   <span className="kv-val">
-                    {cur.ceiling_ft != null ? `${cur.ceiling_ft.toLocaleString()} ft` : "UNL"} ·{" "}
+                    {cur.ceiling_ft != null ? `${cur.ceiling_ft.toLocaleString()} ft` : ["CLR", "SKC", "CAVOK", "FEW", "SCT"].includes(cur.cloud_cover_str) ? "UNL" : "—"} ·{" "}
                     {cur.cloud_cover_str}
                   </span>
                 </div>
@@ -1648,7 +1651,7 @@ export const WeatherView: React.FC<Props> = ({
           <div className="panel-head">
             <span>SPACE WEATHER &amp; HF PROP</span>
             <span className={`pill ${kpTone}`}>
-              {swx ? `MUF ${swx.propagation.muf_mhz} MHz` : "SWPC"}
+              {swx ? `MUF ${swx.propagation.muf_mhz ?? "—"} MHz` : "SWPC"}
             </span>
           </div>
           <div className="panel-body tight">
@@ -1657,8 +1660,8 @@ export const WeatherView: React.FC<Props> = ({
                 <div className="kv-row">
                   <span className="kv-label">Solar Flux / SN</span>
                   <span className="kv-val">
-                    SFI <strong style={{ color: "var(--accent)" }}>{Math.round(swx.sfi)}</strong>{" "}
-                    · SN {swx.sunspots}
+                    SFI <strong style={{ color: "var(--accent)" }}>{swx.sfi == null ? "—" : Math.round(swx.sfi)}</strong>{" "}
+                    · SN {swx.sunspots ?? "—"}
                   </span>
                 </div>
                 <div className="kv-row">
@@ -1667,16 +1670,16 @@ export const WeatherView: React.FC<Props> = ({
                     <span
                       style={{
                         color:
-                          swx.kp >= 5
+                          swx.kp == null ? "var(--text-dim)" : swx.kp >= 5
                             ? "var(--err)"
                             : swx.kp >= 4
                             ? "var(--warn)"
                             : "var(--ok)",
                       }}
                     >
-                      Kp {swx.kp}
+                      Kp {swx.kp ?? "—"}
                     </span>{" "}
-                    · A-Idx {swx.a_index} · {swx.scales.G}
+                    · A-Idx {swx.a_index ?? "—"} · {swx.scales.G}
                   </span>
                 </div>
                 <div className="kv-row">
@@ -1734,8 +1737,8 @@ export const WeatherView: React.FC<Props> = ({
               <AlertTriangle size={11} />
               NWS ALERTS &amp; X6100 BUNDLE
             </span>
-            <span className={`pill ${alerts.length > 0 ? "err" : "ok"}`}>
-              {alerts.length > 0 ? `${alerts.length} ACTIVE` : "CLEAR"}
+            <span className={`pill ${alerts.length > 0 ? "err" : alertInfo.clear ? "ok" : "warn"}`}>
+              {alertInfo.label}
             </span>
           </div>
           <div
@@ -1761,7 +1764,7 @@ export const WeatherView: React.FC<Props> = ({
                       onClick={() =>
                         onInspectPayload(
                           `${a.event} (${a.severity})`,
-                          `${a.headline}\n\nAREA: ${a.area || activeLocation.name}\nEXPIRES: ${
+                          `${a.headline}\n\nAREA: ${a.area || viewed.name}\nEXPIRES: ${
                             a.expires || "—"
                           }\n\n${a.description}\n\n${a.instruction}`
                         )
@@ -1785,14 +1788,14 @@ export const WeatherView: React.FC<Props> = ({
                   style={{
                     padding: "6px 8px",
                     borderRadius: "var(--radius-btn)",
-                    background: "var(--ok-bg)",
-                    border: "1px solid var(--ok)",
-                    color: "var(--ok)",
+                    background: alertInfo.clear ? "var(--ok-bg)" : "var(--warn-bg)",
+                    border: "1px solid currentColor",
+                    color: alertInfo.clear ? "var(--ok)" : "var(--warn)",
                     fontSize: 10.5,
                     fontWeight: 700,
                   }}
                 >
-                  NO ACTIVE NWS ADVISORIES FOR {activeLocation.name.toUpperCase()}
+                  {alertInfo.text}
                 </div>
               )}
             </div>
@@ -1809,11 +1812,7 @@ export const WeatherView: React.FC<Props> = ({
               }}
             >
               <div style={{ fontSize: 10, color: "var(--text-dim)" }}>
-                X6100 WIRE:{" "}
-                <strong style={{ color: "var(--text-value)" }}>
-                  {bundle ? `${bundle.metrics.fireball_l4_est_bytes} B` : "—"}
-                </strong>{" "}
-                ({bundle ? `${bundle.metrics.effective_ratio}x` : "—"})
+                {bundle?.v2_binary ? `WX2 · ${bundle.v2_binary.wire_bytes ?? bundle.v2_binary.compressed_bytes} B` : "WX2 UNAVAILABLE"}
               </div>
               <button
                 className="btn-primary"

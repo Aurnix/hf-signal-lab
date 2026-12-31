@@ -158,7 +158,7 @@ export interface MetarData {
   altim_inhg: number | null;
   wind_dir_deg: number | null;
   wind_dir_card: string;
-  wind_kt: number;
+  wind_kt: number | null;
   gust_kt: number | null;
   ceiling_ft: number | null;
   cloud_cover: string;
@@ -190,11 +190,11 @@ export interface HourlyPoint {
   dewp_c: number | null;
   dewp_f: number | null;
   humidity: number | null;
-  precip_prob: number;
-  precip_mm: number;
-  snowfall_cm: number;
+  precip_prob: number | null;
+  precip_mm: number | null;
+  snowfall_cm: number | null;
   pressure_hpa: number | null;
-  cloud_cover: number;
+  cloud_cover: number | null;
   visibility_sm: number | null;
   wind_kmh: number | null;
   wind_kt: number | null;
@@ -202,7 +202,7 @@ export interface HourlyPoint {
   gust_kt: number | null;
   wind_dir_deg: number | null;
   wind_dir_card: string;
-  uv_index: number;
+  uv_index: number | null;
   weather_code: number;
   condition: string;
   condition_abbr: string;
@@ -216,7 +216,7 @@ export interface Grid48Row {
   wind_dir_card: string;
   wind_kt: number | null;
   wind_kmh: number | null;
-  precip_prob: number;
+  precip_prob: number | null;
   condition_abbr: string;
   condition: string;
 }
@@ -241,8 +241,17 @@ export interface DailyPoint {
   uv_max: number;
 }
 
+export interface FeedHealth {
+  origin: string;
+  state: "fresh" | "stale" | "unavailable" | "unsupported";
+  received_at: string | null;
+  observed_at: string | null;
+  expires_at: string | null;
+}
+
 export interface WeatherPayload {
-  fetched_at: string;
+  health?: Record<string, FeedHealth>;
+  fetched_at: string | null;
   location: SavedLocation;
   timezone: string;
   utc_offset_seconds: number;
@@ -261,16 +270,16 @@ export interface WeatherPayload {
     baro_trend_arrow: string;
     wind_dir_deg: number | null;
     wind_dir_card: string;
-    wind_kt: number;
-    wind_kmh: number;
+    wind_kt: number | null;
+    wind_kmh: number | null;
     gust_kt: number | null;
     gust_kmh: number | null;
-    precip_prob: number;
+    precip_prob: number | null;
     precip_type: string;
-    precip_mm: number;
-    snowfall_cm: number;
+    precip_mm: number | null;
+    snowfall_cm: number | null;
     ceiling_ft: number | null;
-    cloud_cover: number;
+    cloud_cover: number | null;
     cloud_cover_str: string;
     visibility_sm: number | null;
     visibility_km: number | null;
@@ -298,12 +307,13 @@ export interface WeatherPayload {
 }
 
 export interface SpaceWeatherPayload {
-  fetched_at: string;
-  sfi: number;
-  sunspots: number;
-  kp: number;
-  a_index: number;
-  xray_flux: number;
+  fetched_at: string | null;
+  health?: Record<string, FeedHealth>;
+  sfi: number | null;
+  sunspots: number | null;
+  kp: number | null;
+  a_index: number | null;
+  xray_flux: number | null;
   xray_class: string;
   xray_state: string;
   solar_wind_kms: number | null;
@@ -317,7 +327,7 @@ export interface SpaceWeatherPayload {
     S_text: string;
     G_text: string;
   };
-  kp_history: { time: string; kp: number; a: number }[];
+  kp_history: { time: string; kp: number; a: number | null }[];
   xray_series: { time: string; flux: number }[];
   kp_delta_3h?: number | null;
   xray_peak_6h?: number | null;
@@ -345,8 +355,8 @@ export interface SpaceWeatherPayload {
     solar_elevation_deg: number;
     is_day: boolean;
     is_grayline: boolean;
-    fof2_mhz: number;
-    muf_mhz: number;
+    fof2_mhz: number | null;
+    muf_mhz: number | null;
     bands: {
       band: string;
       freq_mhz: number;
@@ -384,15 +394,16 @@ export interface SynopticPayload {
     pressure_inhg: number;
     temp_c: number;
     temp_f: number;
-    wind_kt: number;
-    wind_kmh: number;
+    wind_kt: number | null;
+    wind_kmh: number | null;
     wind_dir_deg: number;
     wind_dir_card: string;
     valid_time?: string;
     fhr?: number;
     source?: string;
   } | null;
-  pressure_range: { min_hpa: number; max_hpa: number };
+  grid_state?: "fresh" | "stale" | "partial" | "unavailable";
+  pressure_range: { min_hpa: number | null; max_hpa: number | null };
   isobars: { hpa: number; lines: number[][][] }[];
   centers: { type: "H" | "L"; lat: number; lon: number; hpa: number }[];
   fronts: { type: "cold" | "warm"; coordinates: number[][] }[];
@@ -472,7 +483,7 @@ export interface WxGridV2Decoded {
     temp_c: number | null;
     wind_kt: number;
     wind_dir_card: string;
-    precip_prob: number;
+    precip_prob: number | null;
     cond_abbr: string;
   }[];
   synoptic: {
@@ -597,9 +608,10 @@ export interface HfRxPacketRecord {
   from_callsign: string;
   station_name: string;
   received_at: string;
-  freq_hz: number;
+  origin?: "import" | "simulation" | "local_gfs" | "legacy";
+  freq_hz: number | null;
   mode: string;
-  snr_db: number;
+  snr_db: number | null;
   wire_b64: string;
   wire_bytes: number;
   raw_bytes: number;
@@ -640,9 +652,10 @@ export interface HfRxMeta {
   packet_id: string;
   from_callsign: string;
   received_at: string;
-  freq_hz: number;
+  origin?: "import" | "simulation" | "local_gfs" | "legacy";
+  freq_hz: number | null;
   mode: string;
-  snr_db: number;
+  snr_db: number | null;
   wire_bytes: number;
   crc32_hex: string;
 }

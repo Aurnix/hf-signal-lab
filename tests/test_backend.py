@@ -753,7 +753,8 @@ def test_marine_scales_safety_and_wx_v2_marine_roundtrip():
     assert marine.douglas_sea_scale(0.0)["code"] == 0
     assert marine.douglas_sea_scale(3.0)["code"] == 5
 
-    go = marine.compute_marine_safety(0.8, 12.0, 8.0, 11.0, 16.0)
+    assert marine.compute_marine_safety(0.8, 12.0, 8.0, 11.0, 16.0)["rating"] == "INSUFFICIENT DATA"
+    go = marine.compute_marine_safety(0.8, 12.0, 8.0, 11.0, 16.0, alerts=[])
     assert go["rating"] == "GO"
     nogo = marine.compute_marine_safety(3.2, 11.0, 28.0, 35.0, 12.0)
     assert nogo["rating"] == "NO-GO"

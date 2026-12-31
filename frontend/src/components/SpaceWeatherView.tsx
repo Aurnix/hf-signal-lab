@@ -40,6 +40,10 @@ interface Muf24Point {
 }
 
 type SpaceWeatherExt = SpaceWeatherPayload & {
+  sfi: number;
+  kp: number;
+  xray_flux: number;
+  propagation: SpaceWeatherPayload["propagation"] & { fof2_mhz: number; muf_mhz: number };
   kp_delta_3h?: number | null;
   xray_peak_6h?: number | null;
   xray_peak_class?: string;
@@ -728,7 +732,10 @@ const MUF_BAND_REFS = [
 type ChartFocus = "all" | "kp" | "xray" | "muf";
 
 export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
-  const swx = dashboard?.space_weather as SpaceWeatherExt | undefined;
+  const source = dashboard?.space_weather;
+  const swx = source && source.sfi != null && source.kp != null && source.xray_flux != null &&
+    source.propagation.bands.length && source.propagation.fof2_mhz != null && source.propagation.muf_mhz != null
+    ? source as SpaceWeatherExt : undefined;
   const mapSvgRef = useRef<SVGSVGElement | null>(null);
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -899,25 +906,8 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
     if (Array.isArray(swx.muf_24h) && swx.muf_24h.length >= 6) {
       return swx.muf_24h;
     }
-    // Client-side fallback matching backend _estimate_fof2_muf
-    const base = new Date(nowMs);
-    const out: Muf24Point[] = [];
-    for (let h = 0; h < 24; h++) {
-      const dt = new Date(base.getTime() + h * 3_600_000);
-      const el = estSolarElevDeg(location.lat, location.lon, dt);
-      const cosZ = Math.max(0.08, Math.sin(Math.max(4, el + 8) * DEG));
-      let fof2 = (2.8 + 0.048 * clamp(swx.sfi, 65, 280)) * (0.58 + 0.42 * Math.sqrt(cosZ));
-      if (swx.kp >= 4) fof2 *= Math.max(0.55, 1 - 0.08 * (swx.kp - 3));
-      out.push({
-        offset_h: h,
-        utc_hour: dt.getUTCHours(),
-        solar_el_deg: Math.round(el * 10) / 10,
-        fof2_mhz: Math.round(fof2 * 10) / 10,
-        muf_mhz: Math.round(clamp(fof2 * 2.95, 6.5, 48) * 10) / 10,
-      });
-    }
-    return out;
-  }, [swx, location.lat, location.lon, nowMs]);
+    return [];
+  }, [swx]);
 
   const mufChart = useMemo(() => {
     const n = mufSeries.length;
@@ -969,6 +959,26 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
     };
   }, [swx?.vhf_status, swx?.kp, location.lat]);
 
+  if (!swx && source) {
+    return (
+      <section className="panel solar-partial">
+        <div className="panel-head">Space weather · {location.name}</div>
+        <div className="panel-body">
+          <h2>{dashboard?.hf_rx_meta ? "Packet summary" : "Propagation forecast unavailable"}</h2>
+          <p>Path estimates require current solar flux, Kp and X-ray measurements.
+            {dashboard?.hf_rx_meta ? " This packet does not contain an X-ray series." : " Check feed status for details."}</p>
+          {source.storm_alerts?.map(a => <p key={a.code} className={`pill ${a.level}`}>{a.title}</p>)}
+          <div className="solar-values">
+            {[["Solar flux", source.sfi], ["Kp", source.kp], ["X-ray", source.xray_class],
+              ["Solar wind · km/s", source.solar_wind_kms], ["Bz · nT", source.imf_bz_nt],
+              ["MUF · MHz", source.propagation.muf_mhz]].map(([name, value]) =>
+              <div key={name}>{name}<strong>{value ?? "—"}</strong></div>)}
+          </div>
+          {source.propagation.bands.map(b => <span key={b.band} className={`pill ${b.tone}`}>{b.band} {b.now}</span>)}
+        </div>
+      </section>
+    );
+  }
   if (!swx) {
     return (
       <div className="panel" style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
@@ -1768,9 +1778,9 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
                 textOverflow: "ellipsis",
               }}
             >
-              ● IONOSPHERE NOMINAL
+              SOLAR ACTIVITY
               <span style={{ fontWeight: 500, color: "var(--text-value)", marginLeft: 8, opacity: 0.9 }}>
-                {swx.scales.R} · {swx.scales.S} · {swx.scales.G} · Quiet solar &amp; geomagnetic conditions
+                {swx.scales.R} · {swx.scales.S} · {swx.scales.G}
               </span>
             </span>
           )}
@@ -1789,7 +1799,7 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
             whiteSpace: "nowrap",
           }}
         >
-          <span>{fmtUpdatedBanner(swx.fetched_at, nowMs)}</span>
+          <span>{fmtUpdatedBanner(swx.fetched_at ?? undefined, nowMs)}</span>
         </div>
 
         {showAlertsDetail && hasAnyAlert && (
@@ -1870,7 +1880,7 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
                 <span style={{ fontSize: 9.5, color: "var(--text-soft)" }}>sfu</span>
               </div>
               <div style={{ fontSize: 9.5, color: "var(--text-soft)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title="Observed Sunspot Number">
-                SSN {swx.sunspots}
+                SSN {swx.sunspots ?? "—"}
               </div>
             </div>
             <div style={{ minWidth: 0, borderLeft: "1px solid var(--border)", paddingLeft: 8 }}>
@@ -1964,7 +1974,7 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard }) => {
                 )}
               </div>
               <div style={{ fontSize: 9.5, color: "var(--text-soft)", whiteSpace: "nowrap" }} title="Daily/running geomagnetic A-index & NOAA G-scale">
-                A-Idx {swx.a_index} · {swx.scales.G}
+                A-Idx {swx.a_index ?? "—"} · {swx.scales.G}
               </div>
             </div>
             <div style={{ minWidth: 0, borderLeft: "1px solid var(--border)", paddingLeft: 8 }}>

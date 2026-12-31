@@ -10,32 +10,16 @@ from typing import Any
 
 import httpx
 
+from .health import cached_status, number
 from .maidenhead import solar_elevation_deg
 
 HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
 _CACHE_MAX_ENTRIES = 32
-_CACHE: OrderedDict[str, tuple[float, Any]] = OrderedDict()
-_LAST_SWPC_FETCH_UTC: str | None = None
-
-
-def _cache_get(key: str, ttl_s: float) -> Any | None:
-    entry = _CACHE.get(key)
-    if entry is not None and (time.monotonic() - entry[0]) < ttl_s:
-        _CACHE.move_to_end(key)
-        return entry[1]
-    return None
-
-
-def _cache_get_stale(key: str) -> Any | None:
-    entry = _CACHE.get(key)
-    if entry is not None:
-        _CACHE.move_to_end(key)
-        return entry[1]
-    return None
+_CACHE: OrderedDict[str, tuple[float, Any, datetime]] = OrderedDict()
 
 
 def _cache_set(key: str, value: Any) -> Any:
-    _CACHE[key] = (time.monotonic(), value)
+    _CACHE[key] = (time.monotonic(), value, datetime.now(timezone.utc))
     _CACHE.move_to_end(key)
     while len(_CACHE) > _CACHE_MAX_ENTRIES:
         _CACHE.popitem(last=False)
@@ -116,8 +100,8 @@ def _parse_scale_level(scale_str: Any) -> int:
 
 
 def _build_storm_alerts(
-    kp: float,
-    a_index: int,
+    kp: float | None,
+    a_index: int | None,
     bz_nt: float | None,
     xray_flux: float | None,
     xray_class: str,
@@ -127,31 +111,31 @@ def _build_storm_alerts(
     """Build operator storm/flare/IMF alert list from live SWPC telemetry."""
     alerts: list[dict[str, str]] = []
 
-    if kp >= 7.0:
+    if kp is not None and kp >= 7.0:
         alerts.append(
             {
                 "code": "KP_SEVERE",
                 "level": "err",
                 "title": f"Severe Geomagnetic Storm (Kp {kp:.1f})",
-                "detail": f"Planetary Kp {kp:.1f} (A≈{a_index}) — polar blackout, deep HF depression, wide aurora.",
+                "detail": f"Planetary Kp {kp:.1f} (A≈{a_index if a_index is not None else '—'}) — polar blackout, deep HF depression, wide aurora.",
             }
         )
-    elif kp >= 5.0:
+    elif kp is not None and kp >= 5.0:
         alerts.append(
             {
                 "code": "KP_STORM",
                 "level": "err",
                 "title": f"Geomagnetic Storm (Kp {kp:.1f})",
-                "detail": f"Planetary Kp {kp:.1f} (A≈{a_index}) — elevated high-latitude absorption, degraded 10–20m DX.",
+                "detail": f"Planetary Kp {kp:.1f} (A≈{a_index if a_index is not None else '—'}) — elevated high-latitude absorption, degraded 10–20m DX.",
             }
         )
-    elif kp >= 4.0:
+    elif kp is not None and kp >= 4.0:
         alerts.append(
             {
                 "code": "KP_ACTIVE",
                 "level": "warn",
                 "title": f"Unsettled Geomagnetic Field (Kp {kp:.1f})",
-                "detail": f"Planetary Kp {kp:.1f} (A≈{a_index}) — monitor polar paths and F2-layer stability.",
+                "detail": f"Planetary Kp {kp:.1f} (A≈{a_index if a_index is not None else '—'}) — monitor polar paths and F2-layer stability.",
             }
         )
 
@@ -398,143 +382,113 @@ def _compute_hf_propagation(
     }
 
 
+_URLS = {
+    "sfi": "https://services.swpc.noaa.gov/products/summary/10cm-flux.json",
+    "kp": "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json",
+    "wind": "https://services.swpc.noaa.gov/products/summary/solar-wind-speed.json",
+    "mag": "https://services.swpc.noaa.gov/products/summary/solar-wind-mag-field.json",
+    "xray": "https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json",
+    "scales": "https://services.swpc.noaa.gov/products/noaa-scales.json",
+    "sunspots": "https://services.swpc.noaa.gov/json/solar-cycle/observed-solar-cycle-indices.json",
+}
+
+
+def _last(raw: Any) -> dict:
+    row = raw[-1] if isinstance(raw, list) and raw else raw
+    return row if isinstance(row, dict) else {}
+
+
+def _kp_samples(raw: Any) -> list[dict]:
+    samples = []
+    for row in raw[-25:] if isinstance(raw, list) else []:
+        if isinstance(row, dict):
+            k = number(row.get("Kp", row.get("kp_index")))
+            a = number(row.get("a_running"))
+            stamp = row.get("time_tag")
+        elif isinstance(row, list) and len(row) >= 2:
+            stamp, k = row[0], number(row[1])
+            a = number(row[2]) if len(row) > 2 else None
+        else:
+            continue
+        if k is not None and 0 <= k <= 9:
+            samples.append({"time": str(stamp or ""), "kp": round(k, 2),
+                            "a": int(a) if a is not None else _kp_to_a_est(k)})
+    return samples[-24:]
+
+
+def _flux_rows(raw: Any) -> list[dict]:
+    return [r for r in raw if isinstance(r, dict) and r.get("energy", "0.1-0.8nm") == "0.1-0.8nm"
+            and (number(r.get("flux")) or 0) > 0] if isinstance(raw, list) else []
+
+
+def _usable(key: str, raw: Any) -> bool:
+    row = _last(raw)
+    if key == "kp":
+        return bool(_kp_samples(raw))
+    if key == "xray":
+        return bool(_flux_rows(raw))
+    if key == "scales":
+        current = row.get("0")
+        return isinstance(current, dict) and all(
+            isinstance(current.get(k), dict) and str(current[k].get("Scale")) in "012345"
+            and len(str(current[k].get("Scale"))) == 1 for k in "RSG"
+        )
+    fields = {"sfi": ("flux", "Flux"), "wind": ("proton_speed", "WindSpeed"),
+              "mag": ("bz_gsm", "Bz", "bt", "Bt"), "sunspots": ("ssn",)}
+    return any(v is not None and (key == "mag" or v >= (0 if key == "sunspots" else 1))
+               for v in (number(row.get(name)) for name in fields[key]))
+
+
+async def _product(client: httpx.AsyncClient, key: str) -> tuple[Any, dict]:
+    entry = _CACHE.get(key)
+    # Read legacy aggregate cache entries without renewing their timestamps.
+    if entry is None and "swpc_raw" in _CACHE:
+        stamp, products, *rest = _CACHE["swpc_raw"]
+        if products.get(key) is not None:
+            entry = (stamp, products[key], *rest)
+    if entry is None or time.monotonic() - entry[0] >= 300:
+        try:
+            response = await client.get(_URLS[key], timeout=10.0)
+            data = response.json() if response.status_code == 200 else None
+            if _usable(key, data):
+                _cache_set(key, data)
+                entry = _CACHE[key]
+        except (httpx.HTTPError, ValueError, TypeError):
+            pass
+    return (entry[1] if entry else None), cached_status("SWPC", entry, 300)
+
+
 async def get_space_weather(
     lat: float = 40.79,
     lon: float = -77.86,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Fetch live NOAA SWPC solar & geomagnetic telemetry and compute QTH propagation."""
-    global _LAST_SWPC_FETCH_UTC
-    cached = _cache_get("swpc_raw", 300.0)
-    if cached is None:
-        stale = _cache_get_stale("swpc_raw")
-        urls = {
-            "sfi": "https://services.swpc.noaa.gov/products/summary/10cm-flux.json",
-            "kp": "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json",
-            "wind": "https://services.swpc.noaa.gov/products/summary/solar-wind-speed.json",
-            "mag": "https://services.swpc.noaa.gov/products/summary/solar-wind-mag-field.json",
-            "xray": "https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json",
-            "scales": "https://services.swpc.noaa.gov/products/noaa-scales.json",
-            "sunspots": "https://services.swpc.noaa.gov/json/solar-cycle/observed-solar-cycle-indices.json",
-        }
-        close_client = client is None
-        if client is None:
-            client = httpx.AsyncClient(timeout=10.0, headers=HEADERS)
-        try:
-            resps = await asyncio.gather(
-                *(client.get(u, timeout=10.0) for u in urls.values()), return_exceptions=True
-            )
-        finally:
-            if close_client:
-                await client.aclose()
+    """Keep last-good retrieval times independent for each SWPC product."""
+    if client is None:
+        async with httpx.AsyncClient(timeout=10.0, headers=HEADERS) as owned:
+            return await get_space_weather(lat, lon, owned)
+    products = await asyncio.gather(*(_product(client, k) for k in _URLS))
+    health = {k: pair[1] for k, pair in zip(_URLS, products)}
+    cached = {k: pair[0] for k, pair in zip(_URLS, products)}
+    sfi_raw = _last(cached["sfi"])
+    sfi = number(sfi_raw.get("flux", sfi_raw.get("Flux")))
+    kp_history = _kp_samples(cached["kp"])
+    kp = kp_history[-1]["kp"] if kp_history else None
+    a_index = kp_history[-1]["a"] if kp_history else None
+    kp_delta_3h = round(kp - kp_history[-2]["kp"], 2) if len(kp_history) >= 2 else None
 
-        raw: dict[str, Any] = {}
-        ok_count = 0
-        for key, resp in zip(urls.keys(), resps):
-            parsed = None
-            if isinstance(resp, httpx.Response) and resp.status_code == 200:
-                try:
-                    parsed = resp.json()
-                    ok_count += 1
-                except Exception:
-                    parsed = None
-            if parsed is not None:
-                raw[key] = parsed
-            elif isinstance(stale, dict) and stale.get(key) is not None:
-                raw[key] = stale[key]
-            else:
-                raw[key] = None
+    wind_raw = _last(cached["wind"])
+    wind = number(wind_raw.get("proton_speed", wind_raw.get("WindSpeed")))
+    wind_kms = round(wind) if wind is not None else None
+    mag = _last(cached["mag"])
+    bz_nt = number(mag.get("bz_gsm", mag.get("Bz")))
+    bt_nt = number(mag.get("bt", mag.get("Bt")))
 
-        if ok_count > 0:
-            cached = _cache_set("swpc_raw", raw)
-            _LAST_SWPC_FETCH_UTC = datetime.now(timezone.utc).isoformat()
-        elif isinstance(stale, dict):
-            cached = stale
-        else:
-            cached = raw
-
-    # Parse SFI (supports both list[{"flux": ...}] and legacy dict{"Flux": ...})
-    sfi = 140.0
-    sfi_raw = cached.get("sfi")
-    if isinstance(sfi_raw, list) and sfi_raw:
-        sfi_raw = sfi_raw[-1]
-    if isinstance(sfi_raw, dict):
-        try:
-            sfi = float(sfi_raw.get("flux") or sfi_raw.get("Flux") or 140.0)
-        except Exception:
-            pass
-
-    # Parse Kp & 72h Kp history
-    kp = 2.0
-    a_index = 8
-    kp_history: list[dict[str, Any]] = []
-    kp_rows = cached.get("kp")
-    if isinstance(kp_rows, list) and len(kp_rows) > 1:
-        # Handle both list-of-lists (header + rows) and list-of-dicts
-        if isinstance(kp_rows[0], list):
-            for row in kp_rows[1:][-24:]:
-                try:
-                    kval = float(row[1])
-                    aval = int(float(row[2])) if len(row) > 2 and row[2] else _kp_to_a_est(kval)
-                    kp_history.append({"time": str(row[0]), "kp": round(kval, 2), "a": aval})
-                except Exception:
-                    continue
-        elif isinstance(kp_rows[0], dict):
-            for row in kp_rows[-24:]:
-                try:
-                    kval = float(row.get("Kp") or row.get("kp_index") or 2.0)
-                    aval = int(float(row.get("a_running") or _kp_to_a_est(kval)))
-                    kp_history.append({"time": str(row.get("time_tag") or ""), "kp": round(kval, 2), "a": aval})
-                except Exception:
-                    continue
-        if kp_history:
-            kp = kp_history[-1]["kp"]
-            a_index = kp_history[-1]["a"]
-    kp_delta_3h = (
-        round(kp_history[-1]["kp"] - kp_history[-2]["kp"], 2)
-        if len(kp_history) >= 2
-        else None
-    )
-
-    # Parse Solar Wind & IMF Bz (supports list[{"proton_speed": ...}] and legacy dict)
-    wind_kms = None
-    wind_raw = cached.get("wind")
-    if isinstance(wind_raw, list) and wind_raw:
-        wind_raw = wind_raw[-1]
-    if isinstance(wind_raw, dict):
-        try:
-            val = wind_raw.get("proton_speed") or wind_raw.get("WindSpeed")
-            if val is not None:
-                wind_kms = int(round(float(val)))
-        except Exception:
-            pass
-
-    bz_nt = None
-    bt_nt = None
-    mag_raw = cached.get("mag")
-    if isinstance(mag_raw, list) and mag_raw:
-        mag_raw = mag_raw[-1]
-    if isinstance(mag_raw, dict):
-        try:
-            bz_val = mag_raw.get("bz_gsm") if mag_raw.get("bz_gsm") is not None else mag_raw.get("Bz")
-            bt_val = mag_raw.get("bt") if mag_raw.get("bt") is not None else mag_raw.get("Bt")
-            if bz_val is not None:
-                bz_nt = round(float(bz_val), 1)
-            if bt_val is not None:
-                bt_nt = round(float(bt_val), 1)
-        except Exception:
-            pass
-
-    # Parse GOES 6h X-ray flux (long wavelength 0.1-0.8nm channel)
-    xray_flux = 1.2e-6
-    xray_measured = False
-    xray_peak_6h: float | None = None
+    xray_flux = xray_peak_6h = None
     xray_peak_class = "—"
     xray_series: list[dict[str, Any]] = []
-    if isinstance(cached.get("xray"), list):
-        long_rows = [r for r in cached["xray"] if isinstance(r, dict) and r.get("energy") == "0.1-0.8nm"]
-        if not long_rows:
-            long_rows = [r for r in cached["xray"] if isinstance(r, dict)]
+    long_rows = _flux_rows(cached.get("xray"))
+    if long_rows:
         valid_fluxes: list[tuple[int, float]] = []
         for idx, row in enumerate(long_rows):
             try:
@@ -561,28 +515,11 @@ async def get_space_weather(
                     xray_series.append({"time": row.get("time_tag", ""), "flux": f})
             except Exception:
                 continue
-        if long_rows:
-            try:
-                latest_f = float(long_rows[-1]["flux"])
-                if latest_f > 0 and math.isfinite(latest_f):
-                    xray_flux = latest_f
-                    xray_measured = True
-            except Exception:
-                pass
-    xray_class, xray_state = _xray_class(xray_flux)
-
-    # Parse Sunspot Number (latest monthly observed or estimate from SFI)
-    sunspot_num = max(0, int(round((sfi - 63.0) * 1.15)))
-    if isinstance(cached.get("sunspots"), list) and cached["sunspots"]:
-        try:
-            latest = cached["sunspots"][-1]
-            if latest.get("ssn") is not None:
-                sunspot_num = int(round(float(latest["ssn"])))
-        except Exception:
-            pass
-
-    # Parse NOAA R/S/G scales
-    scales = {"R": "R0", "S": "S0", "G": "G0", "R_text": "none", "S_text": "none", "G_text": "none"}
+        xray_flux = float(long_rows[-1]["flux"])
+    xray_class, xray_state = _xray_class(xray_flux) if xray_flux else ("—", "Unavailable")
+    ssn = number(_last(cached.get("sunspots")).get("ssn"))
+    sunspot_num = round(ssn) if ssn is not None and ssn >= 0 else None
+    scales = {"R": "R—", "S": "S—", "G": "G—", "R_text": "unknown", "S_text": "unknown", "G_text": "unknown"}
     if isinstance(cached.get("scales"), dict):
         now_sc = cached["scales"].get("0") or {}
         for k in ("R", "S", "G"):
@@ -592,24 +529,31 @@ async def get_space_weather(
                 scales[f"{k}_text"] = blk.get("Text") or "none"
 
     now_utc = datetime.now(timezone.utc)
-    prop = _compute_hf_propagation(sfi=sfi, kp=kp, xray_flux=xray_flux, lat=lat, lon=lon)
-    storm_alerts = _build_storm_alerts(
-        kp=kp,
-        a_index=a_index,
-        bz_nt=bz_nt,
-        xray_flux=xray_flux if xray_measured else None,
-        xray_class=xray_class,
-        wind_kms=wind_kms,
-        scales=scales,
-    )
-    vhf_status = _compute_vhf_status(kp=kp, bz_nt=bz_nt, sfi=sfi, lat=lat, now=now_utc)
-    muf_24h = _compute_muf_24h(sfi=sfi, kp=kp, lat=lat, lon=lon, now=now_utc)
+    def fresh(key):
+        return health[key]["state"] == "fresh"
 
+    ready = sfi is not None and kp is not None and fresh("sfi") and fresh("kp")
+    el = solar_elevation_deg(lat, lon)
+    prop = {"solar_elevation_deg": round(el, 1), "is_day": el > -4,
+            "is_grayline": abs(el) <= 8, "muf_mhz": None, "fof2_mhz": None, "bands": []}
+    if ready and fresh("xray") and xray_flux is not None:
+        prop = _compute_hf_propagation(sfi=sfi, kp=kp, xray_flux=xray_flux, lat=lat, lon=lon)
+    storm_alerts = _build_storm_alerts(
+        kp=kp if fresh("kp") else None, a_index=a_index,
+        bz_nt=bz_nt if fresh("mag") else None,
+        xray_flux=xray_flux if fresh("xray") else None,
+        xray_class=xray_class, wind_kms=wind_kms if fresh("wind") else None,
+        scales=scales if fresh("scales") else {},
+    )
+    vhf_status = _compute_vhf_status(kp=kp, bz_nt=bz_nt if fresh("mag") else None,
+                                     sfi=sfi, lat=lat, now=now_utc) if ready else None
+    muf_24h = _compute_muf_24h(sfi=sfi, kp=kp, lat=lat, lon=lon, now=now_utc) if ready else []
     return {
-        "fetched_at": _LAST_SWPC_FETCH_UTC or now_utc.isoformat(),
-        "sfi": round(sfi, 1),
+        "health": health,
+        "fetched_at": min((h["received_at"] for h in health.values() if h["received_at"]), default=None),
+        "sfi": round(sfi, 1) if sfi is not None else None,
         "sunspots": sunspot_num,
-        "kp": round(kp, 2),
+        "kp": kp,
         "kp_delta_3h": kp_delta_3h,
         "a_index": a_index,
         "xray_flux": xray_flux,

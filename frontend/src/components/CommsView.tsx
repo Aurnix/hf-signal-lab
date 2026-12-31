@@ -872,7 +872,8 @@ export const CommsView: React.FC<Props> = ({
       lastLocIdRef.current = location.id;
       const sysText = `ARQ LINK READY [SIMULATED] · PEER ${activePeer} · MCS 6 (16-QAM / LDPC 2/3 IR-HARQ)`;
       const wxText = `WX PKT #01: ${location.name} (${location.grid}) ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`;
-      const propText = `PROP BULLETIN: SFI ${Math.round(dashboard.space_weather.sfi)} · Kp ${dashboard.space_weather.kp} · X-Ray ${dashboard.space_weather.xray_class} · MUF ${dashboard.space_weather.propagation.muf_mhz} MHz`;
+      const propText = dashboard.bulletins.find(b => b.id === "swx-hf-prop")?.body
+        ?? "Propagation bulletin unavailable.";
 
       setMessages([
         {
@@ -899,7 +900,7 @@ export const CommsView: React.FC<Props> = ({
           dir: "RX",
           from: "NOAA-SWPC",
           text: propText,
-          meta: "LIVE SWPC FEED",
+          meta: "SIMULATED SESSION",
           crcOk: true,
         },
       ]);
@@ -1310,7 +1311,7 @@ export const CommsView: React.FC<Props> = ({
           receivedAt: rxTime,
           version: decoded.version ?? v2Info.version,
           sourceCallsign: activePeer,
-          sourceLabel: "LIVE LOCAL FRAME",
+          sourceLabel: "DASHBOARD FRAME",
           loadedDashboard: null,
           loadedIntoWx: false,
         });
@@ -1334,7 +1335,7 @@ export const CommsView: React.FC<Props> = ({
         receivedAt: rxTime,
         version: decoded.version ?? v2Info.version,
         sourceCallsign: activePeer,
-        sourceLabel: "LIVE LOCAL FRAME",
+        sourceLabel: "DASHBOARD FRAME",
         loadedDashboard: null,
         loadedIntoWx: false,
       });
@@ -1358,7 +1359,7 @@ export const CommsView: React.FC<Props> = ({
         receivedAt: new Date().toISOString().slice(11, 19) + "Z",
         version: v2Info.version,
         sourceCallsign: activePeer,
-        sourceLabel: "LIVE LOCAL FRAME",
+        sourceLabel: "DASHBOARD FRAME",
         loadedDashboard: null,
         loadedIntoWx: false,
       });
@@ -1602,7 +1603,7 @@ export const CommsView: React.FC<Props> = ({
       if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
       const { wb, rb, tx4k, ratio, crc } = populateVerifiedWxV2FromIngest(
         res,
-        "INGESTED LIVE PACKET",
+        "IMPORTED PACKET",
         true
       );
       const qthGrid = res.decoded.qth?.grid || location.grid;
@@ -1946,9 +1947,9 @@ export const CommsView: React.FC<Props> = ({
   // Propagation status summary for top center strip
   const propStrip = useMemo(() => {
     const sw = dashboard?.space_weather;
-    if (!sw) {
+    if (!sw || sw.kp == null || sw.sfi == null || !sw.propagation.bands.length) {
       return {
-        label: "SYNCING",
+        label: sw ? "UNAVAILABLE" : "SYNCING",
         glyph: "●",
         tone: "info" as const,
         mufMhz: null as number | null,
@@ -2180,7 +2181,7 @@ export const CommsView: React.FC<Props> = ({
               <Mail size={11} />
               WX MAILBOX
             </span>
-            <span className="pill ok">● {bulletins.length} LIVE</span>
+            <span className="pill ok">{bulletins.length} BULLETINS</span>
           </div>
           <div className="panel-body tight">
             <div className="kv-row">
@@ -2188,7 +2189,7 @@ export const CommsView: React.FC<Props> = ({
               <span className="kv-val">{txCount} / 0</span>
             </div>
             <div style={{ marginTop: 6, fontSize: 9.5, color: "var(--text-dim)", marginBottom: 4, letterSpacing: "0.05em" }}>
-              LIVE GENERATED BULLETINS
+              GENERATED BULLETINS
             </div>
             {bulletins.map((b) => {
               const bBytes = byteLen(b.body);
@@ -2600,7 +2601,7 @@ export const CommsView: React.FC<Props> = ({
                           ? "DECODING…"
                           : wxV2State.status === "rejected"
                           ? "RE-TX CLEAN PACKET"
-                          : "DECODE LIVE PACKET"}
+                          : "DECODE FRAME"}
                       </button>
 
                       <button
@@ -3053,10 +3054,10 @@ export const CommsView: React.FC<Props> = ({
                         <Binary size={15} color="var(--accent)" />
                         <div>
                           <div style={{ fontWeight: 700, color: "var(--text-value)" }}>
-                            LIVE BINARY FRAME READY ({v2Info ? `${v2WireBytes} B wire · 0x${v2Info.crc32_hex.toUpperCase()}` : "waiting for payload"})
+                            DASHBOARD BINARY FRAME ({v2Info ? `${v2WireBytes} B wire · 0x${v2Info.crc32_hex.toUpperCase()}` : "waiting for payload"})
                           </div>
                           <div style={{ fontSize: 9.5, color: "var(--text-soft)" }}>
-                            Click <strong>DECODE LIVE PACKET</strong> (or <strong>TX WX_V2 BIN</strong>) to transmit, verify CRC-32, and reconstruct the synoptic field offline.
+                            Click <strong>DECODE FRAME</strong> (or <strong>TX WX_V2 BIN</strong>) to transmit, verify CRC-32, and reconstruct the synoptic field offline.
                           </div>
                         </div>
                       </div>

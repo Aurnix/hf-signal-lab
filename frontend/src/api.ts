@@ -242,11 +242,13 @@ export function fmtWind(
   units: UnitSystem
 ): string {
   if (units === "metric") {
-    const w = windKmh != null ? Math.round(windKmh) : 0;
+    if (windKmh == null) return "—";
+    const w = Math.round(windKmh);
     const g = gustKmh != null && gustKmh > w + 4 ? ` G${Math.round(gustKmh)}` : "";
     return `${dirCard} ${w}${g} km/h`;
   }
-  const w = windKt != null ? Math.round(windKt) : 0;
+  if (windKt == null) return "—";
+  const w = Math.round(windKt);
   const g = gustKt != null && gustKt > w + 3 ? ` G${Math.round(gustKt)}` : "";
   return `${dirCard} ${w}${g} kt`;
 }

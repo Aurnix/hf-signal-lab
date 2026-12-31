@@ -254,7 +254,8 @@ def _slice_cached_synoptic(
             "lon_max": round(s_lon_max, 4),
         },
         "grid_resolution": f"{ny}x{nx} (cached)",
-        "grid_points": ny * nx,
+        "grid_points": len(wind_barbs),
+        "grid_state": "stale",
         "model_tier": "Open-Meteo",
         "hrrr_warming": False,
         "hrrr_status": hrrr_conus.get_hrrr_status(),
@@ -1006,11 +1007,10 @@ async def _build_synoptic_payload(
             t_raw = c.get("temperature_2m")
             w_raw = c.get("wind_speed_10m")
             d_raw = c.get("wind_direction_10m")
-            p = float(p_raw) if isinstance(p_raw, (int, float)) and math.isfinite(p_raw) else 1013.2
-            t = float(t_raw) if isinstance(t_raw, (int, float)) and math.isfinite(t_raw) else 10.0
-            wkmh = float(w_raw) if isinstance(w_raw, (int, float)) and math.isfinite(w_raw) else 0.0
-            wkt = kmh_to_kt(wkmh) or 0.0
-            wdir = float(d_raw) if isinstance(d_raw, (int, float)) and math.isfinite(d_raw) else 0.0
+            if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (p_raw, t_raw, w_raw, d_raw)):
+                continue
+            p, t, wkmh, wdir = map(float, (p_raw, t_raw, w_raw, d_raw))
+            wkt = kmh_to_kt(wkmh)
             pressure_grid[j][i] = p
             temp_grid[j][i] = t
             # Meteorological vector components (wind blowing FROM wdir)
@@ -1029,7 +1029,7 @@ async def _build_synoptic_payload(
                 }
             )
 
-    all_ok = ok_batches == len(batches)
+    all_ok = ok_batches == len(batches) and len(wind_barbs) == ny * nx
     if all_ok:
         _store_raw_grid(
             f"{ny}x{nx}:{round(lat_min, 2)}:{round(lat_max, 2)}:{round(lon_min, 2)}:{round(lon_max, 2)}",
@@ -1073,8 +1073,8 @@ async def _build_synoptic_payload(
         )
     else:
         p_vals = [b["pressure_hpa"] for b in wind_barbs]
-        p_min = min(p_vals) if p_vals else 1013.2
-        p_max = max(p_vals) if p_vals else 1013.2
+        p_min = min(p_vals) if p_vals else None
+        p_max = max(p_vals) if p_vals else None
         isobars = []
         centers = []
         fronts = []
@@ -1093,13 +1093,15 @@ async def _build_synoptic_payload(
             "lon_max": round(lon_max, 4),
         },
         "grid_resolution": f"{ny}x{nx}",
-        "grid_points": ny * nx,
+        "grid_points": len(wind_barbs),
+        "grid_state": "fresh" if all_ok else "partial" if wind_barbs else "unavailable",
         "model_tier": "Open-Meteo",
         "hrrr_warming": False,
         "hrrr_status": hrrr_conus.get_hrrr_status(),
         "qth_forecast": None,
         "isobar_step_hpa": step_hpa,
-        "pressure_range": {"min_hpa": round(p_min, 1), "max_hpa": round(p_max, 1)},
+        "pressure_range": {"min_hpa": round(p_min, 1) if p_min is not None else None,
+                           "max_hpa": round(p_max, 1) if p_max is not None else None},
         "isobars": isobars,
         "centers": centers,
         "fronts": fronts,
@@ -1112,7 +1114,7 @@ async def _build_synoptic_payload(
 
 
 def _merge_stale_synoptic(stale: dict[str, Any], fresh_out: dict[str, Any]) -> dict[str, Any]:
-    merged = {**stale, "grayline": grayline_terminator()}
+    merged = {**stale, "grid_state": "stale", "grayline": grayline_terminator()}
     if (fresh_out.get("rainviewer") or {}).get("radar"):
         merged["rainviewer"] = fresh_out["rainviewer"]
     if fresh_out.get("metar_pins"):

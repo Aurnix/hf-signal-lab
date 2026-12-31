@@ -1,3 +1,4 @@
+import { alertStatus } from "../feeds";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -1296,7 +1297,7 @@ export const PwsModal: React.FC<{
                 <span>
                   <span style={{ color: "var(--text-dim)" }}>WIND:</span>{" "}
                   <strong style={{ color: "var(--text-value)" }}>
-                    {pwsLive.wind_kt ?? 0} kt (G{pwsLive.gust_kt ?? 0}) @ {pwsLive.wind_dir_deg ?? "—"}°
+                    {pwsLive.wind_kt ?? "—"} kt (G{pwsLive.gust_kt ?? "—"}) @ {pwsLive.wind_dir_deg ?? "—"}°
                   </strong>
                 </span>
                 <span>
@@ -1888,6 +1889,7 @@ export const X6100PreviewModal: React.FC<{
   const cur = dashboard?.weather.current;
   const loc = dashboard?.location;
   const swx = dashboard?.space_weather;
+  const alertInfo = alertStatus(dashboard);
   const alerts = dashboard?.weather.alerts ?? [];
   const bundle = dashboard?.wx_bundle;
 
@@ -2225,7 +2227,7 @@ export const X6100PreviewModal: React.FC<{
                   <div style={lcdRowStyle}>
                     <span style={lcdLabelStyle}>PRECIP / TYPE</span>
                     <span style={lcdValStyle}>
-                      {cur.precip_prob}% · {(cur.precip_type || "none").toUpperCase()}
+                      {cur.precip_prob == null ? "—" : cur.precip_prob + "% · " + cur.precip_type}
                     </span>
                   </div>
                   <div style={{ ...lcdRowStyle, borderBottom: "none" }}>
@@ -2248,7 +2250,7 @@ export const X6100PreviewModal: React.FC<{
                   <div style={lcdRowStyle}>
                     <span style={lcdLabelStyle}>CEILING / VIS</span>
                     <span style={lcdValStyle}>
-                      {cur.ceiling_ft != null ? `${cur.ceiling_ft} ft` : "UNL"} ·{" "}
+                      {cur.ceiling_ft != null ? `${cur.ceiling_ft} ft` : ["CLR", "SKC", "CAVOK", "FEW", "SCT"].includes(cur.cloud_cover_str) ? "UNL" : "—"} ·{" "}
                       {fmtVis(cur.visibility_sm, cur.visibility_km, units)}
                     </span>
                   </div>
@@ -2266,13 +2268,13 @@ export const X6100PreviewModal: React.FC<{
                   <div style={lcdRowStyle}>
                     <span style={lcdLabelStyle}>SOLAR / MUF</span>
                     <span style={{ ...lcdValStyle, color: "var(--ok)" }}>
-                      SFI {Math.round(swx?.sfi ?? 0)} · Kp {swx?.kp ?? 0} · {swx?.propagation.muf_mhz ?? 0} MHz
+                      SFI {swx?.sfi ?? "—"} · Kp {swx?.kp ?? "—"} · {swx?.propagation.muf_mhz ?? "—"} MHz
                     </span>
                   </div>
                   <div style={{ ...lcdRowStyle, borderBottom: "none" }}>
                     <span style={lcdLabelStyle}>NWS ALERTS</span>
-                    <span style={{ ...lcdValStyle, color: alerts.length ? "var(--err)" : "var(--ok)" }}>
-                      {alerts.length ? `${alerts.length} ACTIVE` : "NONE"}
+                    <span style={{ ...lcdValStyle, color: alerts.length ? "var(--err)" : alertInfo.clear ? "var(--ok)" : "var(--warn)" }}>
+                      {alertInfo.label}
                     </span>
                   </div>
                 </div>
@@ -2325,7 +2327,7 @@ export const X6100PreviewModal: React.FC<{
                   {units === "metric"
                     ? `${Math.round(r.wind_kmh ?? 0)}km/h`
                     : `${Math.round(r.wind_kt ?? 0)}kt`}{" "}
-                  · <span style={{ color: r.precip_prob >= 40 ? "var(--info)" : "var(--text-dim)" }}>POP {r.precip_prob}%</span>
+                  · <span style={{ color: r.precip_prob != null && r.precip_prob >= 40 ? "var(--info)" : "var(--text-dim)" }}>POP {r.precip_prob == null ? "—" : r.precip_prob + "%"}</span>
                 </div>
               </div>
             ))}
@@ -2352,12 +2354,12 @@ export const X6100PreviewModal: React.FC<{
               }}
             >
               {[
-                { lbl: "SFI 10.7", val: String(Math.round(swx.sfi)), col: "var(--accent)" },
-                { lbl: "SUNSPOTS", val: String(swx.sunspots), col: "var(--text-value)" },
-                { lbl: "Kp INDEX", val: String(swx.kp), col: swx.kp >= 5 ? "var(--err)" : swx.kp >= 4 ? "var(--warn)" : "var(--ok)" },
+                { lbl: "SFI 10.7", val: String(swx.sfi ?? "—"), col: "var(--accent)" },
+                { lbl: "SUNSPOTS", val: String(swx.sunspots ?? "—"), col: "var(--text-value)" },
+                { lbl: "Kp INDEX", val: String(swx.kp ?? "—"), col: swx.kp == null ? "var(--text-dim)" : swx.kp >= 5 ? "var(--err)" : swx.kp >= 4 ? "var(--warn)" : "var(--ok)" },
                 { lbl: "X-RAY", val: swx.xray_class, col: "var(--warn)" },
-                { lbl: "foF2", val: `${swx.propagation.fof2_mhz} MHz`, col: "var(--text-value)" },
-                { lbl: "MUF(3000)", val: `${swx.propagation.muf_mhz} MHz`, col: "var(--ok)" },
+                { lbl: "foF2", val: `${swx.propagation.fof2_mhz ?? "—"} MHz`, col: "var(--text-value)" },
+                { lbl: "MUF(3000)", val: `${swx.propagation.muf_mhz ?? "—"} MHz`, col: "var(--ok)" },
               ].map((m) => (
                 <div key={m.lbl}>
                   <div style={{ fontSize: 9, color: "var(--text-dim)", fontWeight: 700, letterSpacing: "0.06em" }}>{m.lbl}</div>
@@ -2442,8 +2444,8 @@ export const X6100PreviewModal: React.FC<{
                 </div>
               ))
             ) : (
-              <div className="panel" style={{ padding: 28, textAlign: "center", color: "var(--ok)", fontSize: 15, fontWeight: 700 }}>
-                NO ACTIVE ADVISORIES FOR {loc?.name?.toUpperCase() || "QTH"}
+              <div className="panel" style={{ padding: 28, textAlign: "center", color: alertInfo.clear ? "var(--ok)" : "var(--warn)", fontSize: 15, fontWeight: 700 }}>
+                {alertInfo.text}
               </div>
             )}
           </div>

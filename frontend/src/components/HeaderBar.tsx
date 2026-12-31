@@ -1,3 +1,5 @@
+import { FeedStatus } from "./FeedStatus";
+import { feedSummary } from "../feeds";
 import React, { useEffect, useRef, useState } from "react";
 import {
   HelpCircle,
@@ -31,6 +33,7 @@ export interface Props {
   activeTheme: ThemePack;
   dashboard: DashboardPayload | null;
   loading: boolean;
+  failed: boolean;
   onRefresh: () => void;
   onSelectTheme: (themeId: string) => void;
   onSelectUnits: (units: UnitSystem) => void;
@@ -74,39 +77,6 @@ function formatModelLabel(model: string): string {
   }
 }
 
-function formatAge(ageSec: number): string {
-  if (ageSec < 60) return `${ageSec}s`;
-  if (ageSec < 3600) return `${Math.floor(ageSec / 60)}m`;
-  if (ageSec < 86400) return `${Math.floor(ageSec / 3600)}h`;
-  return `${Math.floor(ageSec / 86400)}d`;
-}
-
-function computeFreshness(
-  fetchedAt: string | undefined,
-  nowMs: number,
-  hasDashboard: boolean
-): { label: string; tone: "ok" | "info" | "warn"; iso: string | null } {
-  if (!hasDashboard) {
-    return { label: "INIT", tone: "warn", iso: null };
-  }
-  if (!fetchedAt) {
-    return { label: "LIVE", tone: "ok", iso: null };
-  }
-  const parsed = Date.parse(fetchedAt);
-  if (!Number.isFinite(parsed)) {
-    return { label: "LIVE", tone: "ok", iso: fetchedAt };
-  }
-  const ageSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
-  const ageStr = formatAge(ageSec);
-  if (ageSec < 300) {
-    return { label: `LIVE · ${ageStr}`, tone: "ok", iso: fetchedAt };
-  }
-  if (ageSec < 600) {
-    return { label: `LIVE · ${ageStr}`, tone: "info", iso: fetchedAt };
-  }
-  return { label: `STALE · ${ageStr}`, tone: "warn", iso: fetchedAt };
-}
-
 export const HeaderBar: React.FC<Props> = ({
   mode,
   setMode,
@@ -117,6 +87,7 @@ export const HeaderBar: React.FC<Props> = ({
   activeTheme,
   dashboard,
   loading,
+  failed,
   onRefresh,
   onSelectTheme,
   onSelectUnits,
@@ -196,12 +167,8 @@ export const HeaderBar: React.FC<Props> = ({
     // fallback to system local
   }
 
-  const freshness = computeFreshness(
-    dashboard?.weather?.fetched_at,
-    now.getTime(),
-    Boolean(dashboard)
-  );
-  const modelTier = dashboard?.synoptic?.model_tier || "GFS 0.25°";
+  const summary = feedSummary(dashboard, failed, now.getTime());
+  const modelTier = dashboard?.synoptic?.model_tier || "GRID —";
   const isHrrrTier = modelTier.toUpperCase().includes("HRRR");
   const hfRxMeta = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta : null;
   const offlineReadyPct = dashboard?.offline_readiness?.ready_score_pct ?? 0;
@@ -368,32 +335,16 @@ export const HeaderBar: React.FC<Props> = ({
             )}
           </button>
 
-          <span
-            className={`pill freshness-pill ${freshness.tone}`}
-            title={
-              freshness.iso
-                ? `Weather feed fetched: ${freshness.iso}${
-                    dashboard?.system?.latency_ms != null
-                      ? ` · API ${dashboard.system.latency_ms}ms`
-                      : ""
-                  }`
-                : "Waiting for initial live feed sync"
-            }
-            role="status"
-            aria-live="off"
-          >
-            <span className={`freshness-dot ${freshness.tone}`} />
-            {freshness.label}
-          </span>
+          <FeedStatus data={dashboard} now={now.getTime()} failed={failed} loading={loading} retry={onRefresh} />
 
           <button
             className="chrome-btn"
             onClick={onRefresh}
             disabled={loading}
-            title="Refresh All Live Feeds (R)"
+            title={hfRxMeta ? "Manage packet (O)" : "Refresh feeds (R)"}
           >
             <RefreshCw size={12} className={loading ? "spin" : ""} />
-            <span>{loading ? "SYNC..." : "SYNC"}</span>
+            <span>{loading ? "SYNC..." : hfRxMeta ? "INBOX" : "SYNC"}</span>
           </button>
 
           <div
@@ -508,7 +459,7 @@ export const HeaderBar: React.FC<Props> = ({
               <span className="tele-sep">|</span>
               WX-FEED:{" "}
               <strong style={{ color: dashboard && !loading ? "var(--ok)" : "var(--warn)" }}>
-                {!dashboard ? "INIT" : loading ? "SYNC" : freshness.tone === "warn" ? "STALE" : "LIVE"}
+                {loading ? "SYNC" : summary}
               </strong>
               <span className="tele-sep">|</span>
               L4-CODEC:{" "}
@@ -527,7 +478,7 @@ export const HeaderBar: React.FC<Props> = ({
             >
               <MapPin size={11} style={{ flexShrink: 0 }} />
               <span className="tele-qth-text">
-                QTH: {activeLocation.name} · {activeLocation.grid} ·{" "}
+                {hfRxMeta ? "VIEW" : "QTH"}: {activeLocation.name} · {activeLocation.grid} ·{" "}
                 {fmtCoords(activeLocation.lat, activeLocation.lon)}
                 {activeLocation.icao ? ` · ${activeLocation.icao}` : ""}
               </span>

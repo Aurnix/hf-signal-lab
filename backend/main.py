@@ -141,9 +141,9 @@ class WxBundleDecodeRequest(BaseModel):
 class WxBundleIngestRequest(BaseModel):
     wire_b64: str = Field(..., min_length=8)
     from_callsign: str = Field(default="HF-PEER", max_length=24)
-    freq_hz: int = Field(default=7074000, ge=100_000, le=500_000_000)
-    mode: str = Field(default="FIREBALL MCS 6", max_length=40)
-    snr_db: float = Field(default=11.5, ge=-30.0, le=60.0)
+    freq_hz: int | None = Field(default=None, ge=100_000, le=500_000_000)
+    mode: str = Field(default="IMPORT", max_length=40)
+    snr_db: float | None = Field(default=None, ge=-30.0, le=60.0)
     station_name: str | None = None
 
 
@@ -324,18 +324,14 @@ async def dashboard(
             tasks.append(get_synoptic_map(lat=lat_f, lon=lon_f, client=client))
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Auto-offline fallback to latest received HF packet if live weather completely failed
+        # A different station's newest packet must never replace the requested QTH.
+        # Keep packets selectable explicitly through the inbox.
         if isinstance(results[0], Exception):
-            rx_all = list_rx_packets()
-            if rx_all:
-                out = build_dashboard_from_rx_packet(rx_all[0])
-                out["hf_rx_packets"] = rx_all
-                out["offline_readiness"] = get_offline_readiness()
-                return out
-            raise results[0]
-
+            raise HTTPException(status_code=503, detail="Station data unavailable")
         weather = results[0]
-        space_wx = results[1] if not isinstance(results[1], Exception) else {}
+        if isinstance(results[1], Exception):
+            raise HTTPException(status_code=503, detail="Space weather processing failed")
+        space_wx = results[1]
         marine = results[2] if not isinstance(results[2], Exception) else {"available": False}
         synoptic = results[3] if (include_synoptic and len(results) > 3 and not isinstance(results[3], Exception)) else None
 
@@ -345,7 +341,8 @@ async def dashboard(
             if marine and marine.get("available"):
                 from .providers.marine import beaufort_scale, compute_marine_safety
 
-                w_kt = float(cur.get("wind_kt") or 0.0)
+                fresh = weather["health"]["surface"]["state"] == "fresh"
+                w_kt = cur.get("wind_kt") if fresh else None
                 g_kt = cur.get("gust_kt")
                 m_cur = marine.get("current") or {}
                 m_cur["beaufort"] = beaufort_scale(w_kt)
@@ -355,10 +352,10 @@ async def dashboard(
                     w_kt,
                     g_kt,
                     m_cur.get("sst_c"),
-                    alerts=weather.get("alerts"),
+                    alerts=weather["alerts"] if weather["health"]["alerts"]["state"] == "fresh" else None,
                 )
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError):
+            marine["safety"] = None
 
         if synoptic is not None:
             b = synoptic.get("bounds") or {}
@@ -684,6 +681,7 @@ async def hf_rx_simulate_peer(request: Request, body: SimulatePeerRequest) -> di
         freq_hz=7074000,
         mode="FIREBALL MCS 6",
         snr_db=11.8,
+        origin="simulation",
         station_name=name,
     )
     dash = build_dashboard_from_rx_packet(res["packet"])
@@ -745,9 +743,8 @@ async def winlink_grib_request(request: Request, body: SaildocsQueryRequest) -> 
         ing = ingest_wx_packet(
             wire_b64=res["v2_binary"]["wire_b64"],
             from_callsign=body.from_callsign,
-            freq_hz=7074000,
-            mode="SAILDOCS / WX_V2",
-            snr_db=12.4,
+            mode="LOCAL GFS",
+            origin="local_gfs",
             station_name=body.station_name or f"Box {body.lat_min:.0f}..{body.lat_max:.0f}",
         )
         dash = build_dashboard_from_rx_packet(ing["packet"])

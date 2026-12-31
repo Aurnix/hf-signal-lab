@@ -590,6 +590,62 @@ function fmtTideUtcShort(iso: string): string {
   return `${iso.slice(5, 10)} ${iso.slice(11, 16)}Z`;
 }
 
+// Never pass missing measurements to the continuous chart's numeric scales.
+function sparseSeries(rows: HourlyPoint[], tab: ChartTab) {
+  if (tab === "marine" || tab === "7day") return false;
+  return rows.some(p => tab === "wind" ? p.wind_kt == null || p.gust_kt == null
+    : tab === "baro" ? p.pressure_hpa == null || p.temp_c == null || p.dewp_c == null
+    : tab === "precip" ? p.precip_mm == null || p.snowfall_cm == null || p.precip_prob == null
+    : p.temp_c == null || p.dewp_c == null || p.precip_prob == null);
+}
+
+function PartialChart({ rows, tab, units, index, select }: {
+  rows: HourlyPoint[]; tab: ChartTab; units: UnitSystem;
+  index: number | null; select: (idx: number) => void;
+}) {
+  const last = rows.length - 1;
+  const i = Math.min(index ?? 0, last);
+  const point = rows[i];
+  const wind = tab === "wind";
+  const values = rows.map(p => wind ? (units === "metric" ? p.wind_kmh : p.wind_kt)
+    : tab === "baro" ? (units === "aviation" && p.pressure_hpa != null ? hpaToInhg(p.pressure_hpa) : p.pressure_hpa)
+    : tab === "precip" ? p.precip_mm : units === "imperial" ? p.temp_f : p.temp_c);
+  const valid = values.filter((v): v is number => v != null && Number.isFinite(v));
+  const min = Math.floor(Math.min(...valid)) - 1;
+  const max = Math.ceil(Math.max(...valid)) + 1;
+  const x = (j: number) => 48 + 330 * j / Math.max(1, last);
+  const y = (v: number) => 113 - 96 * (v - min) / (max - min);
+  const unit = wind ? units === "metric" ? "km/h" : "kt"
+    : tab === "baro" ? units === "aviation" ? "inHg" : "hPa"
+    : tab === "precip" ? "mm" : units === "imperial" ? "°F" : "°C";
+  const desc = `+${point.offset_h}h · ${values[i]?.toFixed(1) ?? "—"} ${unit} · PoP ${point.precip_prob == null ? "—" : point.precip_prob + "%"}`;
+  return (
+    <div style={{ minHeight: 0, display: "flex", flexDirection: "column", gap: 4, fontSize: 11 }}>
+      <strong style={{ color: "var(--text-value)" }}>{desc}</strong>
+      {valid.length ? (
+        <svg viewBox="0 0 390 140" style={{ minHeight: 0, width: "100%", flex: 1 }}
+          role="img" aria-label={`Forecast in ${unit}. Gaps indicate missing values.`}>
+          {[max, (max + min) / 2, min].map(v => <g key={v}>
+            <text x={42} y={y(v) + 4} textAnchor="end" fill="var(--text-soft)">{v.toFixed(1)}</text>
+            <line x1={48} x2={378} y1={y(v)} y2={y(v)} stroke="var(--border-strong)" />
+          </g>)}
+          {values.map((v, j) => v == null ? null : (
+            <g key={j} stroke="var(--accent)" strokeWidth={2}>
+              {values[j - 1] != null && <line x1={x(j - 1)} y1={y(values[j - 1]!)} x2={x(j)} y2={y(v)} />}
+              <circle cx={x(j)} cy={y(v)} r={i === j ? 4 : 1} fill="var(--text-value)" />
+            </g>
+          ))}
+          <line x1={x(i)} x2={x(i)} y1={8} y2={117} stroke="var(--warn)" />
+          <text x={48} y={132} fill="var(--text-soft)">+{rows[0].offset_h}h</text>
+          <text x={378} y={132} textAnchor="end" fill="var(--text-soft)">+{rows[last].offset_h}h</text>
+        </svg>
+      ) : <span>No readings in {unit} for this period.</span>}
+      <input type="range" min={0} max={last} value={i} aria-label="Inspect forecast hour"
+        aria-valuetext={desc} onChange={e => select(Number(e.target.value))} />
+    </div>
+  );
+}
+
 export const MeteogramPanel: React.FC<Props> = ({
   dashboard,
   units,
@@ -1622,11 +1678,7 @@ export const MeteogramPanel: React.FC<Props> = ({
           </span>
           {hfRxMeta?.active && (
             <span
-              title={`Offline HF-RX packet from ${hfRxMeta.from_callsign} · ${(
-                hfRxMeta.freq_hz / 1_000_000
-              ).toFixed(3)} MHz ${hfRxMeta.mode} · SNR ${hfRxMeta.snr_db} dB · ${
-                hfRxMeta.wire_bytes
-              } B · CRC ${hfRxMeta.crc32_hex}`}
+              title={`${hfRxMeta.mode} · ${hfRxMeta.from_callsign} · ${hfRxMeta.wire_bytes} B · CRC ${hfRxMeta.crc32_hex}`}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -3565,7 +3617,9 @@ export const MeteogramPanel: React.FC<Props> = ({
           </div>
         ) : (
           <>
-            {/* Interactive SVG Meteogram */}
+            {received || sparseSeries(slice, tab) ? (
+              <PartialChart rows={slice} tab={tab} units={units} index={pinnedIdx} select={setPinnedIdx} />
+            ) : (
             <div
               style={{
                 position: "relative",
@@ -4933,17 +4987,17 @@ export const MeteogramPanel: React.FC<Props> = ({
                       <span>
                         POP{" "}
                         <strong style={{ color: "#38bdf8" }}>
-                          {Math.round(finiteOr(hovered.precip_prob, 0))}%
+                          {hovered.precip_prob == null ? "—" : Math.round(hovered.precip_prob) + "%"}
                         </strong>{" "}
                         · RN{" "}
                         <strong>
-                          {finiteOr(hovered.precip_mm, 0).toFixed(1)}mm
+                          {hovered.precip_mm?.toFixed(1) ?? "—"}mm
                         </strong>
                         {finiteOr(hovered.snowfall_cm, 0) > 0
                           ? ` · SN ${finiteOr(hovered.snowfall_cm, 0).toFixed(1)}cm`
                           : ""}{" "}
                         · UV{" "}
-                        <strong>{finiteOr(hovered.uv_index, 0).toFixed(1)}</strong>
+                        <strong>{hovered.uv_index?.toFixed(1) ?? "—"}</strong>
                       </span>
                       {hoverDelta && !hoverDelta.isNow && (
                         <span
@@ -5015,6 +5069,7 @@ export const MeteogramPanel: React.FC<Props> = ({
               </div>
             </div>
 
+            )}
             {/* 48H Outlook Forecast Grid Table (+06h .. +48h) */}
             <div
               style={{
@@ -5153,13 +5208,13 @@ export const MeteogramPanel: React.FC<Props> = ({
                             style={{
                               textAlign: "right",
                               color:
-                                r.precip_prob >= 50
+                                r.precip_prob != null && r.precip_prob >= 50
                                   ? "#38bdf8"
                                   : "var(--text-soft)",
-                              fontWeight: r.precip_prob >= 50 ? 700 : 500,
+                              fontWeight: r.precip_prob != null && r.precip_prob >= 50 ? 700 : 500,
                             }}
                           >
-                            {r.precip_prob}%
+                            {r.precip_prob == null ? '—' : r.precip_prob + '%'}
                           </td>
                           <td
                             style={{
