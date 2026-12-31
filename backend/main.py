@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 import os
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import psutil
@@ -143,6 +143,7 @@ class WxBundleIngestRequest(BaseModel):
     from_callsign: str = Field(default="HF-PEER", max_length=24)
     freq_hz: int | None = Field(default=None, ge=100_000, le=500_000_000)
     mode: str = Field(default="IMPORT", max_length=40)
+    origin: Literal["import", "local_weather"] = "import"
     snr_db: float | None = Field(default=None, ge=-30.0, le=60.0)
     station_name: str | None = None
 
@@ -168,6 +169,7 @@ class SaildocsQueryRequest(BaseModel):
     from_callsign: str = Field(default="W1AW-10", max_length=24)
     station_name: str | None = None
     ingest: bool = True
+    expected_wire_b64: str | None = None
 
 
 class RouteWaypointIn(BaseModel):
@@ -343,15 +345,16 @@ async def dashboard(
 
                 fresh = weather["health"]["surface"]["state"] == "fresh"
                 w_kt = cur.get("wind_kt") if fresh else None
-                g_kt = cur.get("gust_kt")
+                g_kt = cur.get("gust_kt") if fresh else None
+                waves_fresh = (marine.get("wave_health") or {}).get("state") == "fresh"
                 m_cur = marine.get("current") or {}
                 m_cur["beaufort"] = beaufort_scale(w_kt)
                 marine["safety"] = compute_marine_safety(
-                    m_cur.get("wave_m"),
-                    m_cur.get("swell_period_s") or m_cur.get("wave_period_s"),
+                    m_cur.get("wave_m") if waves_fresh else None,
+                    (m_cur.get("swell_period_s") or m_cur.get("wave_period_s")) if waves_fresh else None,
                     w_kt,
                     g_kt,
-                    m_cur.get("sst_c"),
+                    m_cur.get("sst_c") if waves_fresh else None,
                     alerts=weather["alerts"] if weather["health"]["alerts"]["state"] == "fresh" else None,
                 )
         except (ValueError, TypeError, KeyError):
@@ -620,6 +623,7 @@ async def wx_bundle_ingest(body: WxBundleIngestRequest) -> dict[str, Any]:
             from_callsign=body.from_callsign,
             freq_hz=body.freq_hz,
             mode=body.mode,
+            origin=body.origin,
             snr_db=body.snr_db,
             station_name=body.station_name,
         )
@@ -739,6 +743,9 @@ async def winlink_grib_request(request: Request, body: SaildocsQueryRequest) -> 
             station_name=body.station_name,
             client=client,
         )
+    if body.ingest and body.expected_wire_b64 is not None:
+        if res.get("v2_binary", {}).get("wire_b64") != body.expected_wire_b64:
+            raise HTTPException(status_code=409, detail="GFS data changed. Preview the new packet before saving.")
     if body.ingest and res.get("v2_binary", {}).get("wire_b64"):
         ing = ingest_wx_packet(
             wire_b64=res["v2_binary"]["wire_b64"],

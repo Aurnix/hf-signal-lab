@@ -571,6 +571,7 @@ def encode_wx_grid_v2(
     if (
         isinstance(marine, dict)
         and marine.get("available")
+        and marine.get("wave_health", {}).get("state", "fresh") == "fresh"
         and isinstance(marine.get("current"), dict)
         and marine.get("current")
     ):

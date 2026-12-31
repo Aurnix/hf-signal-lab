@@ -439,6 +439,29 @@ def _usable(key: str, raw: Any) -> bool:
                for v in (number(row.get(name)) for name in fields[key]))
 
 
+# Separate a timely HTTP retrieval from the age of a dated observation.
+# Kp is reported for three-hour intervals. Leave room for publication lag.
+_OBS_LIMIT = {"kp": 6 * 3600, "xray": 30 * 60, "sfi": 48 * 3600, "wind": 3600, "mag": 3600}
+
+
+def _observation_time(key: str, data: Any) -> datetime | None:
+    if key not in _OBS_LIMIT:
+        return None
+    if key == "kp":
+        samples = _kp_samples(data)
+        stamp = samples[-1]["time"] if samples else None
+    else:
+        stamp = _last(_flux_rows(data) if key == "xray" else data).get("time_tag")
+    if not stamp:
+        return None
+    try:
+        # The tabular SWPC products omit the UTC suffix.
+        dt = datetime.fromisoformat(str(stamp))
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 async def _product(client: httpx.AsyncClient, key: str) -> tuple[Any, dict]:
     entry = _CACHE.get(key)
     # Read legacy aggregate cache entries without renewing their timestamps.
@@ -455,7 +478,9 @@ async def _product(client: httpx.AsyncClient, key: str) -> tuple[Any, dict]:
                 entry = _CACHE[key]
         except (httpx.HTTPError, ValueError, TypeError):
             pass
-    return (entry[1] if entry else None), cached_status("SWPC", entry, 300)
+    value = entry[1] if entry else None
+    return value, cached_status("SWPC", entry, 300, observed=_observation_time(key, value),
+                                max_age=_OBS_LIMIT.get(key))
 
 
 async def get_space_weather(

@@ -159,3 +159,103 @@ def test_expired_inputs_stay_visible_but_do_not_get_rebroadcast():
     assert bundle["swx"]["kp"] is None and bundle["swx"]["sfi"] == 102
     assert bundle["f48"] == [] and bundle["alrt"] == [] and bundle["cur"]["wkt"] == 0
     assert solar["kp"] == 5 and wx["alerts"] and wx["grid_48h"]
+
+
+def test_stale_wave_fallback_cannot_renew_rating_or_wire_block(monkeypatch):
+    from backend.providers import marine
+    monkeypatch.setattr(marine, "_OM_CACHE", type(marine._OM_CACHE)())
+    monkeypatch.setattr(marine, "_NDBC_CACHE", None)
+    monkeypatch.setattr(marine, "_TIDE_CACHE", type(marine._TIDE_CACHE)())
+
+    async def retrieve(handler):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await marine.get_marine_conditions(0, 0, wind_kt=5, alerts=[], client=client)
+
+    first = asyncio.run(retrieve(lambda req: httpx.Response(200, json={"current": {"wave_height": 0.4}})
+                                 if req.url.path.endswith("/marine") else httpx.Response(503)))
+    assert first["safety"]["rating"] == "GO"
+    cache = marine._OM_CACHE
+    key = next(iter(cache))
+    cache[key] = (cache[key][0] - 1000, cache[key][1])
+    stale = asyncio.run(retrieve(outage))
+    assert stale["wave_health"]["state"] == "stale"
+    assert stale["current"]["wave_m"] == 0.4
+    assert stale["safety"]["rating"] == "INSUFFICIENT DATA"
+    w, swx = query(valid)
+    wire = build_wx_bundle(w, swx, marine=stale)["v2_binary"]["wire_b64"]
+    assert not (decode_wx_grid_v2(wire).get("marine") or {}).get("available")
+
+
+def test_local_preview_save_and_changed_model_run(monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend import main
+    w, swx = query(valid)
+    packet = build_wx_bundle(w, swx)["v2_binary"]
+
+    async def build(**kwargs):
+        return {"v2_binary": packet, "fhr": kwargs["fhr"]}
+
+    monkeypatch.setattr(main, "fulfill_grib_request", build)
+    monkeypatch.setattr(main, "get_offline_readiness", lambda: {})
+    client = TestClient(main.app)
+    url = "/api/winlink/grib-request"
+    body = dict(lat_min=39, lat_max=42, lon_min=-80, lon_max=-75, fhr=24, ingest=False)
+    preview = client.post(url, json=body).json()
+    assert preview["fhr"] == 24 and not rx.list_rx_packets()
+    body.update(ingest=True, expected_wire_b64="changed")
+    assert client.post(url, json=body).status_code == 409
+    assert not rx.list_rx_packets()
+    body["expected_wire_b64"] = preview["v2_binary"]["wire_b64"]
+    saved = client.post(url, json=body).json()["packet"]
+    assert saved["origin"] == "local_gfs" and saved["freq_hz"] is saved["snr_db"] is None
+    assert saved["wire_b64"] == body["expected_wire_b64"]
+    assert client.post(url, json=body).json()["packet"]["id"] == saved["id"]
+    assert len(rx.list_rx_packets()) == 1
+
+
+def test_dashboard_outage_keeps_requested_location_with_unrelated_packet(monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend import main
+    w, swx = query(valid)
+    packet = rx.ingest_wx_packet(build_wx_bundle(w, swx)["v2_binary"]["wire_b64"])["packet"]
+    requested = dict(LOC, id="requested", lat=36.6, lon=-121.9, grid="CM96bo", icao="KMRY")
+    monkeypatch.setattr(main, "load_config", lambda: {"locations": [requested]})
+    monkeypatch.setattr(main, "get_offline_readiness", lambda: {})
+    monkeypatch.setattr(main, "_create_http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(outage)))
+
+    async def no_marine(**kwargs):
+        return {"available": False}
+
+    monkeypatch.setattr(main, "get_marine_conditions", no_marine)
+    client = TestClient(main.app)
+    d = client.get("/api/dashboard?location_id=requested&include_synoptic=false").json()
+    assert d["location"]["id"] == "requested" and d["hf_rx_meta"] is None
+    assert d["weather"]["health"]["surface"]["state"] == "unavailable"
+    assert d["hf_rx_packets"][0]["id"] == packet["id"]
+    pinned = client.get("/api/dashboard", params={"hf_rx_id": packet["id"]}).json()
+    assert pinned["hf_rx_meta"]["packet_id"] == packet["id"]
+
+
+def test_recent_retrieval_of_old_swpc_observation_does_not_enable_propagation():
+    old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    def handler(req):
+        if req.url.path.endswith("/xrays-6-hour.json"):
+            return httpx.Response(200, json=[{"time_tag": old, "flux": 2e-6}])
+        return valid(req)
+    _, solar = query(handler)
+    assert solar["health"]["xray"]["observed_at"] == old
+    assert solar["health"]["xray"]["state"] == "stale"
+    assert solar["health"]["kp"]["state"] == "fresh"
+    assert not solar["propagation"]["bands"]
+
+
+def test_metar_wind_without_bearing_does_not_borrow_model_direction_or_claim_calm():
+    def handler(req):
+        if req.url.path.endswith("/metar"):
+            return httpx.Response(200, json=[{"wspd": 12}])
+        if req.url.path.endswith("/forecast"):
+            return httpx.Response(200, json={"current": {"wind_direction_10m": 180, "wind_speed_10m": 10}})
+        return valid(req)
+    w, _ = query(handler)
+    assert w["current"]["wind_kt"] == 12 and w["current"]["wind_dir_deg"] is None
+    assert w["current"]["wind_dir_card"] == "—" and not w["current"]["baro_trend_arrow"]

@@ -925,7 +925,7 @@ def build_dashboard_from_rx_packet(packet: dict[str, Any]) -> dict[str, Any]:
     feels_c = cur.get("feels_c")
     baro_hpa = cur.get("baro_hpa")
     baro_trend_3h = cur.get("baro_trend_3h")
-    trend_arrow = "→"
+    trend_arrow = "→" if baro_trend_3h is not None else ""
     if isinstance(baro_trend_3h, (int, float)):
         if baro_trend_3h >= 0.8:
             trend_arrow = "▲"

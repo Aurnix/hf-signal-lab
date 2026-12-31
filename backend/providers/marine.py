@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from .health import cached_status, parse_utc, status
 from .maidenhead import haversine_km
 from .weather import HEADERS, c_to_f, compass_dir, hpa_to_inhg
 
@@ -428,7 +429,10 @@ async def fetch_open_meteo_marine(
             return None if stale is _MISS else stale
 
         cur = data.get("current") or {}
-        if not isinstance(cur, dict) or all(_finite(cur.get(k)) is None for k in _OM_CURRENT_FIELDS):
+        if not isinstance(cur, dict) or not any(k in cur for k in _OM_CURRENT_FIELDS):
+            stale = _cache_get_stale(_OM_CACHE, cache_key)
+            return None if stale is _MISS else stale
+        if all(_finite(cur.get(k)) is None for k in _OM_CURRENT_FIELDS):
             return _cache_set(_OM_CACHE, cache_key, None)
 
         wave_m = _round_safe(cur.get("wave_height"), 2)
@@ -911,6 +915,19 @@ async def get_marine_conditions(
         "sources": sources,
     }
 
+    # Track the actual wave source. A new dashboard or tide prediction cannot
+    # renew a cached wave or buoy observation.
+    wave_health = status("Waves")
+    if sources["wave"] == "OPEN-METEO":
+        wave_health = cached_status(
+            "Open-Meteo Marine", _OM_CACHE.get(f"om_marine:{lat:.2f},{lon:.2f}"), int(_OM_TTL_S)
+        )
+    elif sources["wave"] and nearest_buoy:
+        observed = parse_utc(nearest_buoy.get("obs_time"))
+        wave_health = cached_status(
+            sources["wave"], _NDBC_CACHE if observed else None, int(_NDBC_TTL_S),
+            observed=observed, max_age=7200,
+        )
     if available:
         safety = compute_marine_safety(
             wave_m=wave_m,
@@ -918,7 +935,7 @@ async def get_marine_conditions(
             wind_kt=eff_wind,
             gust_kt=eff_gust,
             sst_c=sst_c,
-            alerts=alerts,
+            alerts=alerts if wave_health["state"] == "fresh" else None,
         )
     else:
         safety = {
@@ -930,7 +947,8 @@ async def get_marine_conditions(
 
     return {
         "available": available,
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "fetched_at": wave_health["received_at"],
+        "wave_health": wave_health,
         "current": current,
         "safety": safety,
         "nearest_buoy": nearest_buoy,

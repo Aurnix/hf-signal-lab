@@ -712,18 +712,20 @@ def test_space_weather_additive_alerts_and_muf24h():
     from backend.providers import space_weather
 
     space_weather._CACHE.clear()
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
     swpc_storm = {
         "sfi": [{"flux": 185}],
         "kp": [
             ["time_tag", "kp", "a_running"],
-            ["2026-12-30 12:00:00", "3.0", "15"],
-            ["2026-12-30 15:00:00", "5.3", "48"],
+            [(now - timedelta(hours=3)).isoformat(), "3.0", "15"],
+            [now.isoformat(), "5.3", "48"],
         ],
         "wind": [["time_tag", "density", "speed", "temperature"], ["2026-12-30 15:00:00", "8.0", "620.0", "100000"]],
         "mag": [["time_tag", "bx_gsm", "by_gsm", "bz_gsm", "lon_gsm", "lat_gsm", "bt"], ["2026-12-30 15:00:00", "1", "2", "-8.5", "0", "0", "11.2"]],
         "xray": [
-            {"time_tag": "2026-12-30T14:00:00Z", "energy": "0.1-0.8nm", "flux": 2.4e-5},
-            {"time_tag": "2026-12-30T15:00:00Z", "energy": "0.1-0.8nm", "flux": 4.2e-6},
+            {"time_tag": (now - timedelta(hours=1)).isoformat(), "energy": "0.1-0.8nm", "flux": 2.4e-5},
+            {"time_tag": now.isoformat(), "energy": "0.1-0.8nm", "flux": 4.2e-6},
         ],
         "scales": {"0": {"R": {"Scale": "1", "Text": "minor"}, "S": {"Scale": "0", "Text": "none"}, "G": {"Scale": "1", "Text": "minor"}}},
         "sunspots": [{"ssn": 140}],

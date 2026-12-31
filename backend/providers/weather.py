@@ -546,6 +546,14 @@ async def fetch_metar_taf(
         for key in ("temp", "dewp", "altim", "slp", "wspd", "wgst"):
             metar_row[key] = number(metar_row.get(key))
 
+        if not any(metar_row.get(k) is not None for k in ("temp", "wspd", "slp", "altim")) and not (
+            _parse_vis_sm(metar_row.get("visib")) is not None or metar_row.get("rawOb")
+            or metar_row.get("fltCat") in ("VFR", "MVFR", "IFR", "LIFR")
+        ):
+            return stale
+        if any(metar_row.get(k) is not None and not isinstance(metar_row[k], str)
+               for k in ("rawOb", "wxString", "fltCat", "name", "reportTime", "receiptTime")):
+            return stale
         ceil_ft, cover = _decode_metar_ceiling(metar_row.get("clouds"))
         vis_sm = _parse_vis_sm(metar_row.get("visib"))
         sky_known = ceil_ft is not None or cover in ("CLR", "SKC", "CAVOK", "FEW", "SCT")
@@ -560,7 +568,7 @@ async def fetch_metar_taf(
         wspd_kt = metar_row.get("wspd")
         wgst_kt = metar_row.get("wgst")
         wdir = metar_row.get("wdir")
-        wdir_num = float(wdir) if isinstance(wdir, (int, float)) else None
+        wdir_num = number(wdir)
 
         out = {
             "icao": resolved_icao,
@@ -577,7 +585,7 @@ async def fetch_metar_taf(
             "baro_hpa": round(float(baro_hpa), 1) if isinstance(baro_hpa, (int, float)) else None,
             "altim_inhg": hpa_to_inhg(float(altim_hpa)) if isinstance(altim_hpa, (int, float)) else None,
             "wind_dir_deg": wdir_num,
-            "wind_dir_card": compass_dir(wdir_num) if wdir_num is not None else (str(wdir) if wdir else "CALM"),
+            "wind_dir_card": compass_dir(wdir_num) if wdir_num is not None else ("CALM" if wspd_kt == 0 else "VRB" if wdir == "VRB" else "—"),
             "wind_kt": float(wspd_kt) if isinstance(wspd_kt, (int, float)) else None,
             "gust_kt": float(wgst_kt) if isinstance(wgst_kt, (int, float)) else None,
             "ceiling_ft": ceil_ft,
@@ -617,7 +625,10 @@ async def fetch_nws_alerts(
         feats = data.get("features") if isinstance(data, dict) else None
         if not isinstance(feats, list) or any(
             not isinstance(f, dict) or not isinstance(f.get("properties"), dict)
-            or not f["properties"].get("event") for f in feats
+            or not isinstance(f["properties"].get("event"), str) or not f["properties"]["event"].strip()
+            or any(f["properties"].get(k) is not None and not isinstance(f["properties"][k], str)
+                   for k in ("headline", "description", "severity", "instruction", "expires", "ends", "onset"))
+            for f in feats
         ):
             raise ValueError("Invalid NWS alert collection")
         alerts: list[dict[str, Any]] = []
@@ -871,9 +882,9 @@ async def get_station_weather(
         wlabel, wabbr = WMO_CODES.get(wcode, ("Unknown", "UNK"))
         tmax_c = _arr_get(d_raw.get("temperature_2m_max"), idx)
         tmin_c = _arr_get(d_raw.get("temperature_2m_min"), idx)
-        wmax = _arr_get(d_raw.get("wind_speed_10m_max"), idx, 0)
-        gmax = _arr_get(d_raw.get("wind_gusts_10m_max"), idx, 0)
-        wdir = _arr_get(d_raw.get("wind_direction_10m_dominant"), idx, 0)
+        wmax = _arr_get(d_raw.get("wind_speed_10m_max"), idx)
+        gmax = _arr_get(d_raw.get("wind_gusts_10m_max"), idx)
+        wdir = _arr_get(d_raw.get("wind_direction_10m_dominant"), idx)
         daily.append(
             {
                 "date": dt_str,
@@ -884,15 +895,15 @@ async def get_station_weather(
                 "temp_min_c": tmin_c,
                 "temp_max_f": c_to_f(tmax_c),
                 "temp_min_f": c_to_f(tmin_c),
-                "precip_prob_max": _arr_get(d_raw.get("precipitation_probability_max"), idx, 0) or 0,
-                "precip_sum_mm": _arr_get(d_raw.get("precipitation_sum"), idx, 0.0) or 0.0,
-                "snowfall_sum_cm": _arr_get(d_raw.get("snowfall_sum"), idx, 0.0) or 0.0,
+                "precip_prob_max": _arr_get(d_raw.get("precipitation_probability_max"), idx),
+                "precip_sum_mm": _arr_get(d_raw.get("precipitation_sum"), idx),
+                "snowfall_sum_cm": _arr_get(d_raw.get("snowfall_sum"), idx),
                 "wind_max_kt": kmh_to_kt(wmax),
                 "gust_max_kt": kmh_to_kt(gmax),
                 "wind_dir_card": compass_dir(wdir),
                 "sunrise": _arr_get(d_raw.get("sunrise"), idx, ""),
                 "sunset": _arr_get(d_raw.get("sunset"), idx, ""),
-                "uv_max": _arr_get(d_raw.get("uv_index_max"), idx, 0.0) or 0.0,
+                "uv_max": _arr_get(d_raw.get("uv_index_max"), idx),
             }
         )
 
@@ -934,14 +945,17 @@ async def get_station_weather(
         if metar.get("wind_kt") is not None:
             wind_kt = metar["wind_kt"]
             gust_kt = metar.get("gust_kt")
-            wind_dir_deg = metar.get("wind_dir_deg") if metar.get("wind_dir_deg") is not None else wind_dir_deg
+            wind_dir_deg = metar.get("wind_dir_deg")
             wind_dir_card = metar.get("wind_dir_card") or wind_dir_card
             sources["wind"] = f"METAR:{metar['icao']}"
         if metar.get("visibility_sm") is not None:
             vis_sm = metar["visibility_sm"]
         ceiling_ft = metar.get("ceiling_ft")
         cloud_cover_str = metar.get("cloud_cover") or cloud_cover_str
-        sources["sky"] = f"METAR:{metar['icao']}"
+        if _decode_metar_wx(metar.get("wx_string") or "") or (
+            om_wcode not in _PRECIP_WMO_CODES and metar.get("cloud_cover") in _METAR_SKY_MAP
+        ):
+            sources["sky"] = f"METAR:{metar['icao']}"
 
     if pws_reading and prefer_pws:
         pws_tag = f"PWS:{pws_reading.get('station_name', 'LOCAL')}"
@@ -980,7 +994,7 @@ async def get_station_weather(
         baro_trend_3h = None
 
     # Barometric trend descriptor
-    trend_arrow = "→"
+    trend_arrow = "→" if baro_trend_3h is not None else ""
     if baro_trend_3h is not None:
         if baro_trend_3h >= 0.8:
             trend_arrow = "▲"
