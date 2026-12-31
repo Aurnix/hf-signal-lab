@@ -13,6 +13,7 @@ import { SpaceWeatherView } from "./components/SpaceWeatherView";
 import { OfflineFieldModal } from "./components/OfflineFieldModal";
 import { WaterfallStrip } from "./components/WaterfallStrip";
 import { WeatherView } from "./components/WeatherView";
+import { WxDispatchView } from "./components/WxDispatchView";
 import type {
   AppConfig,
   AppMode,
@@ -549,6 +550,9 @@ export default function App() {
       } else if (k === "3") {
         e.preventDefault();
         setMode("space");
+      } else if (k === "4") {
+        e.preventDefault();
+        setMode("dispatch");
       } else if (k === "r") {
         e.preventDefault();
         const locId = activeLocationRef.current?.id;
@@ -821,6 +825,19 @@ export default function App() {
 
         {mode === "space" && (
           <SpaceWeatherView location={activeLocation} dashboard={dashboard} />
+        )}
+
+        {mode === "dispatch" && (
+          <WxDispatchView
+            config={config}
+            location={activeLocation}
+            dashboard={dashboard}
+            units={config.units}
+            onInspectPayload={(title, content) => setInspect({ title, content })}
+            onLoadHfRxDashboard={handleLoadHfRxDashboard}
+            onLoadHfRxPacket={handleLoadHfRxPacket}
+            onOpenOffline={() => setShowOffline(true)}
+          />
         )}
       </div>
 

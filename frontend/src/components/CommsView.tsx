@@ -3,19 +3,14 @@ import {
   Activity,
   AlertTriangle,
   Binary,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
   Download,
-  ExternalLink,
   Eye,
   FileCode2,
-  Globe,
   Mail,
   Radio,
-  RefreshCw,
   Search,
   Send,
   ShieldAlert,
@@ -36,8 +31,6 @@ import type {
   HfRxPacketRecord,
   SavedLocation,
   UnitSystem,
-  WinlinkCatalogItem,
-  WinlinkProductPayload,
   WxGridV2Decoded,
   WxGridV2Info,
 } from "../types";
@@ -51,10 +44,9 @@ interface Props {
   onLoadHfRxDashboard?: (dash: DashboardPayload) => void;
 }
 
-type StreamTab = "session" | "packets" | "hex" | "wxv2" | "winlink";
+type StreamTab = "session" | "packets" | "hex" | "wxv2";
 type DirFilter = "ALL" | "TX" | "RX" | "SYS";
 type MsgDir = "TX" | "RX" | "SYS";
-type WinlinkCategory = "ALL" | "HIGH SEAS" | "OFFSHORE" | "TROPICAL" | "SPACE WX";
 
 interface DecodedMarineCurrent {
   wave_m?: number | null;
@@ -73,40 +65,6 @@ interface DecodedMarine {
   current?: DecodedMarineCurrent | null;
 }
 
-interface SaildocsEstimate {
-  saildocs_cmd: string;
-  saildocs_to?: string;
-  saildocs_subject?: string;
-  ny?: number;
-  nx?: number;
-  grid_points: number;
-  v2_grid_dims?: [number, number];
-  est_grib_bytes: number;
-  est_wx_grid_v2_bytes: number;
-  est_compression_ratio: number;
-  tx_time_s_4kbps: number;
-  tx_time_s_2400bps: number;
-  tx_time_s_1200bps: number;
-  grib_tx_time_s_4kbps?: number;
-  grib_tx_time_s_2400bps?: number;
-  grib_tx_time_s_1200bps?: number;
-  airtime?: {
-    fireball_mcs6_4070bps?: { grib_s: number; v2_s: number };
-    vara_hf_2400bps?: { grib_s: number; v2_s: number };
-    robust_mcs2_1200bps?: { grib_s: number; v2_s: number };
-  };
-}
-
-interface GribExchangeResult {
-  saildocs_cmd: string;
-  v2_binary: WxGridV2Info;
-  packet?: HfRxPacketRecord;
-  dashboard?: DashboardPayload;
-  bounds: { lat_min: number; lat_max: number; lon_min: number; lon_max: number };
-  receivedAt: string;
-  fromCallsign: string;
-}
-
 interface PeerPreset {
   preset: string;
   label: string;
@@ -120,18 +78,6 @@ const REMOTE_PEER_PRESETS: PeerPreset[] = [
   { preset: "honolulu", label: "KH6WX-10 Honolulu", callsign: "KH6WX-10" },
   { preset: "anchorage", label: "KL7WX-10 Alaska", callsign: "KL7WX-10" },
 ];
-
-const WINLINK_CATEGORIES: WinlinkCategory[] = [
-  "ALL",
-  "HIGH SEAS",
-  "OFFSHORE",
-  "TROPICAL",
-  "SPACE WX",
-];
-
-const SAILDOCS_RES_OPTIONS = [0.25, 0.5, 1.0];
-const SAILDOCS_HOUR_OPTIONS = [0, 6, 12, 24, 48, 72];
-const SAILDOCS_FIELD_OPTIONS = ["PRMSL", "WIND", "TMP", "WAVES"];
 
 interface StreamMsg {
   id: string;
@@ -423,79 +369,6 @@ function bandToneFromStatus(status: string): "ok" | "warn" | "err" {
   if (u === "GOOD" || u === "OPEN" || u === "EXCELLENT") return "ok";
   if (u === "FAIR" || u === "MARGINAL" || u === "WEAK") return "warn";
   return "err";
-}
-
-function fmtBytes(bytes: number | null | undefined): string {
-  if (bytes == null || !Number.isFinite(bytes)) return "—";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function fmtDuration(sec: number | null | undefined): string {
-  if (sec == null || !Number.isFinite(sec)) return "—";
-  if (sec < 60) return `${sec.toFixed(sec < 10 ? 2 : 1)}s`;
-  if (sec < 3600) {
-    const m = Math.floor(sec / 60);
-    const s = Math.round(sec % 60);
-    return s === 60 ? `${m + 1}m 0s` : `${m}m ${s}s`;
-  }
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  return `${h}h ${m}m`;
-}
-
-function normLon(lon: number): number {
-  return ((((lon + 180) % 360) + 360) % 360) - 180;
-}
-
-function qthBoxFromLocation(lat: number, lon: number): {
-  latMin: number;
-  latMax: number;
-  lonMin: number;
-  lonMax: number;
-} {
-  return {
-    latMin: Math.round(clamp(lat - 6, -85, 85) * 10) / 10,
-    latMax: Math.round(clamp(lat + 6, -85, 85) * 10) / 10,
-    lonMin: Math.round(normLon(lon - 8) * 10) / 10,
-    lonMax: Math.round(normLon(lon + 8) * 10) / 10,
-  };
-}
-
-function winlinkCategoryTone(cat: string): "ok" | "warn" | "err" | "info" {
-  const u = cat.toUpperCase();
-  if (u === "HIGH SEAS") return "warn";
-  if (u === "TROPICAL") return "err";
-  if (u === "SPACE WX") return "ok";
-  return "info";
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (!text) return false;
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall back to execCommand below
-  }
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.left = "-9999px";
-    ta.style.top = "-9999px";
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(ta);
-    return ok;
-  } catch {
-    return false;
-  }
 }
 
 async function extractWireB64FromFile(file: File): Promise<string> {
@@ -884,33 +757,6 @@ export const CommsView: React.FC<Props> = ({
   const [importBusy, setImportBusy] = useState(false);
   const [importDragOver, setImportDragOver] = useState(false);
 
-  // Winlink / Saildocs GRIB Composer state
-  const initialBox = qthBoxFromLocation(location.lat, location.lon);
-  const [gribLatMin, setGribLatMin] = useState(String(initialBox.latMin));
-  const [gribLatMax, setGribLatMax] = useState(String(initialBox.latMax));
-  const [gribLonMin, setGribLonMin] = useState(String(initialBox.lonMin));
-  const [gribLonMax, setGribLonMax] = useState(String(initialBox.lonMax));
-  const [gribRes, setGribRes] = useState<number>(0.5);
-  const [gribHours, setGribHours] = useState<number[]>([0, 12, 24, 48]);
-  const [gribFields, setGribFields] = useState<string[]>(["PRMSL", "WIND", "TMP"]);
-  const [saildocsEst, setSaildocsEst] = useState<SaildocsEstimate | null>(null);
-  const [saildocsEstError, setSaildocsEstError] = useState<string | null>(null);
-  const [saildocsCopied, setSaildocsCopied] = useState(false);
-  const [gribBusy, setGribBusy] = useState(false);
-  const [gribError, setGribError] = useState<string | null>(null);
-  const [gribResult, setGribResult] = useState<GribExchangeResult | null>(null);
-  const [gribLoaded, setGribLoaded] = useState(false);
-
-  // Winlink / NOAA Text Catalog state
-  const [wlCatalog, setWlCatalog] = useState<WinlinkCatalogItem[]>([]);
-  const [wlCatalogLoading, setWlCatalogLoading] = useState(false);
-  const [wlCatalogError, setWlCatalogError] = useState<string | null>(null);
-  const [wlCategory, setWlCategory] = useState<WinlinkCategory>("ALL");
-  const [wlSelectedId, setWlSelectedId] = useState<string | null>(null);
-  const [wlProduct, setWlProduct] = useState<WinlinkProductPayload | null>(null);
-  const [wlProductLoading, setWlProductLoading] = useState(false);
-  const [wlProductCopied, setWlProductCopied] = useState(false);
-
   const constRef = useRef<HTMLCanvasElement | null>(null);
   const wx2FileInputRef = useRef<HTMLInputElement | null>(null);
   const seqRef = useRef(0);
@@ -918,16 +764,10 @@ export const CommsView: React.FC<Props> = ({
   const burstRef = useRef<TxBurstState | null>(null);
   const txTimeoutsRef = useRef<number[]>([]);
   const clearArmTimerRef = useRef<number | null>(null);
-  const saildocsCopyTimerRef = useRef<number | null>(null);
-  const wlCopyTimerRef = useRef<number | null>(null);
   const decodeReqIdRef = useRef(0);
-  const saildocsReqIdRef = useRef(0);
-  const wlProductReqIdRef = useRef(0);
-  const wlCatalogLoadedRef = useRef(false);
   const unmountedRef = useRef(false);
   const seededRef = useRef(false);
   const lastLocIdRef = useRef<string | null>(null);
-  const lastWinlinkLocIdRef = useRef<string>(location.id);
 
   const bulletins: BulletinItem[] = dashboard?.bulletins ?? [];
   const bundle = dashboard?.wx_bundle;
@@ -948,12 +788,6 @@ export const CommsView: React.FC<Props> = ({
       clearTxTimeouts();
       if (clearArmTimerRef.current != null) {
         window.clearTimeout(clearArmTimerRef.current);
-      }
-      if (saildocsCopyTimerRef.current != null) {
-        window.clearTimeout(saildocsCopyTimerRef.current);
-      }
-      if (wlCopyTimerRef.current != null) {
-        window.clearTimeout(wlCopyTimerRef.current);
       }
     };
   }, []);
@@ -1354,7 +1188,7 @@ export const CommsView: React.FC<Props> = ({
     triggerTxBurst(`MSG #${frame.seq}`, rv, rv === "RV1" ? 1700 : 1350);
     setTxCount((c) => c + 1);
     setDraft("");
-    if (streamTab === "wxv2" || streamTab === "hex" || streamTab === "winlink") {
+    if (streamTab === "wxv2" || streamTab === "hex") {
       setStreamTab("session");
     }
   };
@@ -2017,328 +1851,6 @@ export const CommsView: React.FC<Props> = ({
     }
   };
 
-  // Sync Saildocs default box when QTH location changes
-  useEffect(() => {
-    if (lastWinlinkLocIdRef.current !== location.id) {
-      lastWinlinkLocIdRef.current = location.id;
-      const box = qthBoxFromLocation(location.lat, location.lon);
-      setGribLatMin(String(box.latMin));
-      setGribLatMax(String(box.latMax));
-      setGribLonMin(String(box.lonMin));
-      setGribLonMax(String(box.lonMax));
-    }
-  }, [location.id, location.lat, location.lon]);
-
-  const useQthBox = () => {
-    const box = qthBoxFromLocation(location.lat, location.lon);
-    setGribLatMin(String(box.latMin));
-    setGribLatMax(String(box.latMax));
-    setGribLonMin(String(box.lonMin));
-    setGribLonMax(String(box.lonMax));
-  };
-
-  const toggleGribHour = (h: number) => {
-    setGribHours((prev) => {
-      if (prev.includes(h)) {
-        if (prev.length <= 1) return prev;
-        return prev.filter((x) => x !== h);
-      }
-      return [...prev, h].sort((a, b) => a - b);
-    });
-  };
-
-  const toggleGribField = (f: string) => {
-    setGribFields((prev) => {
-      if (prev.includes(f)) {
-        if (prev.length <= 1) return prev;
-        return prev.filter((x) => x !== f);
-      }
-      return [...prev, f];
-    });
-  };
-
-  // Debounced live Saildocs estimate on Winlink tab
-  useEffect(() => {
-    if (streamTab !== "winlink") return;
-    const latMin = parseFloat(gribLatMin);
-    const latMax = parseFloat(gribLatMax);
-    const lonMin = parseFloat(gribLonMin);
-    const lonMax = parseFloat(gribLonMax);
-    if (![latMin, latMax, lonMin, lonMax].every((v) => Number.isFinite(v))) {
-      setSaildocsEstError("Enter valid numeric latitude and longitude bounds.");
-      return;
-    }
-    const reqId = ++saildocsReqIdRef.current;
-    setSaildocsEstError(null);
-    const tid = window.setTimeout(async () => {
-      try {
-        const res = await api.saildocsEstimate({
-          lat_min: latMin,
-          lat_max: latMax,
-          lon_min: lonMin,
-          lon_max: lonMax,
-          res_deg: gribRes,
-          hours: gribHours,
-          fields: gribFields,
-        });
-        if (unmountedRef.current || reqId !== saildocsReqIdRef.current) return;
-        setSaildocsEst(res as unknown as SaildocsEstimate);
-        setSaildocsEstError(null);
-      } catch (err) {
-        if (unmountedRef.current || reqId !== saildocsReqIdRef.current) return;
-        setSaildocsEstError(err instanceof Error ? err.message : String(err));
-      }
-    }, 240);
-    return () => window.clearTimeout(tid);
-  }, [streamTab, gribLatMin, gribLatMax, gribLonMin, gribLonMax, gribRes, gribHours, gribFields]);
-
-  const handleCopySaildocs = async () => {
-    const cmd = saildocsEst?.saildocs_cmd;
-    if (!cmd) return;
-    const ok = await copyTextToClipboard(cmd);
-    if (ok && !unmountedRef.current) {
-      setSaildocsCopied(true);
-      if (saildocsCopyTimerRef.current != null) window.clearTimeout(saildocsCopyTimerRef.current);
-      saildocsCopyTimerRef.current = window.setTimeout(() => {
-        saildocsCopyTimerRef.current = null;
-        if (!unmountedRef.current) setSaildocsCopied(false);
-      }, 2000);
-    }
-  };
-
-  const txWinlinkGribRequest = async () => {
-    const latMin = parseFloat(gribLatMin);
-    const latMax = parseFloat(gribLatMax);
-    const lonMin = parseFloat(gribLonMin);
-    const lonMax = parseFloat(gribLonMax);
-    if (![latMin, latMax, lonMin, lonMax].every((v) => Number.isFinite(v))) {
-      setGribError("Enter valid numeric bounding-box coordinates.");
-      return;
-    }
-    setGribBusy(true);
-    setGribError(null);
-    setGribLoaded(false);
-    const cmdPreview =
-      saildocsEst?.saildocs_cmd ||
-      `send gfs:${latMin},${latMax},${lonMin},${lonMax}|${gribRes},${gribRes}|${gribHours.join(",")}|${gribFields.join(",")}`;
-    triggerTxBurst("TX GRIB REQ", "RV0", 900, "TX");
-
-    try {
-      const txFrame = appendFrame(
-        "TX",
-        activePeer,
-        "WINLINK_REQ",
-        "MCS 4",
-        byteLen(cmdPreview),
-        Math.max(18, Math.round(byteLen(cmdPreview) * 0.65)),
-        "RV0",
-        `TO: query@saildocs.com\nSUBJECT: GRIB\n\n${cmdPreview}`,
-        11.9
-      );
-      pushMsg(
-        "TX",
-        config.callsign,
-        `[SAILDOCS REQ] ${cmdPreview}`,
-        `#${txFrame.seq} · TO ${activePeer} · FHR ${gribHours[0] ?? 0}h`,
-        true
-      );
-      setTxCount((c) => c + 1);
-
-      const res = await api.winlinkGribRequest({
-        lat_min: latMin,
-        lat_max: latMax,
-        lon_min: lonMin,
-        lon_max: lonMax,
-        res_deg: gribRes,
-        hours: gribHours,
-        fields: gribFields,
-        fhr: gribHours[0] ?? 0,
-        from_callsign: activePeer,
-        ingest: true,
-      });
-      if (unmountedRef.current) return;
-
-      const v2 = res.v2_binary;
-      const wb = v2.wire_bytes ?? v2.compressed_bytes;
-      const rb = v2.raw_bytes;
-      const crc = v2.crc32_hex.toUpperCase();
-      const rxTime = new Date().toISOString().slice(11, 19) + "Z";
-
-      triggerTxBurst(`RX WX_V2 ${wb}B`, "RV0", 1400, "RX");
-
-      const rxFrame = appendFrame(
-        "RX",
-        res.packet?.from_callsign || activePeer,
-        "WX_GRID_V2",
-        "MCS 6",
-        rb,
-        wb,
-        "RV0",
-        `SAILDOCS / GFS GRIB RESPONSE\nQuery: ${res.saildocs_cmd}\nBounds: ${res.bounds.lat_min}..${res.bounds.lat_max}, ${res.bounds.lon_min}..${res.bounds.lon_max}\nWire: ${wb} B / Raw: ${rb} B (${v2.compression_ratio.toFixed(1)}x) · ${v2.tx_time_s_4kbps.toFixed(2)}s @ 4.07k\nCRC-32: 0x${crc}\n\nwire_b64:\n${v2.wire_b64}`,
-        res.packet?.snr_db ?? 12.4,
-        { crc32: crc, ok: true, ratio: v2.compression_ratio }
-      );
-      pushMsg(
-        "RX",
-        res.packet?.from_callsign || activePeer,
-        `[SAILDOCS RX] Received GFS box ${res.bounds.lat_min.toFixed(1)}..${res.bounds.lat_max.toFixed(1)}, ${res.bounds.lon_min.toFixed(1)}..${res.bounds.lon_max.toFixed(1)} — ${wb} B wire (${v2.compression_ratio.toFixed(1)}x) · Ready to load`,
-        `#${rxFrame.seq} · 0x${crc} · ${v2.tx_time_s_4kbps.toFixed(2)}s @ 4k`,
-        true
-      );
-      setGribResult({
-        saildocs_cmd: res.saildocs_cmd,
-        v2_binary: v2,
-        packet: res.packet,
-        dashboard: res.dashboard,
-        bounds: res.bounds,
-        receivedAt: rxTime,
-        fromCallsign: res.packet?.from_callsign || activePeer,
-      });
-    } catch (err) {
-      if (unmountedRef.current) return;
-      setGribError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!unmountedRef.current) setGribBusy(false);
-    }
-  };
-
-  const loadGribResultIntoWxStation = () => {
-    if (!gribResult?.dashboard) return;
-    onLoadHfRxDashboard?.(gribResult.dashboard);
-    setGribLoaded(true);
-    pushMsg(
-      "SYS",
-      "WX-STATION",
-      `Loaded Saildocs GFS box (${gribResult.bounds.lat_min.toFixed(1)}..${gribResult.bounds.lat_max.toFixed(1)}, ${gribResult.bounds.lon_min.toFixed(1)}..${gribResult.bounds.lon_max.toFixed(1)}) into Weather Station offline.`,
-      `0x${gribResult.v2_binary.crc32_hex.toUpperCase()}`,
-      true
-    );
-  };
-
-  const openGribResultInWxV2 = async () => {
-    if (!gribResult?.v2_binary?.wire_b64) return;
-    setStreamTab("wxv2");
-    const reqId = ++decodeReqIdRef.current;
-    const wireB64 = gribResult.v2_binary.wire_b64;
-    const wb = gribResult.v2_binary.wire_bytes ?? gribResult.v2_binary.compressed_bytes;
-    const rb = gribResult.v2_binary.raw_bytes;
-    const crc = gribResult.v2_binary.crc32_hex.toUpperCase();
-    setWxV2State({
-      ...INITIAL_WXV2_STATE,
-      status: "decoding",
-      wireB64,
-      wireBytes: wb,
-      rawBytes: rb,
-      expectedCrc: crc,
-      sourceCallsign: gribResult.fromCallsign,
-      sourceLabel: "SAILDOCS GRIB RX",
-      loadedDashboard: gribResult.dashboard ?? null,
-      loadedIntoWx: gribLoaded,
-    });
-    try {
-      const decoded = await api.decodeWxGridV2(wireB64);
-      if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
-      setWxV2State({
-        status: "verified",
-        decoded,
-        wireB64,
-        wireBytes: decoded.wire_bytes ?? wb,
-        rawBytes: decoded.raw_bytes ?? rb,
-        txTime4k: gribResult.v2_binary.tx_time_s_4kbps,
-        txTime1200: gribResult.v2_binary.tx_time_s_1200bps,
-        ratio: gribResult.v2_binary.compression_ratio,
-        expectedCrc: crc,
-        computedCrc: (decoded.crc32_hex || crc).toUpperCase(),
-        errorDetail: null,
-        flipInfo: null,
-        receivedAt: gribResult.receivedAt,
-        version: decoded.version,
-        sourceCallsign: gribResult.fromCallsign,
-        sourceLabel: "SAILDOCS GRIB RX",
-        loadedDashboard: gribResult.dashboard ?? null,
-        loadedIntoWx: gribLoaded,
-      });
-    } catch (err) {
-      if (unmountedRef.current || reqId !== decodeReqIdRef.current) return;
-      setWxV2State((prev) => ({
-        ...prev,
-        status: "rejected",
-        errorDetail: err instanceof Error ? err.message : String(err),
-      }));
-    }
-  };
-
-  const loadWinlinkCatalog = async () => {
-    setWlCatalogLoading(true);
-    setWlCatalogError(null);
-    try {
-      const res = await api.winlinkCatalog();
-      if (unmountedRef.current) return;
-      setWlCatalog(res.products ?? []);
-      wlCatalogLoadedRef.current = true;
-    } catch (err) {
-      if (unmountedRef.current) return;
-      setWlCatalogError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!unmountedRef.current) setWlCatalogLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (streamTab === "winlink" && !wlCatalogLoadedRef.current && !wlCatalogLoading) {
-      void loadWinlinkCatalog();
-    }
-  }, [streamTab]);
-
-  const openWinlinkProduct = async (productId: string, refresh = false) => {
-    const reqId = ++wlProductReqIdRef.current;
-    setWlSelectedId(productId);
-    setWlProductLoading(true);
-    setWlProductCopied(false);
-    try {
-      const prod = await api.winlinkProduct(productId, refresh);
-      if (unmountedRef.current || reqId !== wlProductReqIdRef.current) return;
-      setWlProduct(prod);
-      if (prod.ok) {
-        setWlCatalog((prev) =>
-          prev.map((item) =>
-            item.id === prod.id
-              ? { ...item, cached: true, cached_at: prod.fetched_at || item.cached_at }
-              : item
-          )
-        );
-      }
-    } catch (err) {
-      if (unmountedRef.current || reqId !== wlProductReqIdRef.current) return;
-      setWlProduct({
-        ok: false,
-        id: productId,
-        title: productId,
-        region: "",
-        category: "",
-        error: err instanceof Error ? err.message : String(err),
-        body: "",
-      });
-    } finally {
-      if (!unmountedRef.current && reqId === wlProductReqIdRef.current) {
-        setWlProductLoading(false);
-      }
-    }
-  };
-
-  const handleCopyWinlinkProduct = async () => {
-    if (!wlProduct?.body) return;
-    const ok = await copyTextToClipboard(wlProduct.body);
-    if (ok && !unmountedRef.current) {
-      setWlProductCopied(true);
-      if (wlCopyTimerRef.current != null) window.clearTimeout(wlCopyTimerRef.current);
-      wlCopyTimerRef.current = window.setTimeout(() => {
-        wlCopyTimerRef.current = null;
-        if (!unmountedRef.current) setWlProductCopied(false);
-      }, 2000);
-    }
-  };
-
   const sendPosBeacon = () => {
     const text = `DE ${config.callsign} QTH ${location.grid} (${location.lat.toFixed(4)}, ${location.lon.toFixed(4)}) SIGNAL LAB WX NODE`;
     const rawBytes = byteLen(text);
@@ -2599,29 +2111,6 @@ export const CommsView: React.FC<Props> = ({
     ((wxV2State.decoded as (WxGridV2Decoded & { marine?: DecodedMarine | null }) | null)
       ?.marine) ?? null;
 
-  const filteredWlCatalog = useMemo(() => {
-    if (wlCategory === "ALL") return wlCatalog;
-    return wlCatalog.filter((item) => item.category.toUpperCase() === wlCategory);
-  }, [wlCatalog, wlCategory]);
-
-  const wlCachedCount = useMemo(
-    () => wlCatalog.filter((item) => item.cached).length,
-    [wlCatalog]
-  );
-
-  const gribAirtime = useMemo(() => {
-    if (!saildocsEst) return null;
-    const at = saildocsEst.airtime;
-    return {
-      fireballV2: at?.fireball_mcs6_4070bps?.v2_s ?? saildocsEst.tx_time_s_4kbps,
-      fireballGrib: at?.fireball_mcs6_4070bps?.grib_s ?? saildocsEst.grib_tx_time_s_4kbps ?? null,
-      varaV2: at?.vara_hf_2400bps?.v2_s ?? saildocsEst.tx_time_s_2400bps,
-      varaGrib: at?.vara_hf_2400bps?.grib_s ?? saildocsEst.grib_tx_time_s_2400bps ?? null,
-      robustV2: at?.robust_mcs2_1200bps?.v2_s ?? saildocsEst.tx_time_s_1200bps,
-      robustGrib: at?.robust_mcs2_1200bps?.grib_s ?? saildocsEst.grib_tx_time_s_1200bps ?? null,
-    };
-  }, [saildocsEst]);
-
   return (
     <div className="grid-3col">
       {/* LEFT RAIL: Station Directory + Live Weather Mailbox + TX Presets */}
@@ -2869,21 +2358,17 @@ export const CommsView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Center Main Panel: Session / Packets / Hex / WX_V2 Decoder / Winlink / Saildocs */}
+        {/* Center Main Panel: Session / Packets / Hex / WX_V2 Decoder */}
         <div className="panel" style={{ flex: 1.65 }}>
           <div className="panel-head" style={{ flexWrap: "wrap", gap: "4px 6px" }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
               {streamTab === "wxv2" ? (
                 <Binary size={11} />
-              ) : streamTab === "winlink" ? (
-                <Globe size={11} />
               ) : (
                 <Terminal size={11} />
               )}
               {streamTab === "wxv2"
                 ? "WX_GRID_V2 OFFLINE RECEIVER RECONSTRUCTOR"
-                : streamTab === "winlink"
-                ? "WINLINK / SAILDOCS HF WX COMPOSER & CATALOG"
                 : `LIVE STREAM — ${activePeer}`}
             </span>
             <div className="bracket-bar" style={{ flexWrap: "wrap" }}>
@@ -2917,17 +2402,6 @@ export const CommsView: React.FC<Props> = ({
                 onClick={() => setStreamTab("wxv2")}
               >
                 [WX_V2 DECODER]
-              </button>
-              <button
-                className={`bracket-btn ${streamTab === "winlink" ? "active" : ""}`}
-                style={
-                  streamTab !== "winlink"
-                    ? { borderColor: "var(--accent)", color: "var(--accent)" }
-                    : undefined
-                }
-                onClick={() => setStreamTab("winlink")}
-              >
-                [WINLINK / SAILDOCS]
               </button>
             </div>
           </div>
@@ -3980,696 +3454,6 @@ export const CommsView: React.FC<Props> = ({
                     </>
                   )}
                 </div>
-              ) : streamTab === "winlink" ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {/* PANEL A: Saildocs / Winlink GRIB Bounding-Box Request Composer */}
-                  <div
-                    style={{
-                      background: "var(--panel-alt)",
-                      border: "1px solid var(--border)",
-                      borderRadius: "var(--radius-btn)",
-                      padding: "7px 9px",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 7,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        flexWrap: "wrap",
-                        gap: 6,
-                      }}
-                    >
-                      <span
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          fontSize: 10,
-                          fontWeight: 700,
-                          color: "var(--accent)",
-                          letterSpacing: "0.06em",
-                        }}
-                      >
-                        <Globe size={11} />
-                        SAILDOCS / WINLINK GRIB REQUEST COMPOSER
-                      </span>
-                      <button
-                        type="button"
-                        className="bracket-btn"
-                        style={{ fontSize: 9.2, padding: "1.5px 6px" }}
-                        onClick={useQthBox}
-                        title={`Reset bounding box to ${location.name} ±6° lat / ±8° lon`}
-                      >
-                        [USE QTH BOX]
-                      </button>
-                    </div>
-
-                    {/* Bounding Box Inputs */}
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(4, minmax(70px, 1fr))",
-                        gap: 6,
-                      }}
-                    >
-                      {(
-                        [
-                          { label: "LAT MIN (°)", value: gribLatMin, setter: setGribLatMin, min: -85, max: 85 },
-                          { label: "LAT MAX (°)", value: gribLatMax, setter: setGribLatMax, min: -85, max: 85 },
-                          { label: "LON MIN (°)", value: gribLonMin, setter: setGribLonMin, min: -180, max: 180 },
-                          { label: "LON MAX (°)", value: gribLonMax, setter: setGribLonMax, min: -180, max: 180 },
-                        ] as {
-                          label: string;
-                          value: string;
-                          setter: React.Dispatch<React.SetStateAction<string>>;
-                          min: number;
-                          max: number;
-                        }[]
-                      ).map((fld) => (
-                        <label
-                          key={fld.label}
-                          style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 8.6, color: "var(--text-dim)" }}
-                        >
-                          {fld.label}
-                          <input
-                            type="number"
-                            step="0.5"
-                            min={fld.min}
-                            max={fld.max}
-                            className="input-field"
-                            style={{ padding: "3px 6px", fontSize: 10.5 }}
-                            value={fld.value}
-                            onChange={(e) => fld.setter(e.target.value)}
-                          />
-                        </label>
-                      ))}
-                    </div>
-
-                    {/* Resolution, Hours, and Fields Chips */}
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", alignItems: "center" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
-                        <span style={{ fontSize: 8.8, color: "var(--text-dim)", fontWeight: 700, marginRight: 2 }}>
-                          RES
-                        </span>
-                        {SAILDOCS_RES_OPTIONS.map((r) => (
-                          <button
-                            key={r}
-                            type="button"
-                            className={`bracket-btn ${gribRes === r ? "active" : ""}`}
-                            style={{ fontSize: 9.2, padding: "1.5px 6px" }}
-                            onClick={() => setGribRes(r)}
-                          >
-                            {r.toFixed(r === 0.25 ? 2 : 1)}°
-                          </button>
-                        ))}
-                      </div>
-
-                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
-                        <span style={{ fontSize: 8.8, color: "var(--text-dim)", fontWeight: 700, marginRight: 2 }}>
-                          HOURS
-                        </span>
-                        {SAILDOCS_HOUR_OPTIONS.map((h) => {
-                          const on = gribHours.includes(h);
-                          return (
-                            <button
-                              key={h}
-                              type="button"
-                              className={`bracket-btn ${on ? "ok-active" : ""}`}
-                              style={{ fontSize: 9.2, padding: "1.5px 5.5px" }}
-                              onClick={() => toggleGribHour(h)}
-                            >
-                              +{h}h
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
-                        <span style={{ fontSize: 8.8, color: "var(--text-dim)", fontWeight: 700, marginRight: 2 }}>
-                          FIELDS
-                        </span>
-                        {SAILDOCS_FIELD_OPTIONS.map((f) => {
-                          const on = gribFields.includes(f);
-                          return (
-                            <button
-                              key={f}
-                              type="button"
-                              className={`bracket-btn ${on ? "active" : ""}`}
-                              style={{ fontSize: 9.2, padding: "1.5px 5.5px" }}
-                              onClick={() => toggleGribField(f)}
-                            >
-                              {f}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Live Canonical Saildocs Query String */}
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        background: "var(--bg)",
-                        border: "1px solid var(--border)",
-                        borderRadius: 3,
-                        padding: "4px 6px",
-                      }}
-                    >
-                      <code
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          fontSize: 10,
-                          color: "var(--warn)",
-                          overflowX: "auto",
-                          whiteSpace: "nowrap",
-                          fontFamily: "var(--font-mono)",
-                        }}
-                      >
-                        {saildocsEst?.saildocs_cmd ?? "Calculating Saildocs query…"}
-                      </code>
-                      <button
-                        type="button"
-                        className="bracket-btn"
-                        disabled={!saildocsEst?.saildocs_cmd}
-                        onClick={handleCopySaildocs}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                          fontSize: 9,
-                          padding: "2px 6px",
-                          whiteSpace: "nowrap",
-                          borderColor: saildocsCopied ? "var(--ok)" : undefined,
-                          color: saildocsCopied ? "var(--ok)" : undefined,
-                        }}
-                      >
-                        {saildocsCopied ? <Check size={10} /> : <Copy size={10} />}
-                        {saildocsCopied ? "COPIED ✓" : "COPY QUERY"}
-                      </button>
-                    </div>
-
-                    {saildocsEstError && (
-                      <div style={{ fontSize: 9.2, color: "#ff9b95" }}>
-                        ✕ {saildocsEstError}
-                      </div>
-                    )}
-
-                    {/* Size & Airtime Estimate Matrix */}
-                    {saildocsEst && gribAirtime && (
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
-                          gap: 5,
-                          fontSize: 9.5,
-                        }}
-                      >
-                        <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 3, padding: "4px 6px" }}>
-                          <div style={{ fontSize: 8.3, color: "var(--text-dim)" }}>GRID POINTS</div>
-                          <div style={{ fontWeight: 700, color: "var(--text-value)" }}>
-                            {saildocsEst.grid_points.toLocaleString()} pts
-                            {saildocsEst.ny && saildocsEst.nx && (
-                              <span style={{ color: "var(--text-dim)", fontWeight: 500, fontSize: 8.8 }}>
-                                {" "}({saildocsEst.ny}×{saildocsEst.nx})
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 3, padding: "4px 6px" }}>
-                          <div style={{ fontSize: 8.3, color: "var(--text-dim)" }}>GRIB2 → WX_GRID_V2</div>
-                          <div style={{ fontWeight: 700, color: "var(--ok)" }}>
-                            {fmtBytes(saildocsEst.est_grib_bytes)} → {fmtBytes(saildocsEst.est_wx_grid_v2_bytes)}
-                            <span style={{ color: "var(--accent)", fontSize: 8.8 }}>
-                              {" "}({saildocsEst.est_compression_ratio.toFixed(1)}×)
-                            </span>
-                          </div>
-                        </div>
-
-                        <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 3, padding: "4px 6px" }}>
-                          <div style={{ fontSize: 8.3, color: "var(--text-dim)" }}>FIREBALL MCS 6 (4.07k)</div>
-                          <div style={{ fontWeight: 700, color: "var(--text-value)" }}>
-                            {fmtDuration(gribAirtime.fireballV2)}
-                            {gribAirtime.fireballGrib != null && (
-                              <span style={{ color: "var(--text-mute)", fontWeight: 500, fontSize: 8.6 }}>
-                                {" "}vs {fmtDuration(gribAirtime.fireballGrib)}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 3, padding: "4px 6px" }}>
-                          <div style={{ fontSize: 8.3, color: "var(--text-dim)" }}>VARA HF (2.4k)</div>
-                          <div style={{ fontWeight: 700, color: "var(--text-value)" }}>
-                            {fmtDuration(gribAirtime.varaV2)}
-                            {gribAirtime.varaGrib != null && (
-                              <span style={{ color: "var(--text-mute)", fontWeight: 500, fontSize: 8.6 }}>
-                                {" "}vs {fmtDuration(gribAirtime.varaGrib)}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 3, padding: "4px 6px" }}>
-                          <div style={{ fontSize: 8.3, color: "var(--text-dim)" }}>ROBUST (1.2k)</div>
-                          <div style={{ fontWeight: 700, color: "var(--text-value)" }}>
-                            {fmtDuration(gribAirtime.robustV2)}
-                            {gribAirtime.robustGrib != null && (
-                              <span style={{ color: "var(--text-mute)", fontWeight: 500, fontSize: 8.6 }}>
-                                {" "}vs {fmtDuration(gribAirtime.robustGrib)}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* TX Action Row */}
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
-                      <button
-                        type="button"
-                        className="btn-primary"
-                        disabled={gribBusy}
-                        onClick={txWinlinkGribRequest}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          fontSize: 10.2,
-                          padding: "4px 11px",
-                          background: "var(--warn-bg)",
-                          borderColor: "var(--warn)",
-                          color: "var(--warn)",
-                          fontWeight: 700,
-                        }}
-                      >
-                        <Zap size={11} />
-                        {gribBusy ? "EXCHANGING OVER HF…" : "TX GRIB REQ → RECEIVE & LOAD"}
-                      </button>
-
-                      <span style={{ fontSize: 9, color: "var(--text-dim)" }}>
-                        Slices local GFS 0.25° · Encodes CRC-32 wx_grid_v2 · Peer {activePeer}
-                      </span>
-                    </div>
-
-                    {gribError && (
-                      <div
-                        style={{
-                          padding: "5px 8px",
-                          borderRadius: 3,
-                          background: "var(--err-bg)",
-                          border: "1px solid var(--err)",
-                          color: "#ffd0cc",
-                          fontSize: 9.5,
-                        }}
-                      >
-                        ✕ GRIB Request failed: {gribError}
-                      </div>
-                    )}
-
-                    {gribResult && (
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          flexWrap: "wrap",
-                          gap: 6,
-                          padding: "6px 8px",
-                          borderRadius: 3,
-                          background: "var(--ok-bg)",
-                          border: "1px solid var(--ok)",
-                          borderLeft: "3px solid var(--ok)",
-                        }}
-                      >
-                        <div style={{ fontSize: 9.5, color: "var(--text-value)" }}>
-                          <strong style={{ color: "var(--ok)" }}>
-                            ✓ RX WX_GRID_V2 · 0x{gribResult.v2_binary.crc32_hex.toUpperCase()}
-                          </strong>{" "}
-                          · {gribResult.v2_binary.wire_bytes ?? gribResult.v2_binary.compressed_bytes} B wire /{" "}
-                          {gribResult.v2_binary.raw_bytes} B raw ({gribResult.v2_binary.compression_ratio.toFixed(1)}×) ·{" "}
-                          {gribResult.v2_binary.tx_time_s_4kbps.toFixed(2)}s @ 4.07k
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                          <button
-                            type="button"
-                            className="bracket-btn"
-                            style={{ fontSize: 9.2, padding: "2px 6px" }}
-                            onClick={openGribResultInWxV2}
-                          >
-                            [OPEN WX_V2]
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-primary"
-                            disabled={!gribResult.dashboard}
-                            onClick={loadGribResultIntoWxStation}
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 4,
-                              fontSize: 9.5,
-                              padding: "3px 8px",
-                              background: gribLoaded ? "var(--ok-bg)" : "var(--sel-bg)",
-                              borderColor: gribLoaded ? "var(--ok)" : "var(--accent)",
-                              color: gribLoaded ? "var(--ok)" : "var(--text-value)",
-                            }}
-                          >
-                            {gribLoaded ? <CheckCircle2 size={10} /> : <Download size={10} />}
-                            {gribLoaded ? "LOADED" : "LOAD INTO WEATHER STATION"}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* PANEL B: Winlink / NOAA Marine, High Seas, Tropical & Space WX Text Catalog */}
-                  <div
-                    style={{
-                      background: "var(--panel-alt)",
-                      border: "1px solid var(--border)",
-                      borderRadius: "var(--radius-btn)",
-                      padding: "7px 9px",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
-                      flex: 1,
-                      minHeight: 240,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        flexWrap: "wrap",
-                        gap: 6,
-                      }}
-                    >
-                      <span
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          fontSize: 10,
-                          fontWeight: 700,
-                          color: "var(--ok)",
-                          letterSpacing: "0.06em",
-                        }}
-                      >
-                        <Mail size={11} />
-                        NOAA MARINE / TROPICAL / SPACE WX TEXT CATALOG
-                      </span>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span className="pill ok" style={{ fontSize: 8.5, padding: "0 5px" }}>
-                          {wlCachedCount}/{wlCatalog.length} CACHED
-                        </span>
-                        <button
-                          type="button"
-                          className="bracket-btn"
-                          style={{ fontSize: 9, padding: "1px 5px", display: "inline-flex", alignItems: "center", gap: 3 }}
-                          onClick={loadWinlinkCatalog}
-                          disabled={wlCatalogLoading}
-                        >
-                          <RefreshCw size={9} className={wlCatalogLoading ? "spin" : undefined} />
-                          SYNC
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Category Filter Chips */}
-                    <div className="bracket-bar" style={{ flexWrap: "wrap" }}>
-                      {WINLINK_CATEGORIES.map((cat) => (
-                        <button
-                          key={cat}
-                          type="button"
-                          className={`bracket-btn ${wlCategory === cat ? "active" : ""}`}
-                          style={{ fontSize: 9, padding: "1.5px 6px" }}
-                          onClick={() => setWlCategory(cat)}
-                        >
-                          [{cat}]
-                        </button>
-                      ))}
-                    </div>
-
-                    {wlCatalogError && (
-                      <div style={{ fontSize: 9.5, color: "#ff9b95" }}>
-                        ✕ Failed to load catalog: {wlCatalogError}
-                      </div>
-                    )}
-
-                    {/* Split Layout: Catalog List + Bulletin Reader */}
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "minmax(210px, 0.9fr) minmax(260px, 1.3fr)",
-                        gap: 7,
-                        flex: 1,
-                        minHeight: 190,
-                      }}
-                    >
-                      {/* Catalog List */}
-                      <div
-                        style={{
-                          background: "var(--bg)",
-                          border: "1px solid var(--border)",
-                          borderRadius: 3,
-                          padding: 4,
-                          overflowY: "auto",
-                          maxHeight: 280,
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: 3,
-                        }}
-                      >
-                        {wlCatalogLoading && wlCatalog.length === 0 ? (
-                          <div style={{ padding: 10, fontSize: 9.5, color: "var(--text-dim)" }}>
-                            Loading NOAA Winlink catalog…
-                          </div>
-                        ) : filteredWlCatalog.length === 0 ? (
-                          <div style={{ padding: 10, fontSize: 9.5, color: "var(--text-dim)" }}>
-                            No products in {wlCategory}.
-                          </div>
-                        ) : (
-                          filteredWlCatalog.map((item) => {
-                            const active = wlSelectedId === item.id;
-                            return (
-                              <div
-                                key={item.id}
-                                className={`list-row ${active ? "active" : ""}`}
-                                style={{ padding: "5px 6px", marginBottom: 0, cursor: "pointer" }}
-                                onClick={() => void openWinlinkProduct(item.id, false)}
-                              >
-                                <div style={{ minWidth: 0, flex: 1 }}>
-                                  <div className="list-title" style={{ fontSize: 10 }}>
-                                    {item.title}
-                                  </div>
-                                  <div className="list-sub" style={{ fontSize: 8.8, display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap", marginTop: 1 }}>
-                                    <span className={`pill ${winlinkCategoryTone(item.category)}`} style={{ fontSize: 7.8, padding: "0 3.5px" }}>
-                                      {item.category}
-                                    </span>
-                                    <span>{item.region}</span>
-                                  </div>
-                                </div>
-                                {item.cached && (
-                                  <span
-                                    className="pill ok"
-                                    style={{ fontSize: 8, padding: "0 4px", flexShrink: 0 }}
-                                    title={item.cached_at ? `Cached offline at ${item.cached_at}` : "Cached offline on disk"}
-                                  >
-                                    CACHED
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-
-                      {/* Bulletin Reader */}
-                      <div
-                        style={{
-                          background: "var(--bg)",
-                          border: "1px solid var(--border)",
-                          borderRadius: 3,
-                          padding: 6,
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: 5,
-                          minWidth: 0,
-                          maxHeight: 280,
-                        }}
-                      >
-                        {wlProductLoading ? (
-                          <div style={{ padding: 14, fontSize: 10, color: "var(--accent)", display: "flex", alignItems: "center", gap: 6 }}>
-                            <RefreshCw size={12} className="spin" />
-                            Fetching NOAA bulletin…
-                          </div>
-                        ) : !wlProduct ? (
-                          <div style={{ padding: 14, fontSize: 10, color: "var(--text-dim)" }}>
-                            Select any NOAA High Seas, Offshore, Tropical, or Space WX product on the left to inspect its bulletin text, zlib compression ratio, and HF modem airtime.
-                          </div>
-                        ) : (
-                          <>
-                            <div
-                              style={{
-                                display: "flex",
-                                alignItems: "flex-start",
-                                justifyContent: "space-between",
-                                flexWrap: "wrap",
-                                gap: 5,
-                                borderBottom: "1px solid var(--border)",
-                                paddingBottom: 4,
-                              }}
-                            >
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div style={{ fontSize: 10.5, fontWeight: 700, color: "var(--text-value)", display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                                  <span>{wlProduct.title}</span>
-                                  {wlProduct.ok && (
-                                    <span
-                                      className={`pill ${wlProduct.from_cache ? "warn" : "ok"}`}
-                                      style={{ fontSize: 8, padding: "0 4px" }}
-                                    >
-                                      {wlProduct.from_cache
-                                        ? wlProduct.stale
-                                          ? "OFFLINE CACHE · STALE"
-                                          : "OFFLINE CACHE"
-                                        : "LIVE"}
-                                    </span>
-                                  )}
-                                </div>
-                                <div style={{ fontSize: 8.8, color: "var(--text-dim)" }}>
-                                  {wlProduct.region}
-                                  {wlProduct.fetched_at ? ` · ${formatUtcTimestamp(wlProduct.fetched_at)}` : ""}
-                                </div>
-                              </div>
-                              <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                                <button
-                                  type="button"
-                                  className="bracket-btn"
-                                  style={{ fontSize: 8.8, padding: "1.5px 5px", display: "inline-flex", alignItems: "center", gap: 3 }}
-                                  onClick={() => void openWinlinkProduct(wlProduct.id, true)}
-                                  title="Force live refresh from NOAA"
-                                >
-                                  <RefreshCw size={9} />
-                                  REFRESH
-                                </button>
-                                <button
-                                  type="button"
-                                  className="bracket-btn"
-                                  disabled={!wlProduct.body}
-                                  style={{
-                                    fontSize: 8.8,
-                                    padding: "1.5px 5px",
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    gap: 3,
-                                    borderColor: wlProductCopied ? "var(--ok)" : undefined,
-                                    color: wlProductCopied ? "var(--ok)" : undefined,
-                                  }}
-                                  onClick={handleCopyWinlinkProduct}
-                                >
-                                  {wlProductCopied ? <Check size={9} /> : <Copy size={9} />}
-                                  {wlProductCopied ? "COPIED" : "COPY"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="bracket-btn"
-                                  disabled={!wlProduct.body}
-                                  style={{ fontSize: 8.8, padding: "1.5px 5px", display: "inline-flex", alignItems: "center", gap: 3 }}
-                                  onClick={() =>
-                                    wlProduct.body &&
-                                    onInspectPayload(
-                                      `${wlProduct.title} (${wlProduct.id})`,
-                                      wlProduct.body
-                                    )
-                                  }
-                                >
-                                  <ExternalLink size={9} />
-                                  POP OUT
-                                </button>
-                              </div>
-                            </div>
-
-                            {wlProduct.ok && (
-                              <div
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  flexWrap: "wrap",
-                                  gap: "3px 10px",
-                                  fontSize: 9,
-                                  color: "var(--text-soft)",
-                                  padding: "2px 4px",
-                                  background: "var(--panel-alt)",
-                                  borderRadius: 2,
-                                }}
-                              >
-                                <span>
-                                  <strong style={{ color: "var(--text-value)" }}>
-                                    {fmtBytes(wlProduct.raw_bytes)}
-                                  </strong>{" "}
-                                  →{" "}
-                                  <strong style={{ color: "var(--ok)" }}>
-                                    {fmtBytes(wlProduct.zlib_bytes)}
-                                  </strong>{" "}
-                                  ({wlProduct.compression_ratio?.toFixed(2) ?? "—"}×)
-                                </span>
-                                <span>
-                                  4.07k:{" "}
-                                  <strong style={{ color: "var(--accent)" }}>
-                                    {fmtDuration(wlProduct.tx_time_s_4kbps)}
-                                  </strong>
-                                </span>
-                                <span>
-                                  2.4k:{" "}
-                                  <strong style={{ color: "var(--text-value)" }}>
-                                    {fmtDuration(wlProduct.tx_time_s_2400bps)}
-                                  </strong>
-                                </span>
-                                <span>
-                                  1.2k:{" "}
-                                  <strong style={{ color: "var(--text-value)" }}>
-                                    {fmtDuration(wlProduct.tx_time_s_1200bps)}
-                                  </strong>
-                                </span>
-                              </div>
-                            )}
-
-                            {wlProduct.error && (
-                              <div style={{ fontSize: 9, color: wlProduct.ok ? "var(--warn)" : "#ff9b95" }}>
-                                {wlProduct.ok ? `▲ ${wlProduct.error}` : `✕ ${wlProduct.error}`}
-                              </div>
-                            )}
-
-                            <pre
-                              className="code-pre"
-                              style={{
-                                flex: 1,
-                                minHeight: 80,
-                                overflowY: "auto",
-                                fontSize: 9.5,
-                                lineHeight: 1.4,
-                                margin: 0,
-                                whiteSpace: "pre-wrap",
-                                wordBreak: "break-word",
-                              }}
-                            >
-                              {wlProduct.body || "(No bulletin body available)"}
-                            </pre>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
               ) : streamTab === "packets" ? (
                 filteredFrames.length === 0 ? (
                   <div style={{ padding: 14, textAlign: "center", color: "var(--text-dim)", fontSize: 10.5 }}>
@@ -4887,26 +3671,24 @@ export const CommsView: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Composer Input Row (hidden on Winlink composer tab) */}
-            {streamTab !== "winlink" && (
-              <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                <input
-                  className="input-field"
-                  placeholder={`Transmit message to ${activePeer} (Fireball L4 ARQ simulator)…`}
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && handleSend()}
-                />
-                <button
-                  className="btn-primary"
-                  onClick={handleSend}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}
-                >
-                  <Send size={11} />
-                  SEND
-                </button>
-              </div>
-            )}
+            {/* Composer Input Row */}
+            <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+              <input
+                className="input-field"
+                placeholder={`Transmit message to ${activePeer} (Fireball L4 ARQ simulator)…`}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleSend()}
+              />
+              <button
+                className="btn-primary"
+                onClick={handleSend}
+                style={{ display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}
+              >
+                <Send size={11} />
+                SEND
+              </button>
+            </div>
           </div>
         </div>
 

@@ -2452,21 +2452,21 @@ td,
 
 @media (max-width: 1380px) {
   .chrome-bar {
-    padding: 0 7px;
-    gap: 5px;
-  }
-
-  .chrome-left {
-    gap: 7px;
-  }
-
-  .chrome-right {
+    padding: 0 6px;
     gap: 4px;
   }
 
-  .brand-mark {
-    font-size: 11px;
+  .chrome-left {
     gap: 5px;
+  }
+
+  .chrome-right {
+    gap: 3px;
+  }
+
+  .brand-mark {
+    font-size: 10.5px;
+    gap: 4px;
   }
 
   .brand-ver {
@@ -2474,19 +2474,19 @@ td,
   }
 
   .mode-tabs {
-    gap: 3px;
+    gap: 2px;
   }
 
   .mode-tab {
-    font-size: 10px;
-    padding: 2px 6px;
-    letter-spacing: 0.025em;
+    font-size: 9.5px;
+    padding: 2px 4px;
+    letter-spacing: 0.01em;
   }
 
   .chrome-select,
   .chrome-btn {
-    font-size: 10px;
-    padding: 2px 5px;
+    font-size: 9.5px;
+    padding: 2px 4.5px;
     gap: 3px;
   }
 
@@ -2495,21 +2495,21 @@ td,
   }
 
   .offgrid-btn {
-    max-width: 132px;
+    max-width: 128px;
   }
 
   .chrome-select.theme-select {
-    max-width: 118px;
+    max-width: 104px;
   }
 
   .chrome-select.units-select {
-    max-width: 96px;
+    max-width: 110px;
   }
 
   .freshness-pill {
-    font-size: 9.5px;
-    padding: 0 5px;
-    gap: 4px;
+    font-size: 9px;
+    padding: 0 4.5px;
+    gap: 3px;
   }
 
   .grid-3col {
@@ -2564,28 +2564,52 @@ td,
   }
 
   .chrome-bar {
-    gap: 4px;
-    padding: 0 6px;
+    gap: 3px;
+    padding: 0 5px;
   }
 
   .chrome-left {
-    gap: 5px;
+    gap: 4px;
   }
 
   .chrome-right {
-    gap: 3px;
+    gap: 2px;
+  }
+
+  .brand-mark {
+    font-size: 10px;
+    gap: 4px;
+  }
+
+  .mode-tab {
+    font-size: 9px;
+    padding: 2px 3.5px;
+    letter-spacing: 0.01em;
+  }
+
+  .chrome-select,
+  .chrome-btn {
+    font-size: 9px;
+    padding: 2px 4px;
+    gap: 2px;
   }
 
   .offgrid-btn {
-    max-width: 116px;
+    max-width: 120px;
   }
 
   .chrome-select.theme-select {
-    max-width: 106px;
+    max-width: 100px;
   }
 
   .chrome-select.units-select {
-    max-width: 88px;
+    max-width: 102px;
+  }
+
+  .freshness-pill {
+    font-size: 8.5px;
+    padding: 0 4px;
+    gap: 3px;
   }
 
   .band-cell {

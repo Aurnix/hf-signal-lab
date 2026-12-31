@@ -49,6 +49,7 @@ const HOTKEY_HINTS: { key: string; desc: string }[] = [
   { key: "1", desc: "Weather Station" },
   { key: "2", desc: "Comms Terminal" },
   { key: "3", desc: "Space & Prop" },
+  { key: "4", desc: "WX Dispatch (GRIB & Bulletins)" },
   { key: "← / →", desc: "Scrub GFS Forecast Hour" },
   { key: "Space", desc: "Play / Pause GFS Loop" },
   { key: "R", desc: "Force Sync Feeds" },
@@ -274,6 +275,15 @@ export const HeaderBar: React.FC<Props> = ({
             >
               [SPACE &amp; PROP]
             </button>
+            <button
+              role="tab"
+              aria-selected={mode === "dispatch"}
+              className={`mode-tab ${mode === "dispatch" ? "active" : ""}`}
+              onClick={() => setMode("dispatch")}
+              title="HF WX Dispatch — Saildocs GRIB Composer & NOAA Marine Catalog (4)"
+            >
+              [WX DISPATCH]
+            </button>
           </div>
         </div>
 
@@ -401,7 +411,7 @@ export const HeaderBar: React.FC<Props> = ({
                   return next;
                 });
               }}
-              title="Keyboard Shortcuts: 1/2/3 Views · ←/→ Forecast · Space Play/Pause · R Sync · L QTH · P PWS · O Off-Grid · X X6100 · T Theme · Esc Close"
+              title="Keyboard Shortcuts: 1/2/3/4 Views · ←/→ Forecast · Space Play/Pause · R Sync · L QTH · P PWS · O Off-Grid · X X6100 · T Theme · Esc Close"
               aria-label="Keyboard Shortcuts"
               aria-expanded={showHotkeys}
             >

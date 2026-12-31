@@ -1,5 +1,5 @@
 export type UnitSystem = "imperial" | "metric" | "aviation";
-export type AppMode = "weather" | "comms" | "space" | "pws";
+export type AppMode = "weather" | "comms" | "space" | "dispatch" | "pws";
 
 export interface SavedLocation {
   id: string;
