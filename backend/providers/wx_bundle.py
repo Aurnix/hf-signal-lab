@@ -53,7 +53,7 @@ _WX2_MAX_CENTERS = 4
 _WX2_MAX_ALERTS = 4
 _WX2_NONE_I16 = -32768
 _WX2_UNL_U16 = 65535
-_WX2_TX_BPS_4KBPS = 4070.0  # Fireball MCS 6 raw PHY (~+12 dB AWGN)
+_WX2_TX_BPS_4KBPS = 4070.0  # Legacy comparison profile, independent of current modem MCS
 _WX2_TX_BPS_1200 = 1200.0  # robust MCS 2 fallback
 
 _FLIGHT_CATS = ("VFR", "MVFR", "IFR", "LIFR", "UNK")
@@ -1061,7 +1061,7 @@ def build_wx_bundle(
     # Fireball L4 RWKV-INT8 + JSON Task Vector measured ratio on compact NDJSON/JSON = ~9.2x-10.25x vs pretty / ~3.6x vs compact
     est_l4_bytes = max(96, int(round(len(compact_json) / 3.45)))
     eff_ratio = round(pretty_bytes / max(1, est_l4_bytes), 1)
-    # Air-time estimate over Fireball MCS 6 (+12 dB AWGN ~ 4.07 kbps raw PHY)
+    # Air-time estimate at the legacy 4.07 kbps comparison rate
     tx_time_s = round((est_l4_bytes * 8.0) / 4070.0, 2)
 
     v2_binary: dict[str, Any] | None = None

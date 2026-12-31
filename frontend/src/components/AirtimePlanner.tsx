@@ -1,3 +1,4 @@
+import { FireballPanel } from "./FireballPanel";
 import { showTopic } from "../manual";
 import { airtimeBudget, byteLimit, fitOptions, measuredBps, rates, secondsFor, type Area, type RequestShape } from "../airtime";
 import { useWorkspaceState } from "../workspace";
@@ -9,6 +10,8 @@ interface Props extends RequestShape {
   estimate: { est_grib_bytes: number; ny?: number; nx?: number } | null;
   loading: boolean;
   wireBytes?: number;
+  trialFrame?: string;
+  trialSource: string;
   onApply: (resolution: number, hours: number[]) => void;
 }
 
@@ -28,14 +31,14 @@ function shapeLabel(shape: RequestShape) {
 }
 
 type Previous = { original: RequestShape; applied: string };
-type Calibration = { bytes: string; elapsed: string; active: boolean };
+type Calibration = { bytes: string; elapsed: string; active: boolean; source?: string };
 const emptyCalibration: Calibration = { bytes: "", elapsed: "", active: false };
 
 function rateLabel(bps: number) {
   return bps < 0.1 ? "<0.1 bps" : bps.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " bps";
 }
 
-export function AirtimePlanner({ area, resolution, hours, fields, estimate, loading, wireBytes, onApply }: Props) {
+export function AirtimePlanner({ area, resolution, hours, fields, estimate, loading, wireBytes, trialFrame, trialSource, onApply }: Props) {
   const [bps, setBps] = useWorkspaceState("dispatch.airtime.bps", 2400);
   const [limit, setLimit] = useWorkspaceState("dispatch.airtime.limit", "120");
   const [reserve, setReserve] = useWorkspaceState("dispatch.airtime.reserve", "0");
@@ -91,18 +94,19 @@ export function AirtimePlanner({ area, resolution, hours, fields, estimate, load
           aria-invalid={badReserve} onChange={e => setReserve(e.target.value)} />
       </label>
     </div>
-    <small>{bps === 4070 ? "Fireball MCS 6 · 4,070 bps raw" : bps.toLocaleString() + " bps nominal"} · {profile.active ? "Planning from your sample" : "No modem telemetry"}</small>
+    <small>{bps === 4070 ? "4,070 bps · legacy reference" : bps.toLocaleString() + " bps nominal"} · {profile.active ? profile.source || "Planning from your sample" : "Preset only"}</small>
+    <FireballPanel frame={trialFrame} source={trialSource} apply={updateProfile} hasSample={!!(profile.bytes || profile.elapsed)} />
     <details className="airtime-options">
       <summary>Measured throughput · {profile.active ? measured == null ? "check inputs" : rateLabel(measured) : "off"}</summary>
-      <div>Enter one transfer at {bps} bps. Include retries in the elapsed time. Reserve only extra time outside that sample.</div>
+      <div>Enter one transfer for this profile. Include retries in the elapsed time. Reserve only extra time outside that sample.</div>
       <div className="airtime-controls airtime-sample">
         <label>Payload (B)
           <input type="number" min="1" step="1" className="input-field" value={profile.bytes}
-            onChange={e => updateProfile({ bytes: e.target.value })} />
+            onChange={e => updateProfile({ source: undefined, bytes: e.target.value })} />
         </label>
         <label>Elapsed (s)
           <input type="number" min="0" step="any" className="input-field" value={profile.elapsed}
-            onChange={e => updateProfile({ elapsed: e.target.value })} />
+            onChange={e => updateProfile({ source: undefined, elapsed: e.target.value })} />
         </label>
       </div>
       <div className="airtime-row">
@@ -111,7 +115,7 @@ export function AirtimePlanner({ area, resolution, hours, fields, estimate, load
             onChange={e => updateProfile({ active: e.target.checked })} />
           Use {measured == null ? "sample" : rateLabel(measured)}
         </label>
-        <button type="button" className="chrome-btn" onClick={() => updateProfile(emptyCalibration)}>Clear sample</button>
+        <button type="button" className="chrome-btn" onClick={() => updateProfile({ ...emptyCalibration, source: undefined })}>Clear sample</button>
       </div>
       {measured == null && !profile.active && (profile.bytes || profile.elapsed) &&
         <div className="airtime-warn">Enter positive whole bytes and positive seconds.</div>}

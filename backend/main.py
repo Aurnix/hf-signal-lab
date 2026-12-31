@@ -64,6 +64,7 @@ from .providers.winlink_catalog import (
     list_winlink_catalog,
 )
 from .providers.wx_bundle import build_wx_bundle, decode_wx_grid_v2, generate_wx_bulletins
+from .providers.fireball import router as fireball_router
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
@@ -111,6 +112,7 @@ async def _use_http_client(request: Request):
 
 
 app = FastAPI(title="HF-AI Signal Lab API", version="1.0.0-beta.1", lifespan=lifespan)
+app.include_router(fireball_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -703,7 +705,7 @@ async def hf_rx_simulate_peer(request: Request, body: SimulatePeerRequest) -> di
         wire_b64=wire_b64,
         from_callsign=call,
         freq_hz=7074000,
-        mode="FIREBALL MCS 6",
+        mode="SIM 4.07 kbps",
         snr_db=11.8,
         origin="simulation",
         station_name=name,

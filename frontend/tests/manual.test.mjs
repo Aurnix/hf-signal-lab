@@ -14,7 +14,7 @@ test("every related page resolves and all manual entries have unique IDs", () =>
 test("search favors the control name, supports multiple terms and clears", () => {
   assert.equal(matchingTopics("  WINLINK ")[0].id, "mail");
   assert.equal(matchingTopics("battery gaps")[0].id, "health");
-  assert.equal(matchingTopics("fireball")[0].id, "air");
+  assert.equal(matchingTopics("fireball")[0].id, "fireball");
   assert.equal(matchingTopics("7,500 bytes")[0].id, "sample");
   assert.equal(matchingTopics("xyzzy").length, 0);
   assert.deepEqual(matchingTopics(""), manual);

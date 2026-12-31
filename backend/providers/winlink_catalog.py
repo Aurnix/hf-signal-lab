@@ -32,8 +32,8 @@ HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
 WINLINK_CACHE_DIR = Path.home() / ".hf-signal-lab" / "winlink_cache"
 CACHE_TTL_S = 900.0  # 15 minutes before re-fetching a cached NOAA text bulletin
 
-# Modem raw PHY throughput benchmarks (bps)
-TX_BPS_4KBPS = 4070.0  # Fireball MCS 6 (~+12 dB AWGN)
+# Legacy comparison profiles (bps). Field names retained for API compatibility.
+TX_BPS_4KBPS = 4070.0  # Legacy estimate, independent of current modem MCS
 TX_BPS_2400 = 2400.0  # VARA HF 2400 bps tier
 TX_BPS_1200 = 1200.0  # Robust MCS 2 fallback
 

@@ -399,6 +399,7 @@ function getSvgRectsForBox(box: BoxCoords): { x: number; y: number; w: number; h
 
 
 export function WxDispatchView({
+  dashboard,
   config,
   location,
   onInspectPayload,
@@ -1065,7 +1066,7 @@ export function WxDispatchView({
                     <button type="button" className="chrome-btn accent" onClick={() => void handleCopyCmd()} disabled={!displayCmd}>
                       {cmdCopied ? <Check size={12}/> : <Copy size={12}/>} {cmdCopied ? "Copied" : "Copy query"}
                     </button>
-                    <MailDraft key={displayCmd} command={displayCmd} copy={copyText} />
+                    <MailDraft command={displayCmd} copy={copyText} />
                   {onStageRequest && <button type="button" className="chrome-btn" disabled={!displayCmd}
                       title="Review in the simulator before adding to a peer draft"
                       onClick={() => onStageRequest(displayCmd)}>Review in Comms</button>}
@@ -1244,6 +1245,8 @@ export function WxDispatchView({
 
                 <AirtimePlanner estimate={estimate} loading={estLoading} area={parsedBox.box} resolution={resDeg}
                   hours={hours} fields={fields} wireBytes={gribResult?.v2_binary.wire_bytes}
+                  trialFrame={gribResult?.v2_binary.wire_b64 ?? dashboard?.wx_bundle?.v2_binary?.wire_b64}
+                  trialSource={gribResult ? "Dispatch preview" : dashboard?.hf_rx_meta?.active ? "Viewed packet" : "Dashboard"}
                   onApply={(resolution, leads) => { setResDeg(resolution); setHours(leads); }} />
               </div>
             </div>
@@ -1294,7 +1297,7 @@ export function WxDispatchView({
                         {gribResult.v2_binary.grid_dims.join("×")} · {gribResult.v2_binary.wire_bytes ?? gribResult.v2_binary.compressed_bytes} B ·
                         CRC <strong>{gribResult.v2_binary.crc32_hex}</strong> ·{" "}
                         {gribResult.v2_binary.compression_ratio.toFixed(1)}× ·{" "}
-                        {fmtAirtime(gribResult.v2_binary.tx_time_s_4kbps)} · Fireball 4.07 kbps nominal
+                        {fmtAirtime(gribResult.v2_binary.tx_time_s_4kbps)} · 4.07 kbps nominal
                       </span>
                     </span>
                     {!gribResult.packet ? (

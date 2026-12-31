@@ -1,4 +1,6 @@
 import { useInbox } from "../inboxContext";
+import { homeKey } from "../mission";
+import { MissionChecklist } from "./MissionChecklist";
 import { ForecastCacheCard, type ForecastModel } from "./ForecastCacheCard";
 import { formatUtc } from "../inbox";
 import { PacketInbox } from "./PacketInbox";
@@ -94,7 +96,7 @@ export function OfflineFieldModal({
   const [readiness, setReadiness] = useState<OfflineReadiness | null>(
     dashboard?.offline_readiness ?? null
   );
-  const [readinessLoading, setReadinessLoading] = useState(false);
+  const [readinessLoading, setReadinessLoading] = useState(true);
   const [readinessErr, setReadinessErr] = useState<string | null>(null);
 
   const scanVersion = useRef(0);
@@ -104,6 +106,7 @@ export function OfflineFieldModal({
 
   const { store, packets, open } = useInbox();
   const dialog = useRef<HTMLDialogElement>(null);
+  const cacheSection = useRef<HTMLElement>(null);
   const [simBusyPreset, setSimBusyPreset] = useState<string | null>(null);
   const [simErr, setSimErr] = useState<string | null>(null);
   const [simResult, setSimResult] = useState<SimResult | null>(null);
@@ -290,8 +293,16 @@ export function OfflineFieldModal({
             </div>
           )}
 
+          <MissionChecklist key={homeKey(activeLocation)}
+            home={activeLocation} dashboard={dashboard} inventory={readiness} now={nowMs}
+            busy={cacheBusy} error={!!readinessErr}
+            jump={() => {
+              cacheSection.current?.focus({ preventScroll: true });
+              cacheSection.current?.scrollIntoView({ block: "start" });
+            }} />
+
           {/* Section 1: Off-Grid Readiness & 1-Click Pre-Stage */}
-          <section className="offline-section">
+          <section className="offline-section" ref={cacheSection} tabIndex={-1} aria-label="Cache inventory and offline staging">
             <div className="offline-section-head">
               <div className="offline-section-title">
                 <ShieldCheck size={12} color={readyPct >= 60 ? "var(--ok)" : "var(--accent)"} />

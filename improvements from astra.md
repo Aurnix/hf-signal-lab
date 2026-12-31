@@ -618,3 +618,16 @@ Restart the Python process after updating for the additional device, source and 
 The read-only health endpoint returns the matching Home reading and 60 one-minute receipt bins. It does not poll providers. History is bounded in memory and can reset on a device change, clear or restart. Repeated cloud receipts can have the same observation timestamp. An old observation no longer becomes fresh when downloaded again.
 
 91 Python and 66 frontend tests passed along with 12 render checks and the production build. Browser checks included the restarted health route, the enabled station waiting for a LAN push, day and red mode, restoring Desktop, the guided airtime exercise, DX save and recall, the mail draft, title-ranked search, F1 and returning from Help to the open PWS settings. Battery reports, observation age and receipt gaps were checked with fixtures. No live sensor packet, external mail or radio contact was required.
+
+<a id="fireball-winlink"></a>
+## Fireball, Winlink files and offline readiness
+
+See [CODEX_HANDOFF.md](CODEX_HANDOFF.md) for local setup, tests and a prompt for resuming this branch.
+
+- In Dispatch or Comms, open **Fireball** for a read-only v0.2 TNC snapshot or a two-station software loopback. Set `HF_FIREBALL_PYTHON` before launching the server to enable local trials. A valid binary WX2 packet up to 4,096 bytes can be tested at a chosen signal-to-noise ratio. You can also paste a CLI report from another machine. Choose **Use trial in planner** in Dispatch to apply the sample. The planner includes session overhead and identifies simulated results. The older 4,070 bps reference is independent of MCS.
+- **Mail draft** exports a Winlink Express text template for a Saildocs request or plain message. **Open B2F** reads assembled, uncompressed messages locally and offers a manual save for recognized GRIB attachments. Winlink Express handles the outbox and delivery. Comms remains a simulator.
+- **Off-grid → Mission checklist** compares a 6, 12, 24 or 48 hour trip against the cached forecast from one run. Missing GFS leads and stale regional data are shown separately. Manual checks expire after six hours or when the plan or relevant coverage changes.
+
+The installed Fireball package passed a software loopback through the backend test client at +10 dB AWGN. A 190-byte WX2 frame used 196 wire bytes and 10.41 seconds of simulated session time. The live UI imported the report and applied 146 effective bps to the planner. The browser also displayed a template preview, recognized a GRIB attachment in a sample B2 message and flagged missing forecast hours for a longer mission. No email or RF was sent. Physical TNC operation and loading the exported file in Winlink Express still need verification.
+
+97 Python tests, 82 frontend tests, 12 render checks and the production build passed.

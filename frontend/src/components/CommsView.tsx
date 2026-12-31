@@ -1,3 +1,6 @@
+import { MailDraft } from "./MailDraft";
+import { WinlinkReader } from "./WinlinkReader";
+import { FireballPanel } from "./FireballPanel";
 import { FieldContext } from "./FieldMode";
 import { display } from "../units";
 import { useInbox } from "../inboxContext";
@@ -928,7 +931,7 @@ export const CommsView: React.FC<Props> = ({
     if (!seededRef.current) {
       seededRef.current = true;
       lastLocIdRef.current = view.viewKey;
-      const sysText = `ARQ LINK READY [SIMULATED] · PEER ${activePeer} · MCS 6 (16-QAM / LDPC 2/3 IR-HARQ)`;
+      const sysText = `ARQ LINK READY [SIMULATED] · PEER ${activePeer} · 16-QAM demo · LDPC 2/3 IR-HARQ`;
       const wxText = `[SIM RX] ${wxSource} · ${location.name} (${location.grid}) ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`;
       const propText = dashboard.bulletins.find(b => b.id === "swx-hf-prop")?.body
         ?? "Propagation bulletin unavailable.";
@@ -988,7 +991,7 @@ export const CommsView: React.FC<Props> = ({
         dir: "RX",
         peer: activePeer,
         label: "WX_BUNDLE_V1",
-        mcs: "MCS 6",
+        mcs: "SIM 16-QAM",
         rawBytes: m.compact_json_bytes,
         l4Bytes: m.fireball_l4_est_bytes,
         ratio: m.effective_ratio,
@@ -1005,7 +1008,7 @@ export const CommsView: React.FC<Props> = ({
         dir: "RX",
         peer: "NOAA-SWPC",
         label: "PROP BULLETIN",
-        mcs: "MCS 6",
+        mcs: "SIM 16-QAM",
         rawBytes: propRawBytes,
         l4Bytes: Math.max(16, Math.round(propRawBytes / 2.2)),
         ratio: 2.2,
@@ -1231,7 +1234,7 @@ export const CommsView: React.FC<Props> = ({
       "TX",
       activePeer,
       "MSG",
-      rv === "RV1" ? "MCS 5" : "MCS 6",
+      rv === "RV1" ? "SIM RV1" : "SIM 16-QAM",
       rawBytes,
       compBytes,
       rv,
@@ -1265,7 +1268,7 @@ export const CommsView: React.FC<Props> = ({
       "TX",
       activePeer,
       "WX_BUNDLE_V1",
-      "MCS 6",
+      "SIM 16-QAM",
       m.compact_json_bytes,
       m.fireball_l4_est_bytes,
       rv,
@@ -1313,7 +1316,7 @@ export const CommsView: React.FC<Props> = ({
         "TX",
         activePeer,
         "WX_GRID_V2",
-        "MCS 6",
+        "SIM 16-QAM",
         rawBytes,
         wireBytes,
         rv,
@@ -1325,7 +1328,7 @@ export const CommsView: React.FC<Props> = ({
       pushMsg(
         "TX",
         config.callsign,
-        `[WX_GRID_V2] Simulated TX — ${wireBytes} B wire (${rawBytes} B raw, ${ratio.toFixed(1)}x) · ${txTime4k.toFixed(2)}s @ MCS 6`,
+        `[WX_GRID_V2] Simulated TX — ${wireBytes} B wire (${rawBytes} B raw, ${ratio.toFixed(1)}x) · ${txTime4k.toFixed(2)}s @ 4.07 kbps nominal`,
         `#${frame.seq} · WX2Z v${v2Info.version} · 0x${crcHex}`,
         true
       );
@@ -1512,7 +1515,7 @@ export const CommsView: React.FC<Props> = ({
           "RX",
           activePeer,
           "WX_GRID_V2 [CORRUPT]",
-          "MCS 6",
+          "SIM 16-QAM",
           rawBytes,
           wireBytes,
           "RV1",
@@ -1555,7 +1558,7 @@ export const CommsView: React.FC<Props> = ({
         "RX",
         activePeer,
         "WX_GRID_V2 [CORRUPT]",
-        "MCS 6",
+        "SIM 16-QAM",
         rawBytes,
         wireBytes,
         "RV1",
@@ -1804,7 +1807,7 @@ export const CommsView: React.FC<Props> = ({
         "RX",
         res.packet.from_callsign,
         "WX_GRID_V2",
-        "MCS 6",
+        "SIM 16-QAM",
         rb,
         wb,
         "RV0",
@@ -2227,7 +2230,7 @@ export const CommsView: React.FC<Props> = ({
                 disabled={!v2Info?.wire_b64 || decoderBusy}
                 title={
                   v2Info
-                    ? `Simulate TX and decode real wx_grid_v2 binary frame (${v2WireBytes} B wire, ${v2Info.tx_time_s_4kbps}s @ MCS 6)`
+                    ? `Simulate TX and decode real wx_grid_v2 binary frame (${v2WireBytes} B wire, ${v2Info.tx_time_s_4kbps}s @ 4.07 kbps nominal)`
                     : "Waiting for live wx_grid_v2 binary payload"
                 }
                 style={{
@@ -2281,6 +2284,12 @@ export const CommsView: React.FC<Props> = ({
           <button className="chrome-btn" aria-pressed={diagnostics}
             onClick={() => setDiag(!diagnostics)}><Activity size={12} /> Diagnostics</button>
           {onOpenDispatch && <button className="chrome-btn" onClick={onOpenDispatch}><Mail size={12} /> WX Dispatch</button>}
+          <div className="link-tools">
+            <FireballPanel frame={v2Info?.wire_b64} source={packet ? "Viewed packet" : "Dashboard"}/>
+            <MailDraft command="" />
+            <WinlinkReader />
+            <span>Local tools · No transmit</span>
+          </div>
         </div>
         {/* Live HF Path & Propagation Status Strip */}
         <div
@@ -3755,7 +3764,7 @@ export const CommsView: React.FC<Props> = ({
             <div className="panel-body tight" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 5 }}>
               <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                 {[
-                  { rv: "RV0" as const, label: "Primary Block (MCS 6 · 16-QAM)", pct: linkStats.rv0Pct, count: linkStats.rv0Count, tone: "ok" },
+                  { rv: "RV0" as const, label: "Primary Block (16-QAM demo)", pct: linkStats.rv0Pct, count: linkStats.rv0Count, tone: "ok" },
                   { rv: "RV1" as const, label: "IR Redundancy #1 (Chase Combine)", pct: linkStats.rv1Pct, count: linkStats.rv1Count, tone: "warn" },
                   { rv: "RV2" as const, label: "IR Redundancy #2 (Deep Fade)", pct: linkStats.rv2Pct, count: linkStats.rv2Count, tone: "info" },
                 ].map((r) => {
@@ -3818,13 +3827,13 @@ export const CommsView: React.FC<Props> = ({
           </div>
           <div className="panel-body tight">
             <div className="kv-row">
-              <span className="kv-label">Raw PHY Rate</span>
+              <span className="kv-label">Preset rate</span>
               <span className="kv-val">4.07 kbps</span>
             </div>
             <div
               className="kv-row"
               style={{ alignItems: "center" }}
-              title={effRatio ? `Effective Rate (L4) = Raw PHY (4.07 kbps) × Codec Compression Ratio (${effRatio}x) = ${effRatio ? (4.07 * effRatio).toFixed(1) + " kbps" : "—"}` : "Awaiting bundle"}
+              title={effRatio ? `Effective Rate (L4) = Preset (4.07 kbps) × Codec Compression Ratio (${effRatio}x) = ${effRatio ? (4.07 * effRatio).toFixed(1) + " kbps" : "—"}` : "Awaiting bundle"}
             >
               <span className="kv-label" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                 <span>Effective Rate (L4)</span>

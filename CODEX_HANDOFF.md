@@ -1,0 +1,61 @@
+# HF Signal Lab · Codex handoff
+
+## Resume work
+
+Use `Aurnix/hf-signal-lab` on `astra/improvements`. Check the branch and the working tree before editing. The historical `HANDOFF.md` describes the older baseline. The longer development log is in [improvements from astra.md](improvements%20from%20astra.md).
+
+A prompt for a new Codex session follows.
+
+> Continue on astra/improvements. Read CODEX_HANDOFF.md, verify the build and run the Python and frontend suites. Preserve the separation between simulations, local snapshots and live equipment. Keep the current branch unmerged. Report exactly what you could exercise in this environment.
+
+The repository contains the application and tests. A separate checkout does not inherit local Python environments, cached forecast runs, browser storage, installed Winlink software, connected radios or an existing backend.
+
+## Build and test
+
+Use Python 3.11 or newer, a dedicated virtual environment and Node 22.18+ or 24 with npm. Run from the repository root after activating the Python environment.
+
+```sh
+python -m pip install -r requirements.txt
+python -m pytest -q
+cd frontend
+npm ci
+npm test
+npm run build
+cd ..
+python app.py --server-only --host 127.0.0.1 --port 18766
+```
+
+Open http://127.0.0.1:18766/ on the machine running the server. Rebuild after frontend edits. Restart after Python changes. The server uses the user’s local configuration under `~/.hf-signal-lab`. For isolated testing use a disposable profile. Cached products and user settings should stay out of commits.
+
+## Fireball v0.2
+
+The integration in `backend/providers/fireball.py` and `frontend/src/components/FireballPanel.tsx` has three paths.
+
+1. **Read status** is opt-in and local. It expects an already running Fireball command service at 127.0.0.1 port 8300. It checks the v0.2 greeting before writing STATUS and closes after one snapshot. It never opens data port 8301 or issues a PTT or connect command. A TX counter can advance before an acknowledgement. No rate is inferred for the planner from a status snapshot.
+2. **Run loopback** uses the separate [Fireball](https://github.com/Aurnix/fireball) Python environment with its CLI and models. In the shell launching Signal Lab, set `HF_FIREBALL_PYTHON` to that environment’s absolute Python executable path. For example, in PowerShell with sibling checkouts run the following before starting Signal Lab.
+
+   ```powershell
+   $env:HF_FIREBALL_PYTHON = (Resolve-Path '..\hf-ai-modem\.venv\Scripts\python.exe').Path
+   ```
+
+   The interpreter must support `-I -m hf_ai_modem.cli`. An editable installation of the v0.2 checkout works. Load a current WX2 frame, open a saved packet, or choose a binary WX2Z file of at most 4096 bytes. The backend validates the frame and CRC, runs one isolated two-station software trial, and only accepts a PASS report matching SNR and payload length. The fixed 2.4 kHz AWGN test uses one subframe per burst. The 150-second timeout limits wall time. The reported session time is simulated air time.
+3. **Import a Fireball CLI result** works without an installed modem package on the Signal Lab computer. Run the following in the Fireball environment and paste all four lines of the PASS report. A log has no file identity. Check what was tested.
+
+   ```sh
+   python -m hf_ai_modem.cli loopback --snr 10 --burst 1 --payload-file sample.wx2
+   ```
+
+Choose **Dispatch → Fireball → Use trial in planner** to put application bytes and simulated session seconds into the currently selected profile. This is an explicit choice. A 190-byte WX2 test produced 196 wire bytes and 10.41 seconds of simulated session air time, about 146 effective bps. Larger messages can amortize setup differently. The prior 4,070 bps reference remains for comparison and existing payload fields. It is independent of current MCS and modem state.
+
+## Winlink files
+
+- **Dispatch → Mail draft** builds a Saildocs query or plain message. **Comms → Winlink draft** starts with plain text. Check the template preview, then copy or download a literal ASCII .txt template. In Winlink Express place it in the callsign’s Templates folder or use the template editor. Open a new message, select the template and verify recipient, subject and body. Express controls outbox and delivery.
+- **Comms → Open B2F** reads an uncompressed assembled B2 message locally. Text is displayed as text. Only GRIB filenames with the expected signature offer a manual save. The reader does not decompress radio streams, authenticate senders or interpret GRIB fields.
+- The regular Comms send controls remain a simulator. Fireball and Winlink are independent integrations. No automatic Winlink gateway, account login or live transmission path is implemented.
+- Reference material includes [Winlink Express templates](https://winlink.org/content/winlink_express_message_templates), [Winlink message packaging](https://winlink.org/sites/default/files/downloads/winlink_data_flow_and_data_packaging.pdf) and [Pat’s B2 message library](https://github.com/la5nta/wl2k-go/blob/master/fbb/message.go).
+
+## Field verification
+
+Open **Off-grid → Mission checklist** and select the intended time away. Inspect the UTC run time, GFS coverage through the next discrete lead, and optional regional HRRR frames. The checklist does not combine runs. Manual checks expire after six hours and reset on changed plans or relevant coverage. Local file counts alone cannot verify a route, alerts or radio reception.
+
+Tests use fixtures for station reports, Winlink messages and the TNC transport. Physical station receipt, a running hardware TNC and template loading inside Winlink Express need local verification. Keep any mail or RF test separate from routine software validation.

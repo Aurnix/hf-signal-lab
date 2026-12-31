@@ -1,0 +1,40 @@
+.b2-reader {
+  width: min(660px, 95vw);
+  max-height: 90dvh;
+  margin: auto;
+  padding: 0 16px 15px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  font: 13px/1.45 var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+  white-space: normal;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.b2-reader::backdrop { background: #000a; }
+.b2-reader header, .b2-attachment { display: flex; gap: 10px; align-items: center; }
+.b2-reader header {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; padding: 12px 0;
+}
+.b2-reader h2, .b2-reader h3 { color: var(--text-value); font-size: 15px; margin-right: auto; }
+.b2-reader p { margin: 10px 0; color: var(--text-soft); font-size: 12px; }
+.b2-reader p[role=alert] { color: var(--err); }
+.b2-reader input[type=file] { width: 100%; padding: 10px; border: 1px dashed var(--border-strong); font: inherit; color: inherit; }
+.b2-reader input::file-selector-button { background: var(--btn); color: var(--btn-text); border: 1px solid var(--btn-border); padding: 6px 9px; cursor: pointer; font: inherit; }
+.b2-reader article { margin-top: 16px; }
+.b2-reader dl > div { display: grid; grid-template-columns: 92px 1fr; margin: 4px 0; }
+.b2-reader dt, .b2-reader h4 { color: var(--accent); }
+.b2-reader h4 { margin: 14px 0 5px; font-size: 12px; }
+.b2-reader pre {
+  white-space: pre-wrap; background: var(--bg); padding: 12px; font: inherit;
+  color: var(--text-value); max-height: 30dvh; overflow: auto;
+}
+.b2-attachment { padding: 7px 0; flex-wrap: wrap; border-top: 1px solid var(--border); }
+.b2-attachment bdi { flex: 1; min-width: 100px; }
+.b2-attachment span { font-size: 11px; color: var(--text-soft); }
+.field .b2-reader :is(button,input) { min-height: 36px; }

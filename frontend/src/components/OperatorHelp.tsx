@@ -46,6 +46,7 @@ const guides = {
     title: "Comms",
     steps: [
       ["Choose a peer", "Each peer keeps a separate draft. Shift+Enter starts a new line."],
+      ["Test a WX2 frame", "Open Fireball for a local loopback. Winlink draft prepares a template and Open B2F reads a saved message."],
       ["Try a message", "Enter simulates a transmission locally. No radio is keyed. Position beacons use Home."],
       ["Inspect a frame", "Open Packets and select a row to inspect its contents. The WX2 inbox holds saved weather reports."],
     ],
@@ -63,6 +64,7 @@ const guides = {
     title: "WX Dispatch",
     steps: [
       ["Build a request", "Select an area, forecast hours and fields. Copy query copies the Saildocs text. Review in Comms stages it. Neither sends email."],
+      ["Prepare a message", "Mail draft exports a Winlink Express template. Review the recipient and command in Express."],
       ["Budget airtime", "Set a time limit and reserve. If using Measured throughput, reserve only time outside the sample."],
       ["Try a local forecast", "Preview WX2 builds a compact weather packet from local GFS data. Choose Save to inbox to keep it."],
     ],

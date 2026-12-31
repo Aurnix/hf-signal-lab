@@ -19,7 +19,7 @@ export function DispatchTransfer({ request, draft, peer, insert, dismiss }: Prop
   }}>
     <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
       <FileText size={12} /><strong>WX Dispatch · Saildocs</strong>
-      <span>{request.created.slice(11, 19)}Z · {bytes} B · ~{seconds}s at Fireball 4.07 kbps nominal</span>
+      <span>{request.created.slice(11, 19)}Z · {bytes} B · ~{seconds}s at 4.07 kbps nominal</span>
       <button className="btn-ghost" style={{ marginLeft: "auto" }} aria-label="Dismiss request" onClick={dismiss}><X size={12} /></button>
     </div>
     <code style={{ display: "block", overflowWrap: "anywhere", marginBlock: 5, color: "var(--text-value)" }}>{request.command}</code>

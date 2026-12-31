@@ -563,7 +563,7 @@ export const WeatherView: React.FC<Props> = ({
           : "—",
         tone: "ok",
         detail: v2
-          ? `CRC ${v2.crc32_hex} · ${v2.tx_time_s_4kbps}s @ MCS 6 · ${v2.grid_dims[0]}×${v2.grid_dims[1]}`
+          ? `CRC ${v2.crc32_hex} · ${v2.tx_time_s_4kbps}s @ 4.07 kbps nominal · ${v2.grid_dims[0]}×${v2.grid_dims[1]}`
           : bundle
           ? `${bundle.metrics.fireball_l4_est_bytes} B est · TX ${bundle.metrics.hf_tx_time_s_4kbps}s`
           : "Encoding...",
