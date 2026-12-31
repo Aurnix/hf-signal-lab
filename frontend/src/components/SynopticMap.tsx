@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
-import { LocateFixed, Pause, Play, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Loader2, LocateFixed, Pause, Play, X, ZoomIn, ZoomOut } from "lucide-react";
 import { api, fmtBaro, fmtTemp, fmtWind } from "../api";
 import type {
   DashboardPayload,
@@ -16,6 +16,7 @@ interface Props {
   layers: MapLayerFlags;
   onToggleLayer: (key: keyof MapLayerFlags) => void;
   units: UnitSystem;
+  onForecastChange?: (fhr: number, synoptic: SynopticPayload | null) => void;
 }
 
 interface HoverInfo {
@@ -40,11 +41,48 @@ const ZOOM_PRESETS = [
   { label: "STREET", zoom: 14.5 },
 ] as const;
 
+const DEFAULT_FHRS = [0, 6, 12, 18, 24, 36, 48, 72];
+const HRRR_WARM_RETRY_MS = 2800;
+const HRRR_WARM_MAX_RETRIES = 2;
+
 const DRAG_CLICK_THRESHOLD_PX = 5;
 const ANTIMERIDIAN_WRAP_RATIO = 0.45;
 const BARB_MIN_SPACING_PX = 34;
 const METAR_MIN_DX_PX = 64;
 const METAR_MIN_DY_PX = 18;
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  ctx.lineTo(x + rr, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+  ctx.lineTo(x, y + rr);
+  ctx.quadraticCurveTo(x, y, x + rr, y);
+  ctx.closePath();
+}
+
+function formatValidShortUtc(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const min = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${mm}/${dd} ${hh}:${min}Z`;
+}
 
 function traceWrappedPolyline(
   ctx: CanvasRenderingContext2D,
@@ -252,11 +290,15 @@ export const SynopticMap: React.FC<Props> = ({
   layers,
   onToggleLayer,
   units,
+  onForecastChange,
 }) => {
   const mapDivRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const topBarRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const vpTimerRef = useRef<number | null>(null);
+  const hrrrTimerRef = useRef<number | null>(null);
+  const hrrrRetryRef = useRef<{ key: string; count: number }>({ key: "", count: 0 });
   const abortRef = useRef<AbortController | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const renderOverlayRef = useRef<() => void>(() => {});
@@ -289,16 +331,23 @@ export const SynopticMap: React.FC<Props> = ({
   const [mesoLoading, setMesoLoading] = useState(false);
   const [forecastHour, setForecastHour] = useState<number>(0);
   const [fhrPlaying, setFhrPlaying] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [topBarBottom, setTopBarBottom] = useState(42);
 
   const dashboardSynoptic = dashboard?.synoptic ?? null;
   const synoptic = viewportSynoptic ?? dashboardSynoptic;
-  const availableFhrs = synoptic?.available_fhrs ?? [0, 6, 12, 18, 24, 36, 48, 72];
+  const availableFhrs = useMemo(
+    () => (synoptic?.available_fhrs?.length ? synoptic.available_fhrs : DEFAULT_FHRS),
+    [synoptic?.available_fhrs]
+  );
   const cachedFhrs = new Set(synoptic?.cached_fhrs ?? [0]);
   const radarFrames = synoptic?.rainviewer?.radar ?? [];
   const satFrames = synoptic?.rainviewer?.satellite ?? [];
   const nexradHdUrl = synoptic?.rainviewer?.nexrad_hd_tile_url || DEFAULT_NEXRAD_HD_URL;
   const isMesoActive = viewportSynoptic !== null;
   const isForecastMode = forecastHour > 0;
+  const isHrrrTier = synoptic?.model_tier === "HRRR 3km";
+  const isHrrrWarming = !isHrrrTier && Boolean(synoptic?.hrrr_warming);
 
   // Hide live current radar/satellite when scrubbing future GFS forecast hours (fhr > 0)
   const useNexradHd = !isForecastMode && layers.radar && !looping && radarHdMode;
@@ -318,22 +367,89 @@ export const SynopticMap: React.FC<Props> = ({
   const dashboardSynRef = useRef<SynopticPayload | null>(dashboardSynoptic);
   const vpSynRef = useRef<SynopticPayload | null>(viewportSynoptic);
   const fhrRef = useRef<number>(forecastHour);
+  const locationRef = useRef<SavedLocation>(location);
+  const availableFhrsRef = useRef<number[]>(availableFhrs);
+  const onForecastChangeRef = useRef(onForecastChange);
   const triggerViewportFetchRef = useRef<(force?: boolean) => void>(() => {});
   dashboardSynRef.current = dashboardSynoptic;
   vpSynRef.current = viewportSynoptic;
   fhrRef.current = forecastHour;
+  locationRef.current = location;
+  availableFhrsRef.current = availableFhrs;
+  onForecastChangeRef.current = onForecastChange;
 
-  // Allow Escape to dismiss the active map probe cleanly
+  // Notify parent (e.g. WeatherView) whenever forecastHour or synoptic updates
   useEffect(() => {
-    if (!hasProbe) return;
+    onForecastChangeRef.current?.(forecastHour, synoptic);
+  }, [forecastHour, synoptic]);
+
+  // Measure top overlay bar so watermark & legend never collide when toolbar wraps
+  useEffect(() => {
+    const el = topBarRef.current;
+    if (!el) return;
+    const update = () => {
+      setTopBarBottom(Math.max(38, Math.ceil(el.offsetHeight + 13)));
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Allow Escape to close the legend first, then dismiss the active map probe
+  useEffect(() => {
+    if (!hasProbe && !legendOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setProbe(null);
+        if (legendOpen) {
+          setLegendOpen(false);
+        } else {
+          setProbe(null);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hasProbe]);
+  }, [hasProbe, legendOpen]);
+
+  // Keyboard forecast scrubbing (ArrowLeft / ArrowRight / Space) when no input or modal is active
+  useEffect(() => {
+    const isEditable = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditable(e.target) || isEditable(document.activeElement)) return;
+      if (document.querySelector(".modal-backdrop")) return;
+
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        e.stopPropagation();
+        const fhrs = availableFhrsRef.current;
+        if (fhrs.length === 0) return;
+        setFhrPlaying(false);
+        setForecastHour((prev) => {
+          const idx = fhrs.indexOf(prev);
+          if (idx === -1) return fhrs[0];
+          const nextIdx =
+            e.key === "ArrowRight"
+              ? Math.min(fhrs.length - 1, idx + 1)
+              : Math.max(0, idx - 1);
+          return fhrs[nextIdx];
+        });
+      } else if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        setFhrPlaying((p) => !p);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
 
   // Keep latest frame selected when frames refresh and not looping
   useEffect(() => {
@@ -504,6 +620,10 @@ export const SynopticMap: React.FC<Props> = ({
         window.clearTimeout(vpTimerRef.current);
         vpTimerRef.current = null;
       }
+      if (hrrrTimerRef.current !== null) {
+        window.clearTimeout(hrrrTimerRef.current);
+        hrrrTimerRef.current = null;
+      }
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
@@ -539,6 +659,10 @@ export const SynopticMap: React.FC<Props> = ({
   useEffect(() => {
     if (!mapReady) return;
     if (forecastHour > 0) setLooping(false);
+    if (hrrrTimerRef.current !== null) {
+      window.clearTimeout(hrrrTimerRef.current);
+      hrrrTimerRef.current = null;
+    }
     triggerViewportFetchRef.current(true);
   }, [forecastHour, mapReady]);
 
@@ -550,6 +674,11 @@ export const SynopticMap: React.FC<Props> = ({
       window.clearTimeout(vpTimerRef.current);
       vpTimerRef.current = null;
     }
+    if (hrrrTimerRef.current !== null) {
+      window.clearTimeout(hrrrTimerRef.current);
+      hrrrTimerRef.current = null;
+    }
+    hrrrRetryRef.current = { key: "", count: 0 };
     abortRef.current?.abort();
     abortRef.current = null;
     lastVpKeyRef.current = "";
@@ -610,6 +739,10 @@ export const SynopticMap: React.FC<Props> = ({
         baseSyn &&
         lonSpan <= (baseSyn.bounds.lon_max - baseSyn.bounds.lon_min) * 1.05
       ) {
+        if (hrrrTimerRef.current !== null) {
+          window.clearTimeout(hrrrTimerRef.current);
+          hrrrTimerRef.current = null;
+        }
         if (vpSynRef.current) {
           abortRef.current?.abort();
           abortRef.current = null;
@@ -643,14 +776,34 @@ export const SynopticMap: React.FC<Props> = ({
         if (latSpan > curLatSpan * 0.62) return;
       }
 
+      if (key !== lastVpKeyRef.current && hrrrTimerRef.current !== null) {
+        window.clearTimeout(hrrrTimerRef.current);
+        hrrrTimerRef.current = null;
+      }
+
       const delayMs = force ? 0 : 220;
       const runFetch = () => {
+        if (hrrrTimerRef.current !== null) {
+          window.clearTimeout(hrrrTimerRef.current);
+          hrrrTimerRef.current = null;
+        }
         abortRef.current?.abort();
         const ctrl = new AbortController();
         abortRef.current = ctrl;
+        const loc = locationRef.current;
         setMesoLoading(true);
         api
-          .synopticViewport(latMin, latMax, lonMin, lonMax, zoom, ctrl.signal, activeFhr)
+          .synopticViewport(
+            latMin,
+            latMax,
+            lonMin,
+            lonMax,
+            zoom,
+            ctrl.signal,
+            activeFhr,
+            loc.lat,
+            loc.lon
+          )
           .then((data) => {
             if (ctrl.signal.aborted) return;
             const hasGrid =
@@ -658,6 +811,21 @@ export const SynopticMap: React.FC<Props> = ({
             if (!hasGrid) return;
             lastVpKeyRef.current = key;
             setViewportSynoptic(data);
+
+            // Auto-upgrade to HRRR 3km once background warmup download completes (max 2 retries per viewport key)
+            if (data.hrrr_warming && data.model_tier !== "HRRR 3km") {
+              const curRetry = hrrrRetryRef.current;
+              const nextCount = (curRetry.key === key ? curRetry.count : 0) + 1;
+              if (nextCount <= HRRR_WARM_MAX_RETRIES) {
+                hrrrRetryRef.current = { key, count: nextCount };
+                hrrrTimerRef.current = window.setTimeout(() => {
+                  hrrrTimerRef.current = null;
+                  triggerViewportFetchRef.current(true);
+                }, HRRR_WARM_RETRY_MS);
+              }
+            } else if (hrrrRetryRef.current.key === key) {
+              hrrrRetryRef.current = { key: "", count: 0 };
+            }
           })
           .catch((err) => {
             if ((err as { name?: string })?.name === "AbortError") return;
@@ -694,6 +862,10 @@ export const SynopticMap: React.FC<Props> = ({
       if (vpTimerRef.current !== null) {
         window.clearTimeout(vpTimerRef.current);
         vpTimerRef.current = null;
+      }
+      if (hrrrTimerRef.current !== null) {
+        window.clearTimeout(hrrrTimerRef.current);
+        hrrrTimerRef.current = null;
       }
       abortRef.current?.abort();
       abortRef.current = null;
@@ -1031,25 +1203,57 @@ export const SynopticMap: React.FC<Props> = ({
           reserveBox(box);
 
           const col = c.type === "H" ? "#38bdf8" : "#f85149";
-          ctx.fillStyle = "rgba(8, 12, 18, 0.84)";
+          // Dark outer halo for crisp legibility over bright NEXRAD/RainViewer returns
+          ctx.save();
+          ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
+          ctx.shadowBlur = 9;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 17, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(2, 6, 12, 0.95)";
+          ctx.lineWidth = 4.2;
+          ctx.stroke();
+
+          ctx.fillStyle = "rgba(5, 9, 15, 0.93)";
           ctx.beginPath();
           ctx.arc(p.x, p.y, 16, 0, Math.PI * 2);
           ctx.fill();
+          ctx.restore();
+
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 16, 0, Math.PI * 2);
           ctx.strokeStyle = col;
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 1.9;
           ctx.stroke();
 
           ctx.font = '800 17px "JetBrains Mono", monospace';
+          ctx.lineJoin = "round";
+          ctx.strokeStyle = "rgba(2, 6, 12, 0.94)";
+          ctx.lineWidth = 3.2;
+          ctx.strokeText(c.type, p.x, p.y - 0.5);
           ctx.fillStyle = col;
           ctx.fillText(c.type, p.x, p.y - 0.5);
 
           const hpaTxt = `${Math.round(c.hpa)} hPa`;
           ctx.font = '700 9.5px "JetBrains Mono", monospace';
-          const htw = ctx.measureText(hpaTxt).width + 6;
-          ctx.fillStyle = "rgba(8, 12, 18, 0.84)";
-          ctx.fillRect(p.x - htw / 2, p.y + 18, htw, 13);
-          ctx.fillStyle = "#eef4fa";
-          ctx.fillText(hpaTxt, p.x, p.y + 24.5);
+          const htw = ctx.measureText(hpaTxt).width + 8;
+          traceRoundedRect(ctx, p.x - htw / 2, p.y + 18, htw, 13.5, 3);
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.92)";
+          ctx.lineWidth = 2.6;
+          ctx.stroke();
+          ctx.fillStyle = "rgba(5, 9, 15, 0.94)";
+          ctx.fill();
+          ctx.save();
+          ctx.globalAlpha = 0.58;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+          ctx.lineWidth = 2;
+          ctx.strokeText(hpaTxt, p.x, p.y + 25);
+          ctx.fillStyle = "#f0f6fc";
+          ctx.fillText(hpaTxt, p.x, p.y + 25);
         }
         ctx.restore();
       }
@@ -1060,10 +1264,11 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.font = '700 9.5px "JetBrains Mono", monospace';
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
+        ctx.lineJoin = "round";
         const candidateFracs = [0.5, 0.32, 0.68, 0.18, 0.82];
         for (const item of pendingIsoLabels) {
           const label = `${item.hpa}`;
-          const tw = ctx.measureText(label).width + 8;
+          const tw = ctx.measureText(label).width + 9;
           for (const frac of candidateFracs) {
             const pt = item.pts[Math.floor((item.pts.length - 1) * frac)];
             if (!pt) continue;
@@ -1071,14 +1276,28 @@ export const SynopticMap: React.FC<Props> = ({
               continue;
             const box: RectBox = {
               x0: pt.x - tw / 2,
-              y0: pt.y - 7,
+              y0: pt.y - 7.5,
               x1: pt.x + tw / 2,
-              y1: pt.y + 7,
+              y1: pt.y + 7.5,
             };
             if (hitsPlaced(box, 6)) continue;
             reserveBox(box);
-            ctx.fillStyle = "rgba(11, 14, 20, 0.88)";
-            ctx.fillRect(box.x0, box.y0, tw, 14);
+            traceRoundedRect(ctx, box.x0, box.y0, tw, 15, 3);
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.92)";
+            ctx.lineWidth = 2.8;
+            ctx.stroke();
+            ctx.fillStyle = "rgba(5, 9, 15, 0.94)";
+            ctx.fill();
+            ctx.save();
+            ctx.globalAlpha = 0.5;
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.88)";
+            ctx.lineWidth = 2.1;
+            ctx.strokeText(label, pt.x, pt.y + 0.5);
             ctx.fillStyle = item.color;
             ctx.fillText(label, pt.x, pt.y + 0.5);
             break;
@@ -1356,6 +1575,31 @@ export const SynopticMap: React.FC<Props> = ({
 
   const cur = dashboard?.weather.current;
   const metrics = dashboard?.wx_bundle.metrics;
+  const v2 = dashboard?.wx_bundle.v2_binary ?? null;
+  const v2WireBytes = v2 ? (v2.wire_bytes ?? v2.compressed_bytes) : null;
+  const qthFc = synoptic?.qth_forecast ?? null;
+  const qthFcMatchesFhr =
+    qthFc !== null &&
+    (synoptic?.forecast_hour === undefined ||
+      synoptic.forecast_hour === forecastHour ||
+      qthFc.fhr === forecastHour);
+  const showQthForecast = isForecastMode && qthFcMatchesFhr;
+  const padFhr = String(forecastHour).padStart(2, "0");
+  const fcstValidShort = formatValidShortUtc(qthFc?.valid_time ?? synoptic?.valid_time);
+  const fcstBadgeText = isHrrrTier
+    ? `HRRR 3km +${padFhr}h`
+    : `GFS +${padFhr}h FCST`;
+  const watermarkText = isHrrrTier
+    ? `HRRR 3km +${padFhr}h${fcstValidShort ? ` · VALID ${fcstValidShort}` : ""}`
+    : `GFS FORECAST +${padFhr}h${fcstValidShort ? ` · VALID ${fcstValidShort}` : ""}`;
+  const deltaHpa =
+    qthFc &&
+    cur?.baro_hpa != null &&
+    Number.isFinite(qthFc.pressure_hpa) &&
+    Number.isFinite(cur.baro_hpa)
+      ? qthFc.pressure_hpa - cur.baro_hpa
+      : null;
+
   const activeRadarFrame = radarFrames[Math.min(radarIdx, Math.max(0, radarFrames.length - 1))];
   const radarStamp = activeRadarFrame
     ? new Date(activeRadarFrame.time * 1000).toISOString().slice(11, 16) +
@@ -1375,22 +1619,83 @@ export const SynopticMap: React.FC<Props> = ({
   const gridBadgeText = synoptic
     ? mesoLoading
       ? forecastHour > 0
-        ? `LOADING GFS +${String(forecastHour).padStart(2, "0")}h...`
+        ? `LOADING +${padFhr}h...`
         : "SLICING GRID..."
+      : isHrrrTier
+      ? `${forecastHour > 0 ? `+${padFhr}h · ` : ""}${synoptic.isobar_step_hpa ?? 1} hPa`
       : synoptic.data_source === "gfs_0p25_global"
       ? `GFS 0.25° ${synoptic.gfs_cycle_short || "LIVE"}${
-          forecastHour > 0 ? ` +${String(forecastHour).padStart(2, "0")}h` : ""
+          forecastHour > 0 ? ` +${padFhr}h` : ""
         } · ${synoptic.isobar_step_hpa ?? 4} hPa`
       : isMesoActive
       ? `MESO GRID · ${synoptic.grid_points ?? 143}-PT · ${synoptic.isobar_step_hpa ?? 2} hPa`
       : `HD ${synoptic.grid_points ?? 221}-PT · ${synoptic.isobar_step_hpa ?? 4} hPa`
     : "LOADING GRID...";
 
+  const activeModelLabel = isHrrrTier
+    ? "HRRR 3km"
+    : synoptic?.model_tier ||
+      (synoptic?.data_source === "gfs_0p25_global" ? "GFS 0.25°" : "Open-Meteo");
+
   return (
     <div className="panel" style={{ flex: 1.55 }}>
       <div className="panel-head" style={{ gap: 8 }}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }}>
           <span>SYNOPTIC WEATHER CHART &amp; LIVE WIND / RADAR FIELD</span>
+          {isHrrrTier && (
+            <span
+              style={{
+                fontSize: 9.5,
+                fontWeight: 800,
+                letterSpacing: "0.06em",
+                padding: "1px 7px",
+                borderRadius: "var(--radius-btn)",
+                border: "1px solid #22d3ee",
+                color: "#67e8f9",
+                background: "rgba(8, 51, 68, 0.82)",
+                boxShadow:
+                  "0 0 10px rgba(34, 211, 238, 0.42), inset 0 0 6px rgba(34, 211, 238, 0.18)",
+                whiteSpace: "nowrap",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+              }}
+              title={synoptic?.data_source || "NOAA HRRR 3km CONUS mesoscale grid active"}
+            >
+              <span
+                style={{
+                  width: 5,
+                  height: 5,
+                  borderRadius: "50%",
+                  background: "#22d3ee",
+                  boxShadow: "0 0 6px #22d3ee",
+                }}
+              />
+              HRRR 3km MESO
+            </span>
+          )}
+          {isHrrrWarming && (
+            <span
+              style={{
+                fontSize: 9.5,
+                fontWeight: 700,
+                letterSpacing: "0.05em",
+                padding: "1px 6px",
+                borderRadius: "var(--radius-btn)",
+                border: "1px solid rgba(34, 211, 238, 0.55)",
+                color: "#67e8f9",
+                background: "rgba(8, 51, 68, 0.46)",
+                whiteSpace: "nowrap",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+              }}
+              title="Downloading NOAA HRRR 3km CONUS mesoscale grid in background; auto-upgrades when ready"
+            >
+              <Loader2 size={9} className="spin" />
+              HRRR 3km WARMING…
+            </span>
+          )}
           <span
             style={{
               fontSize: 9.5,
@@ -1398,9 +1703,21 @@ export const SynopticMap: React.FC<Props> = ({
               padding: "1px 6px",
               borderRadius: "var(--radius-btn)",
               border: `1px solid ${
-                mesoLoading ? "var(--warn)" : isMesoActive ? "var(--ok)" : "var(--accent)"
+                mesoLoading
+                  ? "var(--warn)"
+                  : isHrrrTier
+                  ? "rgba(34, 211, 238, 0.65)"
+                  : isMesoActive
+                  ? "var(--ok)"
+                  : "var(--accent)"
               }`,
-              color: mesoLoading ? "var(--warn)" : isMesoActive ? "var(--ok)" : "var(--accent)",
+              color: mesoLoading
+                ? "var(--warn)"
+                : isHrrrTier
+                ? "#a5f3fc"
+                : isMesoActive
+                ? "var(--ok)"
+                : "var(--accent)",
               background: "rgba(11, 14, 20, 0.75)",
               whiteSpace: "nowrap",
             }}
@@ -1424,7 +1741,7 @@ export const SynopticMap: React.FC<Props> = ({
         <canvas ref={canvasRef} className="map-canvas-overlay" />
 
         {/* Top Bracket Layer Controls & Zoom Presets */}
-        <div className="map-overlay-top" style={{ flexWrap: "wrap" }}>
+        <div ref={topBarRef} className="map-overlay-top" style={{ flexWrap: "wrap" }}>
           <div className="bracket-bar" style={{ flexWrap: "wrap" }}>
             <button
               className={`bracket-btn ${layers.radar ? "ok-active" : ""}`}
@@ -1540,8 +1857,325 @@ export const SynopticMap: React.FC<Props> = ({
             >
               <LocateFixed size={11} />
             </button>
+            <button
+              className={`bracket-btn ${legendOpen ? "active" : ""}`}
+              onClick={() => setLegendOpen((v) => !v)}
+              title="Toggle map symbol & model legend (Esc to close)"
+              aria-expanded={legendOpen}
+            >
+              [LEGEND]
+            </button>
           </div>
         </div>
+
+        {/* On-Map Forecast Watermark */}
+        {isForecastMode && (
+          <div
+            style={{
+              position: "absolute",
+              top: topBarBottom,
+              left: 7,
+              zIndex: 9,
+              pointerEvents: "none",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "3px 9px",
+              borderRadius: "var(--radius-btn)",
+              background: "color-mix(in srgb, var(--warn-bg) 78%, rgba(8, 12, 18, 0.72))",
+              border: "1px solid color-mix(in srgb, var(--warn) 82%, transparent)",
+              backdropFilter: "blur(6px)",
+              boxShadow: "0 4px 16px rgba(0, 0, 0, 0.55)",
+              color: "var(--warn)",
+              fontSize: 10.5,
+              fontWeight: 800,
+              letterSpacing: "0.06em",
+              textTransform: "uppercase",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: "50%",
+                background: "var(--warn)",
+                boxShadow: "0 0 7px var(--warn)",
+                flexShrink: 0,
+              }}
+            />
+            <span>{watermarkText}</span>
+          </div>
+        )}
+
+        {/* Collapsible Floating Glassmorphic Map Legend */}
+        {legendOpen && (
+          <div
+            role="region"
+            aria-label="Synoptic map legend"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              top: topBarBottom,
+              right: 7,
+              zIndex: 18,
+              width: 248,
+              maxHeight: `calc(100% - ${topBarBottom + 78}px)`,
+              overflowY: "auto",
+              background: "color-mix(in srgb, var(--bg) 86%, transparent)",
+              backdropFilter: "blur(10px)",
+              border: "1px solid var(--border-strong)",
+              borderRadius: "var(--radius)",
+              boxShadow: "0 12px 32px rgba(0, 0, 0, 0.74)",
+              padding: "8px 10px",
+              fontSize: 10,
+              color: "var(--text)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 7,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                borderBottom: "1px solid var(--border)",
+                paddingBottom: 4,
+              }}
+            >
+              <span
+                style={{
+                  fontWeight: 800,
+                  letterSpacing: "0.07em",
+                  color: "var(--accent)",
+                  fontSize: 10,
+                }}
+              >
+                MAP LEGEND
+              </span>
+              <button
+                onClick={() => setLegendOpen(false)}
+                title="Close legend (Esc)"
+                aria-label="Close legend"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "var(--text-dim)",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "inline-flex",
+                  alignItems: "center",
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+
+            {/* Active Model Tier */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 6,
+                padding: "3px 6px",
+                borderRadius: "var(--radius-btn)",
+                background: isHrrrTier
+                  ? "rgba(8, 51, 68, 0.65)"
+                  : "color-mix(in srgb, var(--panel-alt) 85%, transparent)",
+                border: `1px solid ${isHrrrTier ? "#22d3ee" : "var(--border)"}`,
+              }}
+            >
+              <span style={{ color: "var(--text-dim)", fontWeight: 700, fontSize: 9 }}>
+                MODEL TIER
+              </span>
+              <span
+                style={{
+                  fontWeight: 800,
+                  color: isHrrrTier ? "#67e8f9" : "var(--accent)",
+                  fontSize: 10,
+                }}
+              >
+                {activeModelLabel}
+                {synoptic?.isobar_step_hpa ? ` · ${synoptic.isobar_step_hpa} hPa` : ""}
+              </span>
+            </div>
+            {isHrrrWarming && (
+              <div style={{ fontSize: 9, color: "#67e8f9", marginTop: -4 }}>
+                HRRR 3km downloading in background…
+              </div>
+            )}
+
+            {/* Isobars */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>
+                ISOBARS (hPa)
+              </div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <svg width="20" height="8" aria-hidden="true">
+                    <line x1="0" y1="4" x2="20" y2="4" stroke="#f85149" strokeWidth="1.8" />
+                  </svg>
+                  <span style={{ color: "var(--text-dim)" }}>≤1004</span>
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <svg width="20" height="8" aria-hidden="true">
+                    <line x1="0" y1="4" x2="20" y2="4" stroke="#94b8da" strokeWidth="1.5" />
+                  </svg>
+                  <span style={{ color: "var(--text-dim)" }}>Std</span>
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <svg width="20" height="8" aria-hidden="true">
+                    <line x1="0" y1="4" x2="20" y2="4" stroke="#58a6ff" strokeWidth="1.8" />
+                  </svg>
+                  <span style={{ color: "var(--text-dim)" }}>≥1024</span>
+                </span>
+              </div>
+            </div>
+
+            {/* Fronts */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>
+                THERMAL FRONTS
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                <svg width="36" height="12" aria-hidden="true" style={{ flexShrink: 0 }}>
+                  <line x1="0" y1="4" x2="36" y2="4" stroke="#38bdf8" strokeWidth="2" />
+                  <polygon points="6,4 14,4 10,11" fill="#38bdf8" />
+                  <polygon points="22,4 30,4 26,11" fill="#38bdf8" />
+                </svg>
+                <span>Cold Front (blue triangles)</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                <svg width="36" height="12" aria-hidden="true" style={{ flexShrink: 0 }}>
+                  <line x1="0" y1="9" x2="36" y2="9" stroke="#f85149" strokeWidth="2" />
+                  <path d="M 6 9 A 4.5 4.5 0 0 1 15 9 Z" fill="#f85149" />
+                  <path d="M 21 9 A 4.5 4.5 0 0 1 30 9 Z" fill="#f85149" />
+                </svg>
+                <span>Warm Front (red semicircles)</span>
+              </div>
+            </div>
+
+            {/* Pressure Centers */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>
+                PRESSURE CENTERS
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <span
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: "50%",
+                      background: "rgba(5, 9, 15, 0.94)",
+                      border: "1.6px solid #38bdf8",
+                      color: "#38bdf8",
+                      fontWeight: 800,
+                      fontSize: 10.5,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    H
+                  </span>
+                  <span>High (ridge)</span>
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <span
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: "50%",
+                      background: "rgba(5, 9, 15, 0.94)",
+                      border: "1.6px solid #f85149",
+                      color: "#f85149",
+                      fontWeight: 800,
+                      fontSize: 10.5,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    L
+                  </span>
+                  <span>Low (trough)</span>
+                </span>
+              </div>
+            </div>
+
+            {/* METAR Flight Categories */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>
+                METAR FLIGHT CATEGORIES
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "3px 8px" }}>
+                {[
+                  { label: "VFR", color: "var(--ok)" },
+                  { label: "MVFR", color: "var(--accent)" },
+                  { label: "IFR", color: "var(--err)" },
+                  { label: "LIFR", color: "#e879f9" },
+                ].map((cat) => (
+                  <span
+                    key={cat.label}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+                  >
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: "50%",
+                        background: cat.color,
+                        border: "1px solid #080c12",
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span style={{ fontWeight: 700 }}>{cat.label}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Wind Barb Scale */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>
+                WIND BARB SCALE (KT)
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 4 }}>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+                  <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+                    <line x1="9" y1="21" x2="9" y2="5" stroke="#9cd3ff" strokeWidth="1.6" />
+                    <circle cx="9" cy="21" r="1.8" fill="#9cd3ff" />
+                    <line x1="9" y1="8.5" x2="14" y2="6.7" stroke="#9cd3ff" strokeWidth="1.6" />
+                  </svg>
+                  <span style={{ color: "var(--text-dim)", fontSize: 9.5 }}>5 kt</span>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+                  <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+                    <line x1="9" y1="21" x2="9" y2="5" stroke="#9cd3ff" strokeWidth="1.6" />
+                    <circle cx="9" cy="21" r="1.8" fill="#9cd3ff" />
+                    <line x1="9" y1="5" x2="18" y2="2" stroke="#9cd3ff" strokeWidth="1.6" />
+                  </svg>
+                  <span style={{ color: "var(--text-dim)", fontSize: 9.5 }}>10 kt</span>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+                  <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+                    <line x1="9" y1="21" x2="9" y2="5" stroke="var(--warn)" strokeWidth="1.6" />
+                    <circle cx="9" cy="21" r="1.8" fill="var(--warn)" />
+                    <polygon points="9,5 18,7.5 9,10" fill="var(--warn)" />
+                  </svg>
+                  <span style={{ color: "var(--text-dim)", fontSize: 9.5 }}>50 kt</span>
+                </div>
+              </div>
+              <div style={{ fontSize: 8.8, color: "var(--text-mute)", lineHeight: 1.3 }}>
+                Staff points into wind · Calm &lt;3 kt = ring · Amber ≥25 kt · ←/→ &amp; Space scrub
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Hover Tooltip */}
         {hover && (
@@ -1549,7 +2183,7 @@ export const SynopticMap: React.FC<Props> = ({
             className="map-tooltip"
             style={{
               left: Math.min(hover.x + 14, 480),
-              top: Math.max(42, hover.y - 12),
+              top: Math.max(topBarBottom, hover.y - 12),
             }}
           >
             <div style={{ fontWeight: 700, color: "var(--accent)", marginBottom: 2 }}>
@@ -1665,7 +2299,7 @@ export const SynopticMap: React.FC<Props> = ({
             <button
               className={`bracket-btn ${fhrPlaying ? "ok-active" : ""}`}
               onClick={() => setFhrPlaying((p) => !p)}
-              title="Animate NOAA GFS 0.25° global synoptic forecast (NOW to +72h)"
+              title="Animate forecast (Space) · Step backward/forward with ← / →"
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -1675,7 +2309,7 @@ export const SynopticMap: React.FC<Props> = ({
               }}
             >
               {fhrPlaying ? <Pause size={9} /> : <Play size={9} />}
-              GFS FCST
+              {isHrrrTier ? "HRRR FCST" : "GFS FCST"}
             </button>
             {availableFhrs.map((h) => {
               const active = forecastHour === h;
@@ -1735,49 +2369,142 @@ export const SynopticMap: React.FC<Props> = ({
         </div>
 
         {/* Bottom Floating Telemetry Strip */}
-        <div className="map-overlay-bottom">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <strong style={{ color: "var(--ok)" }}>{location.grid}</strong>
-            <span style={{ color: "var(--text-mute)" }}>|</span>
-            <strong style={{ color: "var(--text-value)" }}>
-              {fmtTemp(cur?.temp_f, cur?.temp_c, units)}
-            </strong>
-            <span style={{ color: "var(--text-dim)" }}>
-              (FL {fmtTemp(cur?.feels_f, cur?.feels_c, units)})
-            </span>
-            <span style={{ color: "var(--text-mute)" }}>|</span>
-            <span>
-              {cur
-                ? fmtWind(
-                    cur.wind_dir_card,
-                    cur.wind_kt,
-                    cur.gust_kt,
-                    cur.wind_kmh,
-                    cur.gust_kmh,
-                    units
-                  )
-                : "—"}
-            </span>
-            <span style={{ color: "var(--text-mute)" }}>|</span>
-            <span style={{ color: "var(--accent)" }}>
-              {fmtBaro(cur?.baro_hpa, cur?.baro_inhg, units)}{" "}
-              {cur?.baro_trend_arrow || ""}
-            </span>
-            <span style={{ color: "var(--text-mute)" }}>|</span>
-            <span style={{ color: "var(--warn)", fontWeight: 700 }}>
-              {(cur?.condition || "—").toUpperCase()}
-            </span>
-          </div>
+        <div
+          className="map-overlay-bottom"
+          style={
+            showQthForecast
+              ? {
+                  borderColor: "var(--warn)",
+                  background:
+                    "color-mix(in srgb, var(--warn-bg) 42%, color-mix(in srgb, var(--bg) 90%, transparent))",
+                  boxShadow: "0 0 12px color-mix(in srgb, var(--warn) 18%, transparent)",
+                }
+              : undefined
+          }
+        >
+          {showQthForecast && qthFc ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 800,
+                  letterSpacing: "0.05em",
+                  color: "var(--warn)",
+                  background: "color-mix(in srgb, var(--warn-bg) 82%, transparent)",
+                  border: "1px solid var(--warn)",
+                  borderRadius: "var(--radius-btn)",
+                  padding: "0 5px",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                [{fcstBadgeText}]
+              </span>
+              <span style={{ color: "var(--warn)", fontWeight: 700, fontSize: 10.5 }}>
+                QTH FORECAST
+              </span>
+              <strong style={{ color: "var(--text-value)" }}>{location.grid}</strong>
+              <span style={{ color: "var(--text-mute)" }}>|</span>
+              <strong style={{ color: "var(--text-value)" }}>
+                {fmtTemp(qthFc.temp_f, qthFc.temp_c, units)}
+              </strong>
+              <span style={{ color: "var(--text-mute)" }}>|</span>
+              <span>
+                {fmtWind(
+                  qthFc.wind_dir_card,
+                  qthFc.wind_kt,
+                  null,
+                  qthFc.wind_kmh,
+                  null,
+                  units
+                )}
+              </span>
+              <span style={{ color: "var(--text-mute)" }}>|</span>
+              <span style={{ color: "var(--accent)" }}>
+                {fmtBaro(qthFc.pressure_hpa, qthFc.pressure_inhg, units)}
+                {deltaHpa !== null && (
+                  <span
+                    style={{
+                      marginLeft: 4,
+                      fontWeight: 600,
+                      color:
+                        deltaHpa < -0.5
+                          ? "var(--err)"
+                          : deltaHpa > 0.5
+                          ? "var(--ok)"
+                          : "var(--text-dim)",
+                    }}
+                  >
+                    ({deltaHpa >= 0.05 ? "+" : ""}
+                    {Math.abs(deltaHpa) < 0.05 ? "0.0" : deltaHpa.toFixed(1)} hPa)
+                  </span>
+                )}
+              </span>
+              {fcstValidShort && (
+                <>
+                  <span style={{ color: "var(--text-mute)" }}>|</span>
+                  <span style={{ color: "var(--warn)", fontWeight: 700 }}>
+                    VALID {fcstValidShort}
+                  </span>
+                </>
+              )}
+            </div>
+          ) : (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <strong style={{ color: "var(--ok)" }}>{location.grid}</strong>
+              <span style={{ color: "var(--text-mute)" }}>|</span>
+              <strong style={{ color: "var(--text-value)" }}>
+                {fmtTemp(cur?.temp_f, cur?.temp_c, units)}
+              </strong>
+              <span style={{ color: "var(--text-dim)" }}>
+                (FL {fmtTemp(cur?.feels_f, cur?.feels_c, units)})
+              </span>
+              <span style={{ color: "var(--text-mute)" }}>|</span>
+              <span>
+                {cur
+                  ? fmtWind(
+                      cur.wind_dir_card,
+                      cur.wind_kt,
+                      cur.gust_kt,
+                      cur.wind_kmh,
+                      cur.gust_kmh,
+                      units
+                    )
+                  : "—"}
+              </span>
+              <span style={{ color: "var(--text-mute)" }}>|</span>
+              <span style={{ color: "var(--accent)" }}>
+                {fmtBaro(cur?.baro_hpa, cur?.baro_inhg, units)}{" "}
+                {cur?.baro_trend_arrow || ""}
+              </span>
+              <span style={{ color: "var(--text-mute)" }}>|</span>
+              <span style={{ color: "var(--warn)", fontWeight: 700 }}>
+                {(cur?.condition || "—").toUpperCase()}
+              </span>
+            </div>
+          )}
 
-          <div style={{ color: "var(--text-soft)", fontSize: 10.5 }}>
-            WX-BUNDLE [
-            <strong style={{ color: "var(--ok)" }}>
-              {metrics
-                ? `${(metrics.fireball_l4_est_bytes / 1024).toFixed(2)} KB, ${metrics.effective_ratio}x`
-                : "—"}
-            </strong>
-            ]
-          </div>
+          {v2 && v2WireBytes !== null ? (
+            <div
+              style={{ color: "var(--text-soft)", fontSize: 10.5, whiteSpace: "nowrap" }}
+              title={`WX-GRID V2 · ${v2.raw_bytes} B raw → ${v2WireBytes} B wire (${v2.compression_ratio}x) · CRC32 ${v2.crc32_hex} · ${v2.tx_time_s_1200bps.toFixed(1)}s @ 1200 bps`}
+            >
+              WX-V2 [
+              <strong style={{ color: "var(--ok)" }}>
+                {v2WireBytes} B · {v2.tx_time_s_4kbps.toFixed(1)}s
+              </strong>
+              ]
+            </div>
+          ) : (
+            <div style={{ color: "var(--text-soft)", fontSize: 10.5, whiteSpace: "nowrap" }}>
+              WX-BUNDLE [
+              <strong style={{ color: "var(--ok)" }}>
+                {metrics
+                  ? `${(metrics.fireball_l4_est_bytes / 1024).toFixed(2)} KB, ${metrics.effective_ratio}x`
+                  : "—"}
+              </strong>
+              ]
+            </div>
+          )}
         </div>
       </div>
     </div>

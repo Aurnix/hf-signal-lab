@@ -316,6 +316,28 @@ export interface SpaceWeatherPayload {
   };
   kp_history: { time: string; kp: number; a: number }[];
   xray_series: { time: string; flux: number }[];
+  kp_delta_3h?: number | null;
+  xray_peak_6h?: number | null;
+  xray_peak_class?: string;
+  storm_alerts?: {
+    code: string;
+    level: "warn" | "err";
+    title: string;
+    detail: string;
+  }[];
+  vhf_status?: {
+    six_m_es: string;
+    aurora: string;
+    aurora_tone: "ok" | "warn" | "err";
+    detail: string;
+  };
+  muf_24h?: {
+    offset_h: number;
+    utc_hour: number;
+    solar_el_deg: number;
+    fof2_mhz: number;
+    muf_mhz: number;
+  }[];
   propagation: {
     solar_elevation_deg: number;
     is_day: boolean;
@@ -349,6 +371,24 @@ export interface SynopticPayload {
   valid_time?: string;
   available_fhrs?: number[];
   cached_fhrs?: number[];
+  model_tier?: string;
+  hrrr_warming?: boolean;
+  hrrr_status?: Record<string, unknown>;
+  qth_forecast?: {
+    lat: number;
+    lon: number;
+    pressure_hpa: number;
+    pressure_inhg: number;
+    temp_c: number;
+    temp_f: number;
+    wind_kt: number;
+    wind_kmh: number;
+    wind_dir_deg: number;
+    wind_dir_card: string;
+    valid_time?: string;
+    fhr?: number;
+    source?: string;
+  } | null;
   pressure_range: { min_hpa: number; max_hpa: number };
   isobars: { hpa: number; lines: number[][][] }[];
   centers: { type: "H" | "L"; lat: number; lon: number; hpa: number }[];
@@ -387,6 +427,63 @@ export interface SynopticPayload {
   };
 }
 
+export interface WxGridV2Info {
+  version: number;
+  wire_b64: string;
+  raw_bytes: number;
+  compressed_bytes: number;
+  wire_bytes?: number;
+  crc32_hex: string;
+  tx_time_s_4kbps: number;
+  tx_time_s_1200bps: number;
+  compression_ratio: number;
+  tier_bytes: {
+    header_obs: number;
+    forecast_48h: number;
+    synoptic_grid: number;
+    alerts?: number;
+  };
+  grid_dims: [number, number];
+}
+
+export interface WxGridV2Decoded {
+  version: number;
+  crc_ok: boolean;
+  crc32_hex: string;
+  wire_bytes: number;
+  raw_bytes: number;
+  qth: {
+    lat: number;
+    lon: number;
+    grid: string;
+    icao: string;
+    timestamp: number;
+  };
+  current: Record<string, unknown>;
+  space_weather: Record<string, unknown>;
+  alerts?: { severity: string; event: string; expires: number }[];
+  forecast_48h: {
+    label: string;
+    temp_c: number | null;
+    wind_kt: number;
+    wind_dir_card: string;
+    precip_prob: number;
+    cond_abbr: string;
+  }[];
+  synoptic: {
+    bounds: { lat_min: number; lat_max: number; lon_min: number; lon_max: number };
+    ny: number;
+    nx: number;
+    lats: number[];
+    lons: number[];
+    pressure_hpa: number[][];
+    temp_c: number[][];
+    wind_kt: number[][];
+    wind_dir_deg: number[][];
+    centers: { type: "H" | "L"; lat: number; lon: number; hpa: number }[];
+  } | null;
+}
+
 export interface WxBundlePayload {
   bundle: Record<string, unknown>;
   metrics: {
@@ -399,6 +496,7 @@ export interface WxBundlePayload {
     hf_tx_time_s_4kbps: number;
     codec_label: string;
   };
+  v2_binary?: WxGridV2Info | null;
 }
 
 export interface BulletinItem {

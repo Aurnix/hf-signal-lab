@@ -25,6 +25,7 @@ from .providers.config_store import (
 )
 from .providers.geocoding import find_nearest_metar_station, search_locations
 from .providers.gfs_global import ensure_global_gfs, get_gfs_status
+from .providers.hrrr_conus import ensure_hrrr_conus, get_hrrr_status
 from .providers.pws import (
     clear_latest_pws,
     get_latest_pws,
@@ -36,7 +37,7 @@ from .providers.stations import COMMS_CONTACTS, HF_WEATHER_STATIONS
 from .providers.synoptic import get_synoptic_map, get_synoptic_viewport
 from .providers.themes import get_theme, list_themes, save_user_theme
 from .providers.weather import get_station_weather
-from .providers.wx_bundle import build_wx_bundle, generate_wx_bulletins
+from .providers.wx_bundle import build_wx_bundle, decode_wx_grid_v2, generate_wx_bulletins
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
@@ -110,6 +111,10 @@ class ThemeImport(BaseModel):
     theme: dict[str, Any]
 
 
+class WxBundleDecodeRequest(BaseModel):
+    wire_b64: str = Field(..., min_length=8)
+
+
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
     return {
@@ -117,6 +122,7 @@ async def health() -> dict[str, Any]:
         "version": "1.0.0-beta.1",
         "uptime_s": round(time.monotonic() - START_TIME, 1),
         "gfs": get_gfs_status(),
+        "hrrr": get_hrrr_status(),
     }
 
 
@@ -126,6 +132,27 @@ async def gfs_status(request: Request, refresh: bool = Query(default=False)) -> 
         async with _use_http_client(request) as client:
             await ensure_global_gfs(client, force_refresh=True)
     return get_gfs_status()
+
+
+@app.get("/api/hrrr/status")
+async def hrrr_status(
+    request: Request,
+    refresh: bool = Query(default=False),
+    fhr: int = Query(default=0, ge=0, le=18),
+) -> dict[str, Any]:
+    if refresh:
+        async with _use_http_client(request) as client:
+            await ensure_hrrr_conus(client, fhr=fhr, force_refresh=True)
+    return get_hrrr_status()
+
+
+@app.post("/api/wx-bundle/decode")
+async def wx_bundle_decode(body: WxBundleDecodeRequest) -> dict[str, Any]:
+    """Decode & CRC-verify a quantized binary `wx_grid_v2` HF weather broadcast frame."""
+    try:
+        return decode_wx_grid_v2(body.wire_b64)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/system/metrics")
@@ -229,8 +256,10 @@ async def synoptic_viewport(
     lon_max: float = Query(..., ge=-360.0, le=360.0),
     zoom: float = Query(default=6.0, ge=1.0, le=20.0),
     fhr: int = Query(default=0, ge=0, le=120),
+    qth_lat: float | None = Query(default=None, ge=-90.0, le=90.0),
+    qth_lon: float | None = Query(default=None, ge=-180.0, le=180.0),
 ) -> dict[str, Any]:
-    """Slice global GFS 0.25° (at forecast hour fhr) or Open-Meteo grid for the current map viewport."""
+    """Slice global GFS 0.25° / CONUS HRRR 3km (at forecast hour fhr) or Open-Meteo grid for the current map viewport."""
     async with _use_http_client(request) as client:
         return await get_synoptic_viewport(
             lat_min=lat_min,
@@ -239,6 +268,8 @@ async def synoptic_viewport(
             lon_max=lon_max,
             zoom=zoom,
             fhr=fhr,
+            qth_lat=qth_lat,
+            qth_lon=qth_lon,
             client=client,
         )
 

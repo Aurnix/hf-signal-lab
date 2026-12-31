@@ -1,42 +1,38 @@
 # HF-AI Signal Lab — Session Handoff
 
 **Repo:** `C:\Users\Arzos\projects\hf-signal-lab` · **GitHub:** `https://github.com/Aurnix/hf-signal-lab` (`main`)
-**Last updated:** 2026-12-30
+**Last updated:** 2026-12-30 (Ultimate Polish Pass)
 **Launch:** `launch.bat` or `.\.venv\Scripts\python.exe app.py` (flags: `--web`, `--host 0.0.0.0`, `--port 8765`, `--server-only`)
-**Test & Build:** `.\.venv\Scripts\python.exe -m pytest -v` (16/16 passing) · `cd frontend && npm run build` (0 TS errors)
+**Test & Build:** `.\.venv\Scripts\python.exe -m pytest -v` (19/19 passing) · `cd frontend && npm run build` (0 TS errors)
 
 ---
 
-## 1. Current State (Phase 1 Complete & Verified)
+## 1. Current State (Phase 1 Complete, Polished & Live-Verified)
 
-Everything in Phase 1 (live weather + synoptic map + space weather + OpenX6X00 themes + Comms/X6100 shells) is live, built into `frontend/dist/`, and visually verified end-to-end:
+Everything in Phase 1 (live weather + global/CONUS synoptic map + binary HF broadcast codec + space weather + OpenX6X00 themes + Comms/X6100 shells) is live, built into `frontend/dist/`, and verified end-to-end:
 
 * **Backend (`backend/main.py` + `backend/providers/`):**
   * Shared FastAPI `lifespan`-managed `httpx.AsyncClient` connection pool (`max_connections=64`, `keepalive=32`).
-  * **Global Synoptic Engine (`gfs_global.py` + `synoptic.py`):** Downloads only the 4 surface fields (`PRMSL`, `TMP 2m`, `UGRD 10m`, `VGRD 10m` — ~3.7 MB) from **NOAA GFS 0.25° GRIB2 on AWS Open Data** (`noaa-gfs-bdp-pds.s3.amazonaws.com`, zero API key, zero rate limits) via `.idx` + HTTP `206` byte-range requests, decodes via `eccodes` + `numpy` into global `721×1440` float32 arrays, disk-caches atomically to `~/.hf-signal-lab/gfs_cache/` (up to 16 `.npz` cycles/forecast hours), and slices **any viewport on Earth (`z2.0` global to `z18` street, up to `350° × 156°`) locally in 2–15 ms**.
-  * **GFS Forecast Time Scrubber:** Supports `fhr` in `(0, 6, 12, 18, 24, 36, 48, 72)` via `GET /api/synoptic/viewport?...&fhr=<h>`. Open-Meteo remains wired as an automatic fallback (with rolling 60s coord budget + local cached-grid re-contouring on `429`).
+  * **Global Synoptic Engine (`gfs_global.py` + `hrrr_conus.py` + `synoptic.py`):**
+    * **NOAA GFS 0.25° GRIB2 on AWS S3** (`noaa-gfs-bdp-pds.s3.amazonaws.com`): 4 surface fields via `.idx` + HTTP `206` (~3.7 MB), decoded via `eccodes` + `numpy`, disk-cached atomically to `~/.hf-signal-lab/gfs_cache/`, supporting global viewports (`z2.0..z18`, up to `350° × 156°`), forecast scrubber hours `fhr` in `(0, 6, 12, 18, 24, 36, 48, 72)`, and `sample_gfs_point()` QTH forecast interpolation (`qth_forecast`).
+    * **NOAA HRRR 3 km CONUS Mesoscale Engine (`hrrr_conus.py`):** Auto-engages non-blockingly on CONUS viewports zoomed to `z >= 7.5` (`fhr <= 18`) via AWS Open Data `.idx` + HTTP `206` (`noaa-hrrr-bdp-pds.s3.amazonaws.com`), rotating Lambert Conformal grid-relative winds to Earth coordinates, regridding to a `0.05°` regular CONUS mesh (`641×1321`), disk-caching to `~/.hf-signal-lab/hrrr_cache/`, and slicing in ~30 ms (`GET /api/hrrr/status` + `/api/health`).
+    * Open-Meteo remains wired as an automatic fallback (rolling 60s coord budget + local cached-grid re-contouring on `429`).
+  * **Quantized Binary HF Broadcast Codec (`wx_bundle.py`):** Real `wx_grid_v2` encoder & CRC-32 verified offline decoder (`encode_wx_grid_v2`, `decode_wx_grid_v2`, `POST /api/wx-bundle/decode`) packing Tiers 1–3 (point obs + Space WX + alerts + 48h meteogram + up to `13×17` synoptic MSLP/temp/wind scalar grid + 4 H/L centers) into `WX2Z` zlib + IEEE 802.3 CRC-32 wire frames (~0.6–1.1 KB, ~1.1–2.1 s @ Fireball MCS 6, pressure MAE < 0.1 hPa).
   * **Surface Weather & Alerts (`weather.py`):** Open-Meteo hourly/48h/7-day + Air Quality (US AQI/PM2.5) + NOAA AviationWeather live METAR/TAF (with METAR sky/wx reconciliation) + NWS Active Alerts (`api.weather.gov`) + bounded LRU/TTL stale-on-error caches.
-  * **Space Weather & HF Prop (`space_weather.py`):** Live NOAA SWPC SFI, Sunspots, Planetary Kp + 72h Kp history, GOES 6h X-Ray flux, Solar Wind & IMF Bt/Bz, NOAA R/S/G scales, QTH-calibrated `MUF(3000)` + 10-band Day/Night HF matrix.
+  * **Space Weather & HF Prop (`space_weather.py`):** Live NOAA SWPC SFI, Sunspots, Planetary Kp + 72h Kp history + `kp_delta_3h`, GOES 6h X-Ray flux + `xray_peak_6h`/`xray_peak_class`, Solar Wind & IMF Bt/Bz, NOAA R/S/G scales, active `storm_alerts`, 6m/2m `vhf_status`, QTH-calibrated `MUF(3000)` + 24h `muf_24h` band-opening curve + 10-band Day/Night HF matrix.
   * **Dynamic Global Locations & Local PWS (`geocoding.py`, `pws.py`, `config_store.py`):** Universal search (city, 4/6/8-char Maidenhead, ICAO, lat/lon; auto-binds nearest METAR), atomic `save_config()` to `~/.hf-signal-lab/config.json`, plus Ecowitt/WS-2902 LAN push receiver (`POST/GET /api/pws/ecowitt`), Ambient Cloud, WU PWS, Custom JSON, and 1-click WS-2902 simulator.
-  * **Themes & Wire Schema (`themes.py`, `wx_bundle.py`):** 6 OpenX6X00 `theme.json` packs (`signal_lab`, `ops_room`, `nerv`, `night`, `codec`, `holo`) with import/export, plus canonical `wx_bundle_v1` wire payload & real Fireball L4 compression/airtime estimates.
+  * **Themes (`themes.py`):** 6 OpenX6X00 `theme.json` packs (`signal_lab`, `ops_room`, `nerv`, `night`, `codec`, `holo`) with import/export + palette swatch preview.
 * **Frontend (`frontend/src/`):**
-  * Vite vendor-split bundle (`index` 162 kB, `vendor-react` 155 kB, `vendor-maplibre` 802 kB).
-  * **SynopticMap (`SynopticMap.tsx`):** Esri Dark Gray basemap (`maxZoom: 18`), RainViewer animated radar loop, auto-blended CONUS **IEM NEXRAD HD** at `z >= 6.5`, IEM GOES-IR satellite, multi-world-copy Solar Grayline, contiguous baroclinic fronts, unified screen-space collision box registry (QTH > H/L > Isobar Pills > Barbs > METARs), click-anywhere map probe, zoom presets (`[REG] [STATE] [LOCAL] [STREET]`), and **GFS Forecast Time Scrubber Bar** (`[▶ GFS FCST]` + `NOW..+72h` + `VALID` UTC stamp + auto-pause of live radar/METAR when `fhr > 0`).
-  * **Meteogram (`MeteogramPanel.tsx`):** `[24H] [48H] [WIND] [PRECIP] [7DAY]`, daylight/twilight/nighttime bands, gradient fills, `niceScale()` ticks, rich hover tooltip, inline NWP model picker (`Best Match` / `GFS` / `ECMWF`).
-  * **WeatherView, SpaceWeatherView, CommsView, WaterfallStrip & Modals:** 1-click nearest HF station suggestion, severity-coded NWS alerts with live countdowns, global hotkeys (`1/2/3/R/L/P/X/T/Esc`), theme-synced waterfall with click-to-lock tracking notch & Speed/Gain controls, HF Great-Circle Path & Band Advisor, live Fireball ARQ `[Packets]` frame table with IEEE 802.3 CRC-32 & TX burst animation, and **800×480 X6100 On-Device Companion Simulator** (`F1–F5` keys, 24h mini-sparkline, `wx_bundle.json` export).
+  * Vite vendor-split bundle (`index` 342 kB, `vendor-react` 162 kB, `vendor-maplibre` 802 kB, `css` 95 kB).
+  * **SynopticMap (`SynopticMap.tsx`):** Esri Dark Gray basemap (`maxZoom: 18`), RainViewer animated radar loop, auto-blended CONUS **IEM NEXRAD HD** at `z >= 6.5`, auto-upgrading **HRRR 3km MESO** badge at `z >= 7.5`, IEM GOES-IR satellite, multi-world-copy Solar Grayline, contiguous baroclinic fronts, unified screen-space collision box registry + haloed labels, click-anywhere map probe, zoom presets (`[REG] [STATE] [LOCAL] [STREET]`), collapsible floating **`[LEGEND]`**, on-map forecast watermark, **forecast-synced bottom QTH telemetry strip** during `fhr > 0`, and keyboard scrubbing (`←`/`→`/`Space`).
+  * **Meteogram (`MeteogramPanel.tsx`):** `[24H] [48H] [WIND] [PRECIP] [BARO] [7DAY]`, fixed precip/temp z-order + crisp dual Y-axes, new **`[BARO]`** MSLP + `T − Td ≤ 2.5°C` Fog/Icing risk subplot, hover crosshair + click-to-pin hour delta comparison, live amber `MAP +Xh` sync marker linked to the map scrubber, single-line 7-day rows, and inline NWP model picker (`Best Match` / `GFS` / `ECMWF`).
+  * **SpaceWeatherView (`SpaceWeatherView.tsx`):** Active storm/flare alert banner + live `UPDATED` age, grouped `SOLAR` / `GEOMAGNETIC` / `IONOSPHERE` KPI strip with trend arrows, **interactive SVG World Grayline & Great-Circle DX Map** (antimeridian-safe Short/Long Path arcs + click-to-set Maidenhead target), unified 3-chart console (`72h Kp` with G1/G2/G3 lines, `6h X-Ray` with C/M/X lines, **`24h QTH MUF`** opening curve), and accessible non-color-coded 10-band matrix + VHF 6m/2m Es/Aurora card.
+  * **CommsView (`CommsView.tsx`):** Live HF Path propagation strip, direction/text search filter on `[Session]`/`[Packets]`, non-color semantic glyphs, separated 2-click `CLEAR LOG`, and **`[WX_V2 DECODER]`** offline receiver reconstructor with `[TX WX_V2 BIN]`, real IEEE 802.3 CRC-32 verification, **`[SIMULATE 1-BIT RF CORRUPTION]`**, and interactive **Reconstructed Synoptic Scalar Field Heatmap**!
+  * **Chrome, Waterfall, Toasts & Modals (`HeaderBar.tsx`, `WaterfallStrip.tsx`, `App.tsx`, `Modals.tsx`):** 1280×800 responsive header with live feed freshness pill & model tier badge, collapsible **`[▼ COMPACT]`** VFO-synced kHz waterfall (persisted in `localStorage`), global bottom-right toast notifications, and **X6100 800×480 Simulator** with authentic **`[LCD BEZEL]`** + **`[PIXEL GRID]`** toggles, SVG weather icons, grouped readouts, sparkline crosshair, and dual `v1`/`v2` wire inspector.
 
 ---
 
-## 2. Optional Polish & Quick Wins for Next Session
-
-Minor cosmetic items noticed during live visual QA (all low-risk, quick to tighten):
-1. **Sync bottom map strip & decode-queue metadata during `fhr > 0`:** In forecast mode (`+24h`), the map shows `+24h` GFS contours while the bottom telemetry strip still displays current METAR obs and the left decode-queue card shows the initial regional `dashboard` contour count — consider showing forecast-hour QTH interpolated GFS temp/wind/MSLP in the strip when `fhr > 0`.
-2. **CONUS HRRR 3 km Mesoscale Layer (optional):** Same AWS Open Data `.idx` + HTTP `206` GRIB2 pattern (`noaa-hrrr-bdp-pds.s3.amazonaws.com`) can auto-engage for US viewports zoomed past `z8` for 3 km hyper-local wind/pressure!
-3. **`wx_grid_v2` Binary HF Broadcast Codec:** Add a real quantized binary encoder/decoder in `wx_bundle.py` packing Tiers 1–3 (point obs + 48h meteogram + 13×17 synoptic scalar grid) into ~1.0–1.3 KB (~2.3 s over Fireball MCS 6) and optional 64×64 4-bit dBZ radar mosaic (~600 B), plus an offline receiver-side reconstruct demo!
-
----
-
-## 3. Phase 2 Roadmap (Live Radio, Audio DSP & Fireball Integration)
+## 2. Phase 2 Roadmap (Live Radio, Audio DSP & Fireball Integration)
 
 All UI slots and hooks are already built and waiting for live transport wiring:
 1. **Live `rigctld` Bridge (`backend/providers/rig.py`):**

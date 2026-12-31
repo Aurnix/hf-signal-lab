@@ -558,3 +558,187 @@ def test_lifespan_shared_client_and_validation():
         bad_loc = client.post("/api/locations", json={"name": "Bad", "lat": 999, "lon": 0})
         assert bad_loc.status_code == 422
     assert app.state.http_client is None
+
+
+def test_wx_grid_v2_roundtrip_and_decode_api():
+    import base64
+    from backend.providers.wx_bundle import build_wx_bundle, decode_wx_grid_v2, encode_wx_grid_v2
+
+    weather = {
+        "fetched_at": "2026-12-30T18:00:00+00:00",
+        "location": {"name": "Pacific Grove", "lat": 36.62, "lon": -121.92, "grid": "CM96bo", "icao": "KMRY"},
+        "current": {
+            "temp_c": 12.6, "dewp_c": 9.1, "feels_c": 12.1, "humidity": 79,
+            "baro_hpa": 1018.4, "baro_trend_3h": -1.2, "wind_dir_deg": 310,
+            "wind_dir_card": "NW", "wind_kt": 14, "gust_kt": 22, "precip_prob": 25,
+            "ceiling_ft": 4500, "visibility_sm": 10.0, "flight_cat": "VFR",
+            "condition": "Partly Cloudy", "condition_abbr": "P/CL",
+        },
+        "metar": {"icao": "KMRY", "flight_cat": "VFR"},
+        "alerts": [{"severity": "Moderate", "event": "Small Craft Advisory", "expires": "2026-12-31T06:00:00Z"}],
+        "grid_48h": [
+            {"label": "+03h", "temp_c": 13.0, "wind_kt": 12, "wind_dir_card": "NW", "precip_prob": 20, "condition_abbr": "P/CL"},
+            {"label": "+06h", "temp_c": 11.2, "wind_kt": 10, "wind_dir_card": "NNW", "precip_prob": 35, "condition_abbr": "CLDY"},
+        ],
+    }
+    swx = {
+        "sfi": 152.0, "sunspots": 98, "kp": 3.3, "a_index": 14, "xray_class": "C1.4",
+        "propagation": {
+            "muf_mhz": 24.6,
+            "bands": [
+                {"band": "80m", "now": "GOOD"}, {"band": "40m", "now": "OPEN"},
+                {"band": "30m", "now": "OPEN"}, {"band": "20m", "now": "OPEN"},
+                {"band": "15m", "now": "FAIR"}, {"band": "10m", "now": "POOR"},
+            ],
+        },
+    }
+    barbs = []
+    for j in range(9):
+        for i in range(11):
+            barbs.append({
+                "lat": 32.0 + j * 1.2,
+                "lon": -127.0 + i * 1.1,
+                "pressure_hpa": 1006.0 + j * 1.5 + i * 0.8,
+                "temp_c": 8.0 + j * 0.7,
+                "speed_kt": 12.0 + (i % 5) * 3.0,
+                "dir_deg": 295.0,
+            })
+    syn = {
+        "bounds": {"lat_min": 32.0, "lat_max": 41.6, "lon_min": -127.0, "lon_max": -116.0},
+        "wind_barbs": barbs,
+        "centers": [{"type": "H", "lat": 39.2, "lon": -119.3, "hpa": 1024.5}],
+    }
+
+    encoded = encode_wx_grid_v2(weather, swx, syn)
+    assert encoded["version"] == 2
+    assert encoded["compressed_bytes"] < encoded["raw_bytes"]
+    assert encoded["grid_dims"] == [9, 11]
+    assert len(encoded["crc32_hex"]) == 8
+
+    decoded = decode_wx_grid_v2(encoded["wire_b64"])
+    assert decoded["crc_ok"] is True
+    assert decoded["qth"]["grid"] == "CM96bo"
+    assert decoded["synoptic"] is not None
+    assert decoded["synoptic"]["ny"] == 9 and decoded["synoptic"]["nx"] == 11
+    assert abs(decoded["synoptic"]["pressure_hpa"][0][0] - 1006.0) <= 0.25
+    assert len(decoded["synoptic"]["centers"]) == 1
+
+    # 1-bit RF corruption must fail CRC-32 verification
+    raw_wire = bytearray(base64.b64decode(encoded["wire_b64"]))
+    raw_wire[-1] ^= 0x01
+    bad_b64 = base64.b64encode(bytes(raw_wire)).decode("ascii")
+    try:
+        decode_wx_grid_v2(bad_b64)
+        assert False, "Expected ValueError on tampered CRC"
+    except ValueError:
+        pass
+
+    # build_wx_bundle attaches v2_binary without breaking existing metrics
+    bundle_out = build_wx_bundle(weather, swx, syn)
+    assert bundle_out["v2_binary"]["crc32_hex"] == encoded["crc32_hex"]
+
+    # Endpoint check
+    with TestClient(app) as client:
+        ok_resp = client.post("/api/wx-bundle/decode", json={"wire_b64": encoded["wire_b64"]})
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["crc_ok"] is True
+        bad_resp = client.post("/api/wx-bundle/decode", json={"wire_b64": bad_b64})
+        assert bad_resp.status_code == 400
+
+
+def test_gfs_point_sampler_and_hrrr_conus_helpers():
+    import numpy as np
+    from backend.providers import gfs_global, hrrr_conus
+
+    # GFS point sampler: pure westerly wind (u=+10 m/s, v=0 -> blowing FROM 270° W)
+    state = {
+        "cycle_label": "2026-12-30 18Z",
+        "cycle_short": "18Z",
+        "fhr": 12,
+        "valid_time": "2026-12-31T06:00:00Z",
+        "prmsl": np.full((721, 1440), 1015.5, dtype=np.float32),
+        "tmp2m": np.full((721, 1440), 10.0, dtype=np.float32),
+        "u10": np.full((721, 1440), 10.0, dtype=np.float32),
+        "v10": np.zeros((721, 1440), dtype=np.float32),
+    }
+    pt = gfs_global.sample_gfs_point(state, 36.62, -121.92)
+    assert abs(pt["pressure_hpa"] - 1015.5) < 0.1
+    assert abs(pt["temp_c"] - 10.0) < 0.1
+    assert pt["wind_dir_card"] == "W"
+    assert abs(pt["wind_dir_deg"] - 270.0) <= 1.0
+
+    # HRRR CONUS viewport check + idx parser + synthetic slice
+    assert hrrr_conus.is_conus_viewport(35.0, 38.0, -123.0, -120.0) is True
+    assert hrrr_conus.is_conus_viewport(48.0, 52.0, -2.0, 4.0) is False
+
+    hrrr_idx = "\n".join([
+        "1:0:d=2026123100:MSLMA:mean sea level:anl:",
+        "2:500000:d=2026123100:REFC:entire atmosphere:anl:",
+        "71:25000000:d=2026123100:TMP:2 m above ground:anl:",
+        "72:25600000:d=2026123100:POT:2 m above ground:anl:",
+        "77:28000000:d=2026123100:UGRD:10 m above ground:anl:",
+        "78:28700000:d=2026123100:VGRD:10 m above ground:anl:",
+        "79:29400000:d=2026123100:WIND:10 m above ground:anl:",
+    ])
+    hr = hrrr_conus._parse_idx_ranges(hrrr_idx)
+    assert set(hr.keys()) == {"prmsl", "tmp2m", "u10", "v10"}
+
+    ny, nx = hrrr_conus.GRID_NY, hrrr_conus.GRID_NX
+    hstate = {
+        "cycle_label": "2026-12-31 00Z",
+        "cycle_short": "00Z",
+        "fhr": 0,
+        "valid_time": "2026-12-31T00:00:00Z",
+        "fetched_at": "2026-12-31T00:10:00+00:00",
+        "prmsl": np.full((ny, nx), 1020.0, dtype=np.float32),
+        "tmp2m": np.full((ny, nx), 12.5, dtype=np.float32),
+        "u10": np.full((ny, nx), 0.0, dtype=np.float32),
+        "v10": np.full((ny, nx), -5.0, dtype=np.float32),
+    }
+    sl = hrrr_conus.slice_hrrr_region(
+        hstate, lat_min=36.0, lat_max=37.5, lon_min=-122.5, lon_max=-121.0, barb_ny=9, barb_nx=11
+    )
+    assert len(sl["barb_pressure"]) == 9 and len(sl["barb_pressure"][0]) == 11
+    assert abs(sl["contour_pressure"][0][0] - 1020.0) < 0.05
+    assert abs(sl["contour_pressure"][-1][-1] - 1020.0) < 0.05
+    hpt = hrrr_conus.sample_hrrr_point(hstate, 36.62, -121.92)
+    assert hpt is not None and hpt["wind_dir_card"] == "N"
+
+
+def test_space_weather_additive_alerts_and_muf24h():
+    import asyncio
+    import time
+    import httpx
+    from backend.providers import space_weather
+
+    space_weather._CACHE.clear()
+    swpc_storm = {
+        "sfi": [{"flux": 185}],
+        "kp": [
+            ["time_tag", "kp", "a_running"],
+            ["2026-12-30 12:00:00", "3.0", "15"],
+            ["2026-12-30 15:00:00", "5.3", "48"],
+        ],
+        "wind": [["time_tag", "density", "speed", "temperature"], ["2026-12-30 15:00:00", "8.0", "620.0", "100000"]],
+        "mag": [["time_tag", "bx_gsm", "by_gsm", "bz_gsm", "lon_gsm", "lat_gsm", "bt"], ["2026-12-30 15:00:00", "1", "2", "-8.5", "0", "0", "11.2"]],
+        "xray": [
+            {"time_tag": "2026-12-30T14:00:00Z", "energy": "0.1-0.8nm", "flux": 2.4e-5},
+            {"time_tag": "2026-12-30T15:00:00Z", "energy": "0.1-0.8nm", "flux": 4.2e-6},
+        ],
+        "scales": {"0": {"R": {"Scale": "1", "Text": "minor"}, "S": {"Scale": "0", "Text": "none"}, "G": {"Scale": "1", "Text": "minor"}}},
+        "sunspots": [{"ssn": 140}],
+    }
+    space_weather._CACHE["swpc_raw"] = (time.monotonic(), swpc_storm)
+
+    async def run():
+        async with httpx.AsyncClient() as c:
+            return await space_weather.get_space_weather(40.79, -77.86, client=c)
+
+    out = asyncio.run(run())
+    space_weather._CACHE.clear()
+
+    assert abs(out["kp_delta_3h"] - 2.3) < 0.05
+    assert out["xray_peak_class"] == "M2.4"
+    assert len(out["storm_alerts"]) >= 3
+    assert len(out["muf_24h"]) == 24
+    assert out["vhf_status"]["aurora_tone"] in ("warn", "err")

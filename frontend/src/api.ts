@@ -33,7 +33,9 @@ export const api = {
     lonMax: number,
     zoom: number,
     signal?: AbortSignal,
-    fhr = 0
+    fhr = 0,
+    qthLat?: number,
+    qthLon?: number
   ) => {
     const qs = new URLSearchParams({
       lat_min: latMin.toFixed(4),
@@ -43,10 +45,20 @@ export const api = {
       zoom: zoom.toFixed(2),
       fhr: String(fhr),
     });
+    if (qthLat != null && Number.isFinite(qthLat) && qthLon != null && Number.isFinite(qthLon)) {
+      qs.set("qth_lat", qthLat.toFixed(4));
+      qs.set("qth_lon", qthLon.toFixed(4));
+    }
     return jsonReq<SynopticPayload>(`/api/synoptic/viewport?${qs.toString()}`, {
       signal,
     });
   },
+  decodeWxGridV2: (wireB64: string) =>
+    jsonReq<import("./types").WxGridV2Decoded>("/api/wx-bundle/decode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ wire_b64: wireB64 }),
+    }),
   searchLocations: (q: string) =>
     jsonReq<{ query: string; results: SearchCandidate[] }>(
       `/api/locations/search?q=${encodeURIComponent(q)}`

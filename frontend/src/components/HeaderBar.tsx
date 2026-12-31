@@ -19,7 +19,7 @@ import type {
   UnitSystem,
 } from "../types";
 
-interface Props {
+export interface Props {
   mode: AppMode;
   setMode: (m: AppMode) => void;
   config: AppConfig;
@@ -45,6 +45,8 @@ const HOTKEY_HINTS: { key: string; desc: string }[] = [
   { key: "1", desc: "Weather Station" },
   { key: "2", desc: "Comms Terminal" },
   { key: "3", desc: "Space & Prop" },
+  { key: "← / →", desc: "Scrub GFS Forecast Hour" },
+  { key: "Space", desc: "Play / Pause GFS Loop" },
   { key: "R", desc: "Force Sync Feeds" },
   { key: "L", desc: "QTH Locations Modal" },
   { key: "P", desc: "Local PWS Config" },
@@ -64,6 +66,39 @@ function formatModelLabel(model: string): string {
     default:
       return (model || "BEST MATCH").toUpperCase();
   }
+}
+
+function formatAge(ageSec: number): string {
+  if (ageSec < 60) return `${ageSec}s`;
+  if (ageSec < 3600) return `${Math.floor(ageSec / 60)}m`;
+  if (ageSec < 86400) return `${Math.floor(ageSec / 3600)}h`;
+  return `${Math.floor(ageSec / 86400)}d`;
+}
+
+function computeFreshness(
+  fetchedAt: string | undefined,
+  nowMs: number,
+  hasDashboard: boolean
+): { label: string; tone: "ok" | "info" | "warn"; iso: string | null } {
+  if (!hasDashboard) {
+    return { label: "INIT", tone: "warn", iso: null };
+  }
+  if (!fetchedAt) {
+    return { label: "LIVE", tone: "ok", iso: null };
+  }
+  const parsed = Date.parse(fetchedAt);
+  if (!Number.isFinite(parsed)) {
+    return { label: "LIVE", tone: "ok", iso: fetchedAt };
+  }
+  const ageSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  const ageStr = formatAge(ageSec);
+  if (ageSec < 300) {
+    return { label: `LIVE · ${ageStr}`, tone: "ok", iso: fetchedAt };
+  }
+  if (ageSec < 600) {
+    return { label: `LIVE · ${ageStr}`, tone: "info", iso: fetchedAt };
+  }
+  return { label: `STALE · ${ageStr}`, tone: "warn", iso: fetchedAt };
 }
 
 export const HeaderBar: React.FC<Props> = ({
@@ -154,6 +189,14 @@ export const HeaderBar: React.FC<Props> = ({
     // fallback to system local
   }
 
+  const freshness = computeFreshness(
+    dashboard?.weather?.fetched_at,
+    now.getTime(),
+    Boolean(dashboard)
+  );
+  const modelTier = dashboard?.synoptic?.model_tier || "GFS 0.25°";
+  const isHrrrTier = modelTier.toUpperCase().includes("HRRR");
+
   // IARU-calibrated S-meter: S9 = -73 dBm, 6 dB per S-unit below S9
   const baseS =
     activeStation.signal_profile === "wwv"
@@ -189,13 +232,13 @@ export const HeaderBar: React.FC<Props> = ({
           <div className="brand-mark">
             <span className="brand-dot" />
             <span>HF-AI SIGNAL LAB</span>
-            <span className="brand-ver" style={{ color: "var(--text-dim)", fontWeight: 500 }}>
-              v1.0.0-beta
-            </span>
+            <span className="brand-ver">v1.0.0-beta</span>
           </div>
 
-          <div className="mode-tabs">
+          <div className="mode-tabs" role="tablist" aria-label="Workspace Views">
             <button
+              role="tab"
+              aria-selected={mode === "weather"}
               className={`mode-tab ${mode === "weather" ? "active" : ""}`}
               onClick={() => setMode("weather")}
               title="Weather Station View (1)"
@@ -203,6 +246,8 @@ export const HeaderBar: React.FC<Props> = ({
               [WEATHER STATION]
             </button>
             <button
+              role="tab"
+              aria-selected={mode === "comms"}
               className={`mode-tab ${mode === "comms" ? "active" : ""}`}
               onClick={() => setMode("comms")}
               title="Comms Terminal View (2)"
@@ -210,6 +255,8 @@ export const HeaderBar: React.FC<Props> = ({
               [COMMS TERMINAL]
             </button>
             <button
+              role="tab"
+              aria-selected={mode === "space"}
               className={`mode-tab ${mode === "space" ? "active" : ""}`}
               onClick={() => setMode("space")}
               title="Space Weather & Propagation View (3)"
@@ -221,14 +268,15 @@ export const HeaderBar: React.FC<Props> = ({
 
         <div className="chrome-right">
           <select
-            className="chrome-select"
+            className="chrome-select theme-select"
             value={activeTheme.id}
             onChange={(e) => onSelectTheme(e.target.value)}
             title="Switch OpenX6X00 Theme Pack (T to cycle)"
+            aria-label="Theme Pack"
           >
             {themes.map((t) => (
               <option key={t.id} value={t.id}>
-                Theme: {t.name}
+                {t.name}
               </option>
             ))}
           </select>
@@ -239,14 +287,15 @@ export const HeaderBar: React.FC<Props> = ({
             title="Import / Export OpenX6X00 theme.json"
           >
             <Palette size={12} />
-            theme.json
+            <span>theme.json</span>
           </button>
 
           <select
-            className="chrome-select"
+            className="chrome-select units-select"
             value={config.units}
             onChange={(e) => onSelectUnits(e.target.value as UnitSystem)}
             title="Display Units"
+            aria-label="Display Units"
           >
             <option value="imperial">°F · kt · hPa</option>
             <option value="metric">°C · km/h · hPa</option>
@@ -259,7 +308,9 @@ export const HeaderBar: React.FC<Props> = ({
             title="Preview Live 800×480 X6100 On-Device Weather UI (X)"
           >
             <Tv size={12} />
-            X6100 800×480
+            <span>
+              X6100 <span className="chrome-x6100-res">800×480</span>
+            </span>
           </button>
 
           <button
@@ -268,8 +319,26 @@ export const HeaderBar: React.FC<Props> = ({
             title="Configure Local Personal Weather Station (P)"
           >
             <Sliders size={12} />
-            PWS {config.pws.enabled ? "●" : ""}
+            <span>PWS{config.pws.enabled ? " ●" : ""}</span>
           </button>
+
+          <span
+            className={`pill freshness-pill ${freshness.tone}`}
+            title={
+              freshness.iso
+                ? `Weather feed fetched: ${freshness.iso}${
+                    dashboard?.system?.latency_ms != null
+                      ? ` · API ${dashboard.system.latency_ms}ms`
+                      : ""
+                  }`
+                : "Waiting for initial live feed sync"
+            }
+            role="status"
+            aria-live="off"
+          >
+            <span className={`freshness-dot ${freshness.tone}`} />
+            {freshness.label}
+          </span>
 
           <button
             className="chrome-btn"
@@ -278,7 +347,7 @@ export const HeaderBar: React.FC<Props> = ({
             title="Refresh All Live Feeds (R)"
           >
             <RefreshCw size={12} className={loading ? "spin" : ""} />
-            {loading ? "SYNC..." : "SYNC"}
+            <span>{loading ? "SYNC..." : "SYNC"}</span>
           </button>
 
           <div
@@ -296,7 +365,7 @@ export const HeaderBar: React.FC<Props> = ({
                   return next;
                 });
               }}
-              title="Keyboard Shortcuts: 1/2/3 Views · R Sync · L QTH · P PWS · X X6100 · T Theme · Esc Close"
+              title="Keyboard Shortcuts: 1/2/3 Views · ←/→ Forecast · Space Play/Pause · R Sync · L QTH · P PWS · X X6100 · T Theme · Esc Close"
               aria-label="Keyboard Shortcuts"
               aria-expanded={showHotkeys}
             >
@@ -325,15 +394,7 @@ export const HeaderBar: React.FC<Props> = ({
         {/* Zone 1: Rig & VFO */}
         <div className="tele-zone">
           <div className="tele-row">
-            <span
-              style={{
-                color: "var(--text-dim)",
-                fontSize: 10.5,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-              }}
-            >
+            <span className="tele-label-inline">
               <Radio size={11} color="var(--accent)" />
               RIG: {config.radio.rig_model}
             </span>
@@ -343,41 +404,42 @@ export const HeaderBar: React.FC<Props> = ({
           </div>
           <div className="tele-row">
             <span className="vfo-main">{fmtFreqMHz(activeStation.freq_hz)}</span>
-            <span style={{ color: "var(--text-soft)", fontWeight: 600 }}>MHz</span>
+            <span className="tele-unit">MHz</span>
             <span className="pill mode">{activeStation.mode}</span>
             <span className="vfo-sub">
               VFO-B {fmtFreqMHz(config.radio.vfo_b_hz)}
             </span>
           </div>
-          <div className="tele-row" style={{ gap: 5 }}>
+          <div className="tele-row tight">
             <span className="pill">BW {(rfChips.bwHz / 1000).toFixed(2)} kHz</span>
-            <span
+            <button
+              type="button"
               className={`pill clickable ${rfChips.pre ? "ok" : ""}`}
               onClick={() => onToggleRfChip("pre")}
             >
               PRE {rfChips.pre ? "ON" : "OFF"}
-            </span>
-            <span
+            </button>
+            <button
+              type="button"
               className={`pill clickable ${rfChips.att ? "warn" : ""}`}
               onClick={() => onToggleRfChip("att")}
             >
               ATT {rfChips.att ? "ON" : "OFF"}
-            </span>
-            <span
+            </button>
+            <button
+              type="button"
               className={`pill clickable ${rfChips.atu ? "info" : ""}`}
               onClick={() => onToggleRfChip("atu")}
             >
               ATU {rfChips.atu ? "IN" : "BYP"}
-            </span>
+            </button>
           </div>
         </div>
 
         {/* Zone 2: Signal Meter, WX Codec, Active QTH */}
         <div className="tele-zone center">
           <div className="smeter-wrap">
-            <span style={{ color: "var(--text-dim)", fontSize: 10.5, minWidth: 50 }}>
-              S-METER
-            </span>
+            <span className="tele-label-smeter">S-METER</span>
             <div className="smeter-track">
               {Array.from({ length: 18 }).map((_, i) => (
                 <div
@@ -388,21 +450,21 @@ export const HeaderBar: React.FC<Props> = ({
                 />
               ))}
             </div>
-            <span style={{ color: "var(--text-value)", fontWeight: 700, fontSize: 11 }}>
+            <span className="tele-smeter-val">
               {sLabel} ({dbm} dBm)
             </span>
           </div>
 
-          <div className="tele-row" style={{ justifyContent: "space-between" }}>
-            <span style={{ fontSize: 11 }}>
+          <div className="tele-row tele-inline-stats">
+            <span>
               SNR:{" "}
               <strong style={{ color: "var(--ok)" }}>+{snr} dB</strong>
-              <span style={{ color: "var(--text-mute)", margin: "0 6px" }}>|</span>
+              <span className="tele-sep">|</span>
               WX-FEED:{" "}
               <strong style={{ color: dashboard && !loading ? "var(--ok)" : "var(--warn)" }}>
-                {!dashboard ? "INIT" : loading ? "SYNC" : "LIVE"}
+                {!dashboard ? "INIT" : loading ? "SYNC" : freshness.tone === "warn" ? "STALE" : "LIVE"}
               </strong>
-              <span style={{ color: "var(--text-mute)", margin: "0 6px" }}>|</span>
+              <span className="tele-sep">|</span>
               L4-CODEC:{" "}
               <strong style={{ color: "var(--accent)" }}>
                 RWKV ({ratio}x)
@@ -410,30 +472,31 @@ export const HeaderBar: React.FC<Props> = ({
             </span>
           </div>
 
-          <div className="tele-row" style={{ justifyContent: "space-between" }}>
-            <span
-              className="pill info clickable"
+          <div className="tele-row">
+            <button
+              type="button"
+              className="pill info clickable tele-qth-pill"
               onClick={onOpenLocations}
               title="Click to switch or add any QTH / City / Maidenhead Grid / ICAO (L)"
             >
-              <MapPin size={11} />
-              QTH: {activeLocation.name} · {activeLocation.grid} ·{" "}
-              {fmtCoords(activeLocation.lat, activeLocation.lon)}
-              {activeLocation.icao ? ` · ${activeLocation.icao}` : ""}
-            </span>
+              <MapPin size={11} style={{ flexShrink: 0 }} />
+              <span className="tele-qth-text">
+                QTH: {activeLocation.name} · {activeLocation.grid} ·{" "}
+                {fmtCoords(activeLocation.lat, activeLocation.lon)}
+                {activeLocation.icao ? ` · ${activeLocation.icao}` : ""}
+              </span>
+            </button>
           </div>
         </div>
 
-        {/* Zone 3: Dual Clocks, Callsign, Freshness */}
+        {/* Zone 3: Dual Clocks, Callsign, Synoptic Model Tier */}
         <div className="tele-zone right">
-          <div className="tele-row">
+          <div className="tele-row right">
             <span className="clock-big">{utcStr}</span>
-            <span style={{ color: "var(--text-mute)" }}>|</span>
-            <span style={{ color: "var(--text-soft)", fontWeight: 600, fontSize: 12 }}>
-              {localStr}
-            </span>
+            <span className="tele-sep">|</span>
+            <span className="clock-local">{localStr}</span>
           </div>
-          <div className="tele-row">
+          <div className="tele-row right">
             {editingCall ? (
               <input
                 className="input-field"
@@ -452,29 +515,42 @@ export const HeaderBar: React.FC<Props> = ({
                 }}
               />
             ) : (
-              <span
+              <button
+                type="button"
                 className="pill clickable"
                 onClick={() => setEditingCall(true)}
                 title="Click to edit your operator callsign"
               >
                 CALL: <strong style={{ color: "var(--text-value)" }}>{config.callsign}</strong>
-              </span>
+              </button>
             )}
             <span className={`pill ${dashboard ? "ok" : "warn"}`}>
               {dashboard
-                ? `LIVE · ${dashboard.system?.latency_ms ?? "—"}ms`
+                ? `API · ${dashboard.system?.latency_ms ?? "—"}ms`
                 : "CONNECTING..."}
             </span>
           </div>
           <div className="tele-meta">
-            <span>MODEL:</span>{" "}
-            <strong className="tele-meta-val">
-              {formatModelLabel(config.forecast_model)}
-            </strong>{" "}
-            <span className="tele-meta-sep">·</span> <span>THEME:</span>{" "}
-            <strong className="tele-meta-val">
-              {activeTheme.name.toUpperCase()}
-            </strong>
+            <span
+              className={`pill tele-tier-pill ${isHrrrTier ? "ok" : "info"}`}
+              title={
+                dashboard?.synoptic?.hrrr_warming
+                  ? `Active synoptic tier: ${modelTier} (HRRR warming in background)`
+                  : `Active synoptic grid model tier: ${modelTier}`
+              }
+            >
+              {modelTier}
+            </span>
+            <span className="tele-meta-tail">
+              <span>NWP:</span>{" "}
+              <strong className="tele-meta-val">
+                {formatModelLabel(config.forecast_model)}
+              </strong>{" "}
+              <span className="tele-meta-sep">·</span>{" "}
+              <strong className="tele-meta-val">
+                {activeTheme.name.toUpperCase()}
+              </strong>
+            </span>
           </div>
         </div>
       </div>

@@ -25,6 +25,27 @@ import type {
   UnitSystem,
 } from "./types";
 
+type ToastTone = "ok" | "info" | "warn" | "err";
+
+interface ToastItem {
+  id: number;
+  message: string;
+  tone: ToastTone;
+}
+
+const UNIT_LABELS: Record<UnitSystem, string> = {
+  imperial: "Imperial (°F · kt · hPa)",
+  metric: "Metric (°C · km/h · hPa)",
+  aviation: "Aviation (°C · kt · inHg)",
+};
+
+const MODEL_LABELS: Record<string, string> = {
+  best_match: "Best Match",
+  gfs_seamless: "GFS",
+  ecmwf_ifs025: "ECMWF",
+  icon_seamless: "ICON",
+};
+
 function applyThemeCss(theme: ThemePack) {
   const root = document.documentElement;
   root.dataset.theme = theme.id;
@@ -66,6 +87,53 @@ export default function App() {
   const [showX6100, setShowX6100] = useState(false);
   const [inspect, setInspect] = useState<{ title: string; content: string } | null>(null);
 
+  // Toast notifications
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(0);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer != null) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback((message: string, tone: ToastTone = "info") => {
+    const id = ++toastIdRef.current;
+    setToasts((prev) => {
+      const next = [...prev, { id, message, tone }];
+      if (next.length > 3) {
+        for (const dropped of next.slice(0, next.length - 3)) {
+          const oldTimer = toastTimersRef.current.get(dropped.id);
+          if (oldTimer != null) {
+            window.clearTimeout(oldTimer);
+            toastTimersRef.current.delete(dropped.id);
+          }
+        }
+        return next.slice(-3);
+      }
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 2800);
+    toastTimersRef.current.set(id, timer);
+  }, []);
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
   const dashboardReqIdRef = useRef(0);
   const dashboardAbortRef = useRef<AbortController | null>(null);
   const locSelectReqIdRef = useRef(0);
@@ -74,38 +142,49 @@ export default function App() {
   const activeLocationRef = useRef<SavedLocation | null>(null);
   activeLocationRef.current = activeLocation;
 
-  const loadDashboard = useCallback(async (locationId?: string) => {
-    const reqId = ++dashboardReqIdRef.current;
-    dashboardAbortRef.current?.abort();
-    const controller = new AbortController();
-    dashboardAbortRef.current = controller;
+  const loadDashboard = useCallback(
+    async (locationId?: string, opts?: { notify?: boolean }) => {
+      const reqId = ++dashboardReqIdRef.current;
+      dashboardAbortRef.current?.abort();
+      const controller = new AbortController();
+      dashboardAbortRef.current = controller;
 
-    const targetLocId = locationId ?? activeLocationRef.current?.id;
-    setLoading(true);
-    try {
-      const qs = new URLSearchParams();
-      if (targetLocId) qs.set("location_id", targetLocId);
-      qs.set("include_synoptic", "true");
-      const resp = await fetch(`/api/dashboard?${qs.toString()}`, {
-        signal: controller.signal,
-      });
-      if (!resp.ok) {
-        const txt = await resp.text();
-        throw new Error(`${resp.status} ${resp.statusText}: ${txt}`);
+      const targetLocId = locationId ?? activeLocationRef.current?.id;
+      const startedAt = performance.now();
+      setLoading(true);
+      try {
+        const qs = new URLSearchParams();
+        if (targetLocId) qs.set("location_id", targetLocId);
+        qs.set("include_synoptic", "true");
+        const resp = await fetch(`/api/dashboard?${qs.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          const txt = await resp.text();
+          throw new Error(`${resp.status} ${resp.statusText}: ${txt}`);
+        }
+        const data = (await resp.json()) as DashboardPayload;
+        if (reqId !== dashboardReqIdRef.current) return;
+        setDashboard(data);
+        setError(null);
+        if (opts?.notify) {
+          const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
+          pushToast(`Feeds synced (${elapsedMs} ms)`, "ok");
+        }
+      } catch (e) {
+        if (reqId !== dashboardReqIdRef.current || isAbortError(e)) return;
+        setError(String(e));
+        if (opts?.notify) {
+          pushToast("Feed sync failed", "err");
+        }
+      } finally {
+        if (reqId === dashboardReqIdRef.current) {
+          setLoading(false);
+        }
       }
-      const data = (await resp.json()) as DashboardPayload;
-      if (reqId !== dashboardReqIdRef.current) return;
-      setDashboard(data);
-      setError(null);
-    } catch (e) {
-      if (reqId !== dashboardReqIdRef.current || isAbortError(e)) return;
-      setError(String(e));
-    } finally {
-      if (reqId === dashboardReqIdRef.current) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    [pushToast]
+  );
 
   useEffect(() => {
     return () => {
@@ -175,12 +254,14 @@ export default function App() {
         setConfig((prev) => (prev ? { ...prev, theme_id: res.config.theme_id } : res.config));
         setActiveTheme(res.active_theme);
         applyThemeCss(res.active_theme);
+        pushToast(`Theme: ${res.active_theme.name}`, "info");
       } catch (e) {
         if (reqId !== themeReqIdRef.current) return;
         setError(String(e));
+        pushToast("Theme switch failed", "err");
       }
     },
-    [themes]
+    [pushToast, themes]
   );
 
   const handleSelectUnits = async (units: UnitSystem) => {
@@ -188,8 +269,10 @@ export default function App() {
       setConfig((prev) => (prev ? { ...prev, units } : prev));
       const res = await api.patchConfig({ units });
       setConfig((prev) => (prev ? { ...prev, units: res.config.units } : res.config));
+      pushToast(`Units: ${UNIT_LABELS[res.config.units] ?? res.config.units}`, "info");
     } catch (e) {
       setError(String(e));
+      pushToast("Units update failed", "err");
     }
   };
 
@@ -202,11 +285,15 @@ export default function App() {
       setConfig((prev) =>
         prev ? { ...prev, forecast_model: res.config.forecast_model } : res.config
       );
+      const label =
+        MODEL_LABELS[res.config.forecast_model] ?? res.config.forecast_model.toUpperCase();
+      pushToast(`Forecast model → ${label}`, "info");
       const locId = activeLocationRef.current?.id;
       if (locId) await loadDashboard(locId);
     } catch (e) {
       if (reqId !== modelReqIdRef.current) return;
       setError(String(e));
+      pushToast("Forecast model switch failed", "err");
     }
   };
 
@@ -233,9 +320,11 @@ export default function App() {
       );
       setActiveLocation(res.active_location);
       activeLocationRef.current = res.active_location;
+      pushToast(`QTH → ${res.active_location.name} (${res.active_location.grid})`, "ok");
     } catch (e) {
       if (reqId !== locSelectReqIdRef.current) return;
       setError(String(e));
+      pushToast("Location switch failed", "err");
     }
     await dashPromise;
   };
@@ -270,14 +359,17 @@ export default function App() {
     try {
       const res = await api.patchConfig({ callsign });
       setConfig((prev) => (prev ? { ...prev, callsign: res.config.callsign } : res.config));
+      pushToast(`Callsign → ${res.config.callsign}`, "ok");
     } catch (e) {
       setError(String(e));
+      pushToast("Callsign update failed", "err");
     }
   };
 
   const handleSavePws = async (pws: Partial<PwsConfig>) => {
     const res = await api.patchConfig({ pws });
     setConfig((prev) => (prev ? { ...prev, pws: res.config.pws } : res.config));
+    pushToast(`PWS saved: ${res.config.pws.station_name || res.config.pws.mode}`, "ok");
     const locId = activeLocationRef.current?.id;
     if (locId) await loadDashboard(locId);
   };
@@ -321,7 +413,7 @@ export default function App() {
       } else if (k === "r") {
         e.preventDefault();
         const locId = activeLocationRef.current?.id;
-        if (locId) void loadDashboard(locId);
+        if (locId) void loadDashboard(locId, { notify: true });
       } else if (k === "l") {
         e.preventDefault();
         closeAllModals();
@@ -391,7 +483,7 @@ export default function App() {
         activeTheme={activeTheme}
         dashboard={dashboard}
         loading={loading}
-        onRefresh={() => loadDashboard(activeLocation.id)}
+        onRefresh={() => void loadDashboard(activeLocation.id, { notify: true })}
         onSelectTheme={handleSelectTheme}
         onSelectUnits={handleSelectUnits}
         onOpenLocations={() => setShowLocations(true)}
@@ -409,7 +501,7 @@ export default function App() {
           <div className="error-banner-actions">
             <button
               className="error-banner-btn"
-              onClick={() => void loadDashboard(activeLocation.id)}
+              onClick={() => void loadDashboard(activeLocation.id, { notify: true })}
               disabled={loading}
             >
               [RETRY]
@@ -499,19 +591,33 @@ export default function App() {
           onClose={() => setShowLocations(false)}
           onSelect={handleSelectLocation}
           onAdded={(nextCfg) => {
+            const prevIds = new Set(config.locations.map((l) => l.id));
+            const added = nextCfg.locations.find((l) => !prevIds.has(l.id));
             setConfig(nextCfg);
             const loc = nextCfg.locations.find((l) => l.id === nextCfg.active_location_id);
             if (loc) {
               setActiveLocation(loc);
-              loadDashboard(loc.id);
+              activeLocationRef.current = loc;
+              void loadDashboard(loc.id);
+            }
+            if (added) {
+              pushToast(`QTH added → ${added.name} (${added.grid})`, "ok");
+            } else if (loc) {
+              pushToast(`QTH → ${loc.name} (${loc.grid})`, "ok");
             }
           }}
           onDeleted={(nextCfg) => {
+            const nextIds = new Set(nextCfg.locations.map((l) => l.id));
+            const removed = config.locations.find((l) => !nextIds.has(l.id));
             setConfig(nextCfg);
             const loc = nextCfg.locations.find((l) => l.id === nextCfg.active_location_id);
             if (loc && loc.id !== activeLocation.id) {
               setActiveLocation(loc);
-              loadDashboard(loc.id);
+              activeLocationRef.current = loc;
+              void loadDashboard(loc.id);
+            }
+            if (removed) {
+              pushToast(`QTH removed: ${removed.name}`, "warn");
             }
           }}
         />
@@ -526,6 +632,11 @@ export default function App() {
           onSimulated={async () => {
             const b = await api.bootstrap();
             setConfig((prev) => (prev ? { ...prev, pws: b.config.pws } : b.config));
+            if (b.pws_latest && b.config.pws.enabled) {
+              pushToast(`PWS simulated: ${b.pws_latest.station_name}`, "ok");
+            } else {
+              pushToast("PWS reading cleared", "info");
+            }
             const locId = activeLocationRef.current?.id || activeLocation.id;
             await loadDashboard(locId);
           }}
@@ -558,6 +669,51 @@ export default function App() {
           content={inspect.content}
           onClose={() => setInspect(null)}
         />
+      )}
+
+      {toasts.length > 0 && (
+        <div className="toast-stack" role="status" aria-live="polite">
+          {toasts.map((t) => {
+            const toneColor =
+              t.tone === "ok"
+                ? "var(--ok)"
+                : t.tone === "warn"
+                ? "var(--warn)"
+                : t.tone === "err"
+                ? "var(--err)"
+                : "var(--accent)";
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className={`toast-item ${t.tone}`}
+                onClick={() => dismissToast(t.id)}
+                title="Click to dismiss"
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: "50%",
+                    background: toneColor,
+                    flexShrink: 0,
+                    boxShadow: `0 0 6px ${toneColor}`,
+                  }}
+                />
+                <span
+                  style={{
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {t.message}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       )}
     </div>
   );

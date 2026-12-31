@@ -2,17 +2,68 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Crosshair, Pause, Play, X } from "lucide-react";
 import type { HFStation, ThemePack } from "../types";
 
-interface Props {
+export interface Props {
   station: HFStation;
   theme: ThemePack;
   bwHz: number;
 }
 
-const MAX_HZ = 3200;
+const COMPACT_STORAGE_KEY = "hf_waterfall_compact";
+const SPAN_HZ = 3200; // -1600 Hz .. VFO-A (0) .. +1600 Hz
+const HALF_SPAN_HZ = SPAN_HZ / 2;
+const RULER_TICKS_HZ = [-1500, -1000, -500, 0, 500, 1000, 1500] as const;
 const DB_MIN = -120;
 const DB_MAX = -60;
 const GAIN_STEPS = [-6, 0, 6] as const;
 type GainDb = (typeof GAIN_STEPS)[number];
+
+function readInitialCompact(): boolean {
+  try {
+    const raw = window.localStorage.getItem(COMPACT_STORAGE_KEY);
+    return raw === "1" || raw === "true";
+  } catch {
+    return false;
+  }
+}
+
+function getSignalModeBadge(profile: HFStation["signal_profile"]): {
+  label: string;
+  desc: string;
+  tone: "info" | "ok" | "warn";
+} {
+  switch (profile) {
+    case "wefax":
+      return {
+        label: "WEFAX 120 LPM",
+        desc: "120 LPM Analog Gray-Level Facsimile (±400 Hz FSK centered on VFO-A)",
+        tone: "info",
+      };
+    case "fireball":
+      return {
+        label: "FIREBALL OFDM",
+        desc: "Multi-Carrier HF OFDM Telemetry (~2.2 kHz passband)",
+        tone: "ok",
+      };
+    case "rtty":
+      return {
+        label: "RTTY 50Bd",
+        desc: "50 Baud FSK Radioteletype (450 Hz shift centered on VFO-A)",
+        tone: "warn",
+      };
+    case "wwv":
+    default:
+      return {
+        label: "WWV TIME",
+        desc: "AM Time & Frequency Standard Carrier with ±1 kHz Tick Sidebands",
+        tone: "info",
+      };
+  }
+}
+
+function fmtOffsetHz(offsetHz: number): string {
+  const sign = offsetHz > 0 ? "+" : "";
+  return `${sign}${offsetHz} Hz`;
+}
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace("#", "").trim();
@@ -33,23 +84,61 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function buildWaterfallLut(stops: string[]): Uint8ClampedArray {
+/**
+ * Build a 256-entry RGB waterfall LUT from the active theme stops,
+ * with a gentle soft-knee luminance ceiling so bright cyan/white peaks
+ * complement the synoptic map instead of competing with it visually.
+ */
+function buildWaterfallLut(stops: string[], bgHex?: string): Uint8ClampedArray {
   const lut = new Uint8ClampedArray(256 * 3);
   const rgbs = (
-    stops.length >= 2 ? stops : ["#060912", "#1a87b8", "#f59e0b", "#ffffff"]
+    stops.length >= 2 ? stops : ["#060912", "#1a87b8", "#f59e0b", "#fff6cc"]
   ).map(hexToRgb);
+  const [bgR, bgG, bgB] = hexToRgb(bgHex || "#0b0e14");
+
   for (let i = 0; i < 256; i++) {
     const t = (i / 255) * (rgbs.length - 1);
     const lo = Math.floor(t);
     const hi = Math.min(rgbs.length - 1, lo + 1);
     const f = t - lo;
-    lut[i * 3] = Math.round(rgbs[lo][0] + (rgbs[hi][0] - rgbs[lo][0]) * f);
-    lut[i * 3 + 1] = Math.round(rgbs[lo][1] + (rgbs[hi][1] - rgbs[lo][1]) * f);
-    lut[i * 3 + 2] = Math.round(rgbs[lo][2] + (rgbs[hi][2] - rgbs[lo][2]) * f);
+    let r = rgbs[lo][0] + (rgbs[hi][0] - rgbs[lo][0]) * f;
+    let g = rgbs[lo][1] + (rgbs[hi][1] - rgbs[lo][1]) * f;
+    let b = rgbs[lo][2] + (rgbs[hi][2] - rgbs[lo][2]) * f;
+
+    // Slight blend near noise floor so low bins sit calmly in the panel base
+    if (i < 48) {
+      const floorBlend = (1 - i / 48) * 0.25;
+      r = r * (1 - floorBlend) + bgR * floorBlend;
+      g = g * (1 - floorBlend) + bgG * floorBlend;
+      b = b * (1 - floorBlend) + bgB * floorBlend;
+    }
+
+    // Soft-knee roll-off for harsh raw white / bright cyan ceilings
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const maxLuma = 196;
+    if (luma > 132) {
+      const excess = (luma - 132) / (255 - 132);
+      const targetLuma = 132 + (maxLuma - 132) * (1 - Math.exp(-excess * 1.9));
+      const scale = targetLuma / luma;
+      r *= scale;
+      g *= scale;
+      b *= scale;
+    }
+    // Calm electric cyan overshoot slightly without killing hue identity
+    if (g > 150 && b > 165 && r < 110) {
+      r = r + (g - r) * 0.08;
+      g *= 0.9;
+      b *= 0.9;
+    }
+
+    lut[i * 3] = Math.min(228, Math.max(0, Math.round(r)));
+    lut[i * 3 + 1] = Math.min(224, Math.max(0, Math.round(g)));
+    lut[i * 3 + 2] = Math.min(220, Math.max(0, Math.round(b)));
   }
   return lut;
 }
 
+/** Synthesize a single RF spectrum row centered on offset 0 Hz (VFO-A). */
 function synthRow(
   bins: number,
   tick: number,
@@ -58,46 +147,51 @@ function synthRow(
 ): Float32Array {
   const row = new Float32Array(bins);
   const t = tick * 0.08;
-  const qrnBurst = Math.sin(t * 1.7) > 0.95 ? 0.14 : 0;
+  const qrnBurst = Math.sin(t * 1.7) > 0.95 ? 0.12 : 0;
 
   for (let i = 0; i < bins; i++) {
-    const fHz = (i / bins) * MAX_HZ;
+    const offHz = (i / (bins - 1)) * SPAN_HZ - HALF_SPAN_HZ;
     let v =
-      0.16 +
-      Math.random() * 0.07 +
-      0.03 * Math.sin(t * 0.4 + i * 0.06) +
+      0.15 +
+      Math.random() * 0.065 +
+      0.025 * Math.sin(t * 0.4 + i * 0.06) +
       qrnBurst * Math.random();
 
     if (profile === "wefax") {
-      // WEFAX 1900 Hz center ±400 Hz analog gray-level FSK modulation
-      const tone = 1900 + 380 * Math.sin(t * 2.2 + Math.sin(t * 0.45) * 3.4);
-      const d = Math.abs(fHz - tone);
-      if (d < 110) v += 0.76 * Math.exp(-(d * d) / 1600);
-      v += 0.24 * Math.exp(-Math.pow((fHz - 1500) / 65, 2));
-      v += 0.24 * Math.exp(-Math.pow((fHz - 2300) / 65, 2));
+      // WEFAX ±400 Hz analog gray-level FSK modulation centered on VFO-A
+      const tone = 380 * Math.sin(t * 2.2 + Math.sin(t * 0.45) * 3.4);
+      const d = Math.abs(offHz - tone);
+      if (d < 110) v += 0.68 * Math.exp(-(d * d) / 1600);
+      v += 0.22 * Math.exp(-Math.pow((offHz + 400) / 60, 2));
+      v += 0.22 * Math.exp(-Math.pow((offHz - 400) / 60, 2));
     } else if (profile === "rtty") {
+      // 450 Hz shift FSK centered symmetrically at ±225 Hz
       const markOn = Math.sin(t * 5.6 + Math.cos(t * 2.3) * 4) > 0;
-      const mAmp = markOn ? 0.82 : 0.28;
-      const sAmp = markOn ? 0.28 : 0.82;
-      v += mAmp * Math.exp(-Math.pow((fHz - 1275) / 42, 2));
-      v += sAmp * Math.exp(-Math.pow((fHz - 1725) / 42, 2));
+      const mAmp = markOn ? 0.72 : 0.25;
+      const sAmp = markOn ? 0.25 : 0.72;
+      v += mAmp * Math.exp(-Math.pow((offHz + 225) / 42, 2));
+      v += sAmp * Math.exp(-Math.pow((offHz - 225) / 42, 2));
     } else if (profile === "fireball") {
-      if (fHz > 340 && fHz < 2680) {
-        v += 0.56 + 0.13 * Math.sin(fHz * 0.014 + t) + Math.random() * 0.11;
+      // ~2.2 kHz OFDM ensemble centered on VFO-A with pilot carriers
+      if (offHz > -1120 && offHz < 1120) {
+        v += 0.5 + 0.11 * Math.sin(offHz * 0.014 + t) + Math.random() * 0.09;
       }
-      for (const pHz of [600, 1200, 1800, 2400]) {
-        v += 0.24 * Math.exp(-Math.pow((fHz - pHz) / 26, 2));
+      for (const pHz of [-900, -300, 300, 900]) {
+        v += 0.22 * Math.exp(-Math.pow((offHz - pHz) / 26, 2));
       }
     } else {
-      v += 0.84 * Math.exp(-Math.pow((fHz - 1500) / 34, 2));
-      const tickPulse = tick % 30 < 3 ? 0.58 : 0.08;
-      v += tickPulse * Math.exp(-Math.pow((fHz - 1000) / 26, 2));
-      v += tickPulse * Math.exp(-Math.pow((fHz - 2000) / 26, 2));
+      // WWV carrier at 0 Hz (VFO-A) + symmetric ±1000 Hz / ±500 Hz AM sideband ticks
+      v += 0.72 * Math.exp(-Math.pow(offHz / 34, 2));
+      const tickPulse = tick % 30 < 3 ? 0.52 : 0.07;
+      v += tickPulse * Math.exp(-Math.pow((offHz + 1000) / 28, 2));
+      v += tickPulse * Math.exp(-Math.pow((offHz - 1000) / 28, 2));
+      v += tickPulse * 0.4 * Math.exp(-Math.pow((offHz + 500) / 24, 2));
+      v += tickPulse * 0.4 * Math.exp(-Math.pow((offHz - 500) / 24, 2));
     }
 
-    // Weak adjacent channel carrier
-    v += 0.3 * Math.exp(-Math.pow((fHz - 2940) / 36, 2));
-    v = Math.max(0, Math.min(1, v));
+    // Weak adjacent channel carrier near +1.34 kHz
+    v += 0.26 * Math.exp(-Math.pow((offHz - 1340) / 34, 2));
+    v = Math.max(0, Math.min(0.92, v));
     smooth[i] = smooth[i] * 0.55 + v * 0.45;
     row[i] = smooth[i];
   }
@@ -107,17 +201,42 @@ function synthRow(
 export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
   const specRef = useRef<HTMLCanvasElement | null>(null);
   const wfRef = useRef<HTMLCanvasElement | null>(null);
+  const sparkRef = useRef<HTMLCanvasElement | null>(null);
 
+  const [compact, setCompact] = useState<boolean>(readInitialCompact);
   const [paused, setPaused] = useState(false);
   const [speed, setSpeed] = useState<1 | 2>(1);
   const [gainDb, setGainDb] = useState<GainDb>(0);
-  const [hoverHz, setHoverHz] = useState<number | null>(null);
+  const [hoverOffsetHz, setHoverOffsetHz] = useState<number | null>(null);
   const [hoverDbm, setHoverDbm] = useState<number | null>(null);
-  const [notchHz, setNotchHz] = useState<number | null>(null);
+  const [notchOffsetHz, setNotchOffsetHz] = useState<number | null>(null);
 
-  const lut = useMemo(() => buildWaterfallLut(theme.waterfall), [theme.waterfall]);
+  const lut = useMemo(
+    () => buildWaterfallLut(theme.waterfall, theme.css["--bg"]),
+    [theme.waterfall, theme.css]
+  );
+  const modeBadge = useMemo(
+    () => getSignalModeBadge(station.signal_profile),
+    [station.signal_profile]
+  );
 
-  // Persistent refs so toggling Speed/Gain/Pause/Theme/BW never wipes history
+  // Persist compact mode & expose attribute so toast stack tracks dock height cleanly
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COMPACT_STORAGE_KEY, compact ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+    document.documentElement.dataset.waterfall = compact ? "compact" : "expanded";
+    return () => {
+      if (document.documentElement.dataset.waterfall) {
+        delete document.documentElement.dataset.waterfall;
+      }
+    };
+  }, [compact]);
+
+  // Persistent refs so toggling Compact/Speed/Gain/Pause/Theme/BW never wipes history
+  const compactRef = useRef(compact);
   const pausedRef = useRef(paused);
   const speedRef = useRef(speed);
   const gainRef = useRef(gainDb);
@@ -125,14 +244,16 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
   const themeRef = useRef(theme);
   const lutRef = useRef(lut);
   const profileRef = useRef(station.signal_profile);
+  const notchRef = useRef(notchOffsetHz);
 
   const bins = 480;
-  const wfRows = 54;
-  const smoothRef = useRef<Float32Array>(new Float32Array(bins).fill(0.16));
-  const peakRef = useRef<Float32Array>(new Float32Array(bins).fill(0.16));
+  const wfRows = 48;
+  const smoothRef = useRef<Float32Array>(new Float32Array(bins).fill(0.15));
+  const peakRef = useRef<Float32Array>(new Float32Array(bins).fill(0.15));
   const histRef = useRef<Float32Array>(new Float32Array(bins * wfRows));
-  const lastRowRef = useRef<Float32Array>(new Float32Array(bins).fill(0.16));
+  const lastRowRef = useRef<Float32Array>(new Float32Array(bins).fill(0.15));
   const tickRef = useRef(0);
+  const seededProfileRef = useRef<string | null>(null);
   const imgDataRef = useRef<ImageData | null>(null);
   const paintFnRef = useRef<(() => void) | null>(null);
   const paintCacheRef = useRef<{
@@ -150,6 +271,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
     dbLabelWidths: number[];
   } | null>(null);
 
+  compactRef.current = compact;
   pausedRef.current = paused;
   speedRef.current = speed;
   gainRef.current = gainDb;
@@ -157,37 +279,18 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
   themeRef.current = theme;
   lutRef.current = lut;
   profileRef.current = station.signal_profile;
+  notchRef.current = notchOffsetHz;
 
   // Clear tracking notch when switching stations
   useEffect(() => {
-    setNotchHz(null);
+    setNotchOffsetHz(null);
   }, [station.id]);
 
-  // Main waterfall/spectrum render engine (re-seeds only when signal profile changes)
+  // Main render engine: only re-seeds history when signal profile changes
   useEffect(() => {
-    const spec = specRef.current;
-    const wf = wfRef.current;
-    if (!spec || !wf) return;
-
-    const sCtx = spec.getContext("2d");
-    const wCtx = wf.getContext("2d");
-    if (!sCtx || !wCtx) return;
-
-    paintCacheRef.current = null;
-    wf.width = bins;
-    wf.height = wfRows;
-
     const smooth = smoothRef.current;
     const peak = peakRef.current;
     const hist = histRef.current;
-    smooth.fill(0.16);
-    peak.fill(0.16);
-    hist.fill(0.16);
-    tickRef.current = 0;
-
-    if (!imgDataRef.current || imgDataRef.current.width !== bins || imgDataRef.current.height !== wfRows) {
-      imgDataRef.current = wCtx.createImageData(bins, wfRows);
-    }
 
     const pushRow = (row: Float32Array) => {
       hist.copyWithin(bins, 0, hist.length - bins);
@@ -198,22 +301,114 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       }
     };
 
-    // Pre-seed full waterfall history immediately so Frame 1 is rich and alive
-    for (let r = 0; r < wfRows; r++) {
-      tickRef.current += 1;
-      const row = synthRow(bins, tickRef.current, profileRef.current, smooth);
-      pushRow(row);
+    if (seededProfileRef.current !== station.signal_profile) {
+      seededProfileRef.current = station.signal_profile;
+      smooth.fill(0.15);
+      peak.fill(0.15);
+      hist.fill(0.15);
+      tickRef.current = 0;
+      for (let r = 0; r < wfRows; r++) {
+        tickRef.current += 1;
+        pushRow(synthRow(bins, tickRef.current, profileRef.current, smooth));
+      }
     }
 
     const dbRefs = [
       { label: "-60", y: 5, textY: 9 },
-      { label: "-90", y: 19, textY: 22 },
-      { label: "-120 dBm", y: 34, textY: 35 },
+      { label: "-90", y: 17, textY: 20 },
+      { label: "-120 dBm", y: 29, textY: 30 },
     ];
 
-    const paint = () => {
+    const paintCompact = () => {
+      const spark = sparkRef.current;
+      if (!spark) return;
+      const ctx = spark.getContext("2d");
+      if (!ctx) return;
+
+      const w = 156;
+      const h = 18;
+      if (spark.width !== w || spark.height !== h) {
+        spark.width = w;
+        spark.height = h;
+      }
+
+      const activeTheme = themeRef.current;
+      const traceColor =
+        activeTheme.css["--accent"] || activeTheme.css["--warn"] || "#58a6ff";
+      const bgColor = activeTheme.css["--bg"] || "#0b0e14";
+      const vfoLine = activeTheme.css["--vfo-line"] || "#f59e0b";
+      const gainShift = gainRef.current / 50;
+
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(0, 0, w, h);
+
+      // Faint passband window around VFO-A center
+      const halfBw = Math.min(HALF_SPAN_HZ, Math.max(100, bwRef.current / 2));
+      const pbL = ((HALF_SPAN_HZ - halfBw) / SPAN_HZ) * w;
+      const pbR = ((HALF_SPAN_HZ + halfBw) / SPAN_HZ) * w;
+      ctx.fillStyle = hexToRgba(traceColor, 0.11);
+      ctx.fillRect(pbL, 0, pbR - pbL, h);
+
+      // VFO-A center tick
+      ctx.strokeStyle = hexToRgba(vfoLine, 0.45);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 0);
+      ctx.lineTo(w / 2, h);
+      ctx.stroke();
+
+      // Miniature live spectrum sparkline
+      const row = lastRowRef.current;
+      ctx.beginPath();
+      for (let x = 0; x < w; x++) {
+        const bi = Math.min(bins - 1, Math.round((x / (w - 1)) * (bins - 1)));
+        const v = Math.max(0, Math.min(0.95, row[bi] + gainShift));
+        const y = h - 1 - v * (h - 3);
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = hexToRgba(traceColor, 0.85);
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.fillStyle = hexToRgba(traceColor, 0.18);
+      ctx.fill();
+
+      // Active lock-offset marker
+      const lockOff = notchRef.current;
+      if (lockOff != null) {
+        const lx = ((lockOff + HALF_SPAN_HZ) / SPAN_HZ) * w;
+        ctx.fillStyle = "#f59e0b";
+        ctx.fillRect(lx - 1, 0, 2, h);
+      }
+    };
+
+    const paintExpanded = () => {
+      const spec = specRef.current;
+      const wf = wfRef.current;
+      if (!spec || !wf) return;
+
+      const sCtx = spec.getContext("2d");
+      const wCtx = wf.getContext("2d");
+      if (!sCtx || !wCtx) return;
+
+      if (wf.width !== bins || wf.height !== wfRows) {
+        wf.width = bins;
+        wf.height = wfRows;
+      }
+      if (
+        !imgDataRef.current ||
+        imgDataRef.current.width !== bins ||
+        imgDataRef.current.height !== wfRows
+      ) {
+        imgDataRef.current = wCtx.createImageData(bins, wfRows);
+      }
+
       const sW = Math.max(300, spec.clientWidth || 1200);
-      const sH = 38;
+      const sH = Math.max(28, spec.clientHeight || 34);
       if (spec.width !== sW || spec.height !== sH) {
         spec.width = sW;
         spec.height = sH;
@@ -221,14 +416,13 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
 
       const activeTheme = themeRef.current;
       const activeLut = lutRef.current;
-      const gainShift = gainRef.current / 50; // ±0.12 for ±6 dB on 50-60 dB display span
+      const gainShift = gainRef.current / 50;
       const activeBw = bwRef.current;
 
-      // Harmonize spectrum trace with active OpenX6X00 theme (avoid purple --accent-soft on warm themes)
       const traceColor =
-        activeTheme.css["--accent"] || activeTheme.css["--warn"] || "#38bdf8";
+        activeTheme.css["--accent"] || activeTheme.css["--warn"] || "#58a6ff";
       const bgColor = activeTheme.css["--bg"] || "#0b0e14";
-      const muteColor = activeTheme.css["--text-mute"] || "#6b7888";
+      const muteColor = activeTheme.css["--text-dim"] || "#8c9aab";
       const softColor = activeTheme.css["--text-soft"] || "#9aa8b8";
       const vfoLine = activeTheme.css["--vfo-line"] || "#f59e0b";
 
@@ -236,8 +430,8 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       let cache = paintCacheRef.current;
       if (!cache || cache.ctx !== sCtx || cache.key !== cacheKey) {
         const fillGrad = sCtx.createLinearGradient(0, 0, 0, sH);
-        fillGrad.addColorStop(0, hexToRgba(traceColor, 0.28));
-        fillGrad.addColorStop(1, hexToRgba(traceColor, 0.03));
+        fillGrad.addColorStop(0, hexToRgba(traceColor, 0.21));
+        fillGrad.addColorStop(1, hexToRgba(traceColor, 0.02));
         sCtx.font = '600 8px "JetBrains Mono", monospace';
         const dbLabelWidths = dbRefs.map((ref) => sCtx.measureText(ref.label).width);
         cache = {
@@ -248,9 +442,9 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
           muteColor,
           softColor,
           vfoLine,
-          passbandFill: hexToRgba(traceColor, 0.09),
-          peakStroke: hexToRgba(traceColor, 0.32),
-          labelBg: hexToRgba(bgColor, 0.72),
+          passbandFill: hexToRgba(traceColor, 0.085),
+          peakStroke: hexToRgba(traceColor, 0.26),
+          labelBg: hexToRgba(bgColor, 0.78),
           fillGrad,
           dbLabelWidths,
         };
@@ -260,28 +454,43 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       sCtx.fillStyle = cache.bgColor;
       sCtx.fillRect(0, 0, sW, sH);
 
-      // Passband filter shading (300 .. 300+bwHz), synced to active theme
-      const pbStart = (300 / MAX_HZ) * sW;
-      const pbEnd = Math.max(
-        pbStart,
-        (Math.min(MAX_HZ, Math.max(300, 300 + activeBw)) / MAX_HZ) * sW
-      );
+      // Symmetric passband filter shading & top bracket matching bwHz centered on VFO-A
+      const halfBw = Math.min(HALF_SPAN_HZ, Math.max(100, activeBw / 2));
+      const pbStart = ((HALF_SPAN_HZ - halfBw) / SPAN_HZ) * sW;
+      const pbEnd = ((HALF_SPAN_HZ + halfBw) / SPAN_HZ) * sW;
+
       sCtx.fillStyle = cache.passbandFill;
       sCtx.fillRect(pbStart, 0, pbEnd - pbStart, sH);
-      sCtx.strokeStyle = cache.vfoLine;
-      sCtx.globalAlpha = 0.45;
+
+      // Dashed vertical passband walls
+      sCtx.save();
+      sCtx.setLineDash([2, 3]);
+      sCtx.strokeStyle = hexToRgba(cache.vfoLine, 0.48);
+      sCtx.lineWidth = 1;
       sCtx.beginPath();
-      sCtx.moveTo(pbStart, 0);
+      sCtx.moveTo(pbStart, 2);
       sCtx.lineTo(pbStart, sH);
-      sCtx.moveTo(pbEnd, 0);
+      sCtx.moveTo(pbEnd, 2);
       sCtx.lineTo(pbEnd, sH);
       sCtx.stroke();
-      sCtx.globalAlpha = 1;
+      sCtx.restore();
+
+      // Crisp passband filter bracket [───────] at top edge
+      sCtx.save();
+      sCtx.strokeStyle = hexToRgba(cache.vfoLine, 0.85);
+      sCtx.lineWidth = 1.5;
+      sCtx.beginPath();
+      sCtx.moveTo(pbStart, 7);
+      sCtx.lineTo(pbStart, 2);
+      sCtx.lineTo(pbEnd, 2);
+      sCtx.lineTo(pbEnd, 7);
+      sCtx.stroke();
+      sCtx.restore();
 
       // Horizontal dB reference lines (-60 / -90 / -120 dBm)
       sCtx.save();
       sCtx.setLineDash([2, 4]);
-      sCtx.strokeStyle = "rgba(255,255,255,0.08)";
+      sCtx.strokeStyle = "rgba(255,255,255,0.065)";
       for (const ref of dbRefs) {
         sCtx.beginPath();
         sCtx.moveTo(0, ref.y);
@@ -290,17 +499,26 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       }
       sCtx.restore();
 
-      // Vertical graticule + frequency labels
-      sCtx.strokeStyle = "rgba(255,255,255,0.07)";
-      sCtx.fillStyle = cache.muteColor;
-      sCtx.font = '600 9px "JetBrains Mono", monospace';
-      for (const hz of [500, 1000, 1500, 2000, 2500, 3000]) {
-        const gx = (hz / MAX_HZ) * sW;
-        sCtx.beginPath();
-        sCtx.moveTo(gx, 0);
-        sCtx.lineTo(gx, sH);
-        sCtx.stroke();
-        sCtx.fillText(`${(hz / 1000).toFixed(1)}k`, gx + 3, 10);
+      // Vertical RF offset graticule aligned to -1.5 .. 0 (VFO-A) .. +1.5 kHz
+      for (const offHz of RULER_TICKS_HZ) {
+        const gx = ((offHz + HALF_SPAN_HZ) / SPAN_HZ) * sW;
+        if (offHz === 0) {
+          sCtx.save();
+          sCtx.setLineDash([2, 2]);
+          sCtx.strokeStyle = hexToRgba(cache.vfoLine, 0.65);
+          sCtx.lineWidth = 1;
+          sCtx.beginPath();
+          sCtx.moveTo(gx, 0);
+          sCtx.lineTo(gx, sH);
+          sCtx.stroke();
+          sCtx.restore();
+        } else {
+          sCtx.strokeStyle = "rgba(255,255,255,0.065)";
+          sCtx.beginPath();
+          sCtx.moveTo(gx, 0);
+          sCtx.lineTo(gx, sH);
+          sCtx.stroke();
+        }
       }
 
       const row = lastRowRef.current;
@@ -308,7 +526,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       // Subtle peak-hold trace
       sCtx.beginPath();
       for (let i = 0; i < bins; i++) {
-        const pv = Math.max(0, Math.min(1, peak[i] + gainShift));
+        const pv = Math.max(0, Math.min(0.96, peak[i] + gainShift));
         const x = (i / (bins - 1)) * sW;
         const y = sH - pv * (sH - 6) - 2;
         if (i === 0) sCtx.moveTo(x, y);
@@ -318,17 +536,17 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       sCtx.lineWidth = 1;
       sCtx.stroke();
 
-      // Live spectrum curve + theme-synced translucent vertical gradient fill
+      // Live spectrum curve + calmer translucent vertical gradient fill
       sCtx.beginPath();
       for (let i = 0; i < bins; i++) {
-        const v = Math.max(0, Math.min(1, row[i] + gainShift));
+        const v = Math.max(0, Math.min(0.96, row[i] + gainShift));
         const x = (i / (bins - 1)) * sW;
         const y = sH - v * (sH - 6) - 2;
         if (i === 0) sCtx.moveTo(x, y);
         else sCtx.lineTo(x, y);
       }
-      sCtx.strokeStyle = cache.traceColor;
-      sCtx.lineWidth = 1.6;
+      sCtx.strokeStyle = hexToRgba(cache.traceColor, 0.88);
+      sCtx.lineWidth = 1.35;
       sCtx.stroke();
 
       sCtx.lineTo(sW, sH);
@@ -337,7 +555,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       sCtx.fillStyle = cache.fillGrad;
       sCtx.fill();
 
-      // Subtle dB scale labels on left edge (drawn above trace with dark halo for legibility)
+      // Subtle dB scale labels on left edge
       sCtx.font = '600 8px "JetBrains Mono", monospace';
       for (let idx = 0; idx < dbRefs.length; idx++) {
         const ref = dbRefs[idx];
@@ -345,17 +563,17 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
         sCtx.fillStyle = cache.labelBg;
         sCtx.fillRect(2, ref.textY - 7, tw + 4, 9);
         sCtx.fillStyle = cache.softColor;
-        sCtx.globalAlpha = 0.85;
+        sCtx.globalAlpha = 0.88;
         sCtx.fillText(ref.label, 4, ref.textY);
       }
       sCtx.globalAlpha = 1;
 
-      // Render waterfall buffer with current LUT + Gain offset
-      const imgData = imgDataRef.current!;
+      // Render calm waterfall buffer
+      const imgData = imgDataRef.current;
       const pix = imgData.data;
       const total = bins * wfRows;
       for (let p = 0; p < total; p++) {
-        const v = Math.max(0, Math.min(1, hist[p] + gainShift));
+        const v = Math.max(0, Math.min(0.96, hist[p] + gainShift));
         const idx = Math.min(255, Math.max(0, Math.floor(v * 255))) * 3;
         const off = p * 4;
         pix[off] = activeLut[idx];
@@ -366,6 +584,14 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       wCtx.putImageData(imgData, 0, 0);
     };
 
+    const paint = () => {
+      if (compactRef.current) {
+        paintCompact();
+      } else {
+        paintExpanded();
+      }
+    };
+
     paintFnRef.current = paint;
     paint();
 
@@ -374,8 +600,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       const steps = speedRef.current;
       for (let s = 0; s < steps; s++) {
         tickRef.current += 1;
-        const row = synthRow(bins, tickRef.current, profileRef.current, smooth);
-        pushRow(row);
+        pushRow(synthRow(bins, tickRef.current, profileRef.current, smooth));
       }
       paint();
     };
@@ -406,7 +631,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
             if (!document.hidden) paint();
           })
         : null;
-    ro?.observe(spec);
+    if (specRef.current) ro?.observe(specRef.current);
 
     document.addEventListener("visibilitychange", onVisibilityChange);
     startTimer();
@@ -418,132 +643,170 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
       paintFnRef.current = null;
       paintCacheRef.current = null;
     };
-  }, [station.signal_profile]);
+  }, [station.signal_profile, compact]);
 
-  // Repaint immediately when theme, bw, or gain change (even while paused)
+  // Repaint immediately when theme, bw, gain, or lock offset change
   useEffect(() => {
     paintFnRef.current?.();
-  }, [theme, lut, bwHz, gainDb]);
+  }, [theme, lut, bwHz, gainDb, notchOffsetHz]);
 
-  const hzFromEvent = (e: React.MouseEvent<HTMLDivElement>) => {
+  const offsetFromEvent = (e: React.MouseEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     if (r.width <= 0) return 0;
     const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-    return Math.max(0, Math.min(MAX_HZ, Math.round(frac * MAX_HZ)));
+    return Math.round(frac * SPAN_HZ - HALF_SPAN_HZ);
   };
 
   const handleMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const hz = hzFromEvent(e);
-    setHoverHz(hz);
-    const binIdx = Math.min(bins - 1, Math.max(0, Math.round((hz / MAX_HZ) * (bins - 1))));
+    const offHz = offsetFromEvent(e);
+    setHoverOffsetHz(offHz);
+    const binIdx = Math.min(
+      bins - 1,
+      Math.max(0, Math.round(((offHz + HALF_SPAN_HZ) / SPAN_HZ) * (bins - 1)))
+    );
     const norm = Math.max(0, Math.min(1, lastRowRef.current[binIdx] + gainDb / 50));
     setHoverDbm(Math.round(DB_MIN + norm * (DB_MAX - DB_MIN)));
   };
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    const hz = hzFromEvent(e);
-    // Clicking again near the active notch clears it; clicking elsewhere locks/moves it
-    if (notchHz !== null && Math.abs(notchHz - hz) <= 75) {
-      setNotchHz(null);
+    const offHz = offsetFromEvent(e);
+    if (notchOffsetHz !== null && Math.abs(notchOffsetHz - offHz) <= 75) {
+      setNotchOffsetHz(null);
     } else {
-      setNotchHz(hz);
+      setNotchOffsetHz(offHz);
     }
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    setNotchHz(null);
+    setNotchOffsetHz(null);
   };
 
   const hoverPct =
-    hoverHz != null ? Math.max(0, Math.min(100, (hoverHz / MAX_HZ) * 100)) : null;
+    hoverOffsetHz != null
+      ? Math.max(0, Math.min(100, ((hoverOffsetHz + HALF_SPAN_HZ) / SPAN_HZ) * 100))
+      : null;
   const notchPct =
-    notchHz != null ? Math.max(0, Math.min(100, (notchHz / MAX_HZ) * 100)) : null;
+    notchOffsetHz != null
+      ? Math.max(0, Math.min(100, ((notchOffsetHz + HALF_SPAN_HZ) / SPAN_HZ) * 100))
+      : null;
+
+  const vfoMhzShort = (station.freq_hz / 1e6).toFixed(4);
+
+  if (compact) {
+    return (
+      <div className="waterfall-dock compact">
+        <div className="wf-compact-row">
+          <div className="wf-head-left">
+            <span className={`pill wf-mode-badge ${modeBadge.tone}`} title={modeBadge.desc}>
+              {modeBadge.label}
+            </span>
+            <strong className="wf-station-name">
+              {station.name.toUpperCase()} · {vfoMhzShort} MHz
+            </strong>
+            <canvas
+              ref={sparkRef}
+              className="wf-sparkline"
+              width={156}
+              height={18}
+              aria-label="Live HF activity sparkline"
+            />
+            {notchOffsetHz != null ? (
+              <button
+                type="button"
+                className="bracket-btn wf-notch-btn"
+                onClick={() => setNotchOffsetHz(null)}
+                title="Click to clear tracking lock"
+              >
+                <Crosshair size={9} />
+                LOCK {fmtOffsetHz(notchOffsetHz)}
+                <X size={9} />
+              </button>
+            ) : (
+              <span className="wf-meta-text">
+                LOCK: <strong style={{ color: "var(--text-soft)" }}>VFO-A (0 Hz)</strong>
+              </span>
+            )}
+          </div>
+
+          <div className="wf-head-right">
+            <span className="wf-meta-text wf-hide-narrow">
+              BW {(bwHz / 1000).toFixed(1)} kHz
+            </span>
+            <span
+              className="wf-sim-tag wf-hide-narrow"
+              title="Phase 2: rigctld / soundcard RF"
+            >
+              SIM RF
+            </span>
+            <button
+              type="button"
+              className="bracket-btn wf-ctrl-btn"
+              onClick={() => setPaused((p) => !p)}
+            >
+              {paused ? <Play size={9} /> : <Pause size={9} />}
+              {paused ? "RESUME" : "HOLD"}
+            </button>
+            <button
+              type="button"
+              className="bracket-btn wf-ctrl-btn wf-toggle-btn"
+              onClick={() => setCompact(false)}
+              title="Expand full HF spectrum and waterfall"
+              aria-expanded={false}
+            >
+              [▲ EXPAND]
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="waterfall-dock">
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          padding: "2px 10px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 10,
-          color: "var(--text-dim)",
-          height: 21,
-          flexShrink: 0,
-          gap: 8,
-          overflow: "hidden",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            minWidth: 0,
-            overflow: "hidden",
-            whiteSpace: "nowrap",
-          }}
-        >
-          <strong style={{ color: "var(--text-head)" }}>
-            WF — {station.name.toUpperCase()} ({station.service})
-          </strong>
-          <span>
-            PB: 300–{300 + bwHz} Hz ({station.mode})
+      <div className="wf-header-bar">
+        <div className="wf-head-left">
+          <span className={`pill wf-mode-badge ${modeBadge.tone}`} title={modeBadge.desc}>
+            {modeBadge.label}
           </span>
-          {notchHz != null && (
+          <strong className="wf-station-name">
+            {station.name.toUpperCase()} ({station.service})
+          </strong>
+          <span className="wf-meta-text wf-hide-narrow">
+            BW {(bwHz / 1000).toFixed(1)} kHz ({station.mode})
+          </span>
+          {notchOffsetHz != null && (
             <button
-              className="bracket-btn"
-              onClick={() => setNotchHz(null)}
+              type="button"
+              className="bracket-btn wf-notch-btn"
+              onClick={() => setNotchOffsetHz(null)}
               title="Click to clear tracking notch (or right-click waterfall)"
-              style={{
-                padding: "0px 5px",
-                fontSize: 9.5,
-                lineHeight: "15px",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 3,
-                flexShrink: 0,
-                color: "#fbbf24",
-                borderColor: "rgba(245, 158, 11, 0.7)",
-                background: "rgba(245, 158, 11, 0.14)",
-                fontWeight: 700,
-              }}
             >
               <Crosshair size={9} />
-              NOTCH: {notchHz} Hz · {((station.freq_hz + notchHz) / 1e6).toFixed(6)} MHz
+              LOCK {fmtOffsetHz(notchOffsetHz)} ·{" "}
+              {((station.freq_hz + notchOffsetHz) / 1e6).toFixed(6)} MHz
               <X size={9} />
             </button>
           )}
-          {hoverHz != null && (
-            <span style={{ color: "var(--accent)", fontWeight: 700 }}>
-              {hoverHz} Hz
+          {hoverOffsetHz != null && (
+            <span className="wf-hover-readout">
+              {fmtOffsetHz(hoverOffsetHz)}
               {hoverDbm != null ? ` (${hoverDbm} dBm)` : ""} ·{" "}
-              {((station.freq_hz + hoverHz) / 1e6).toFixed(6)} MHz
+              {((station.freq_hz + hoverOffsetHz) / 1e6).toFixed(6)} MHz
             </span>
           )}
         </div>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            flexShrink: 0,
-            whiteSpace: "nowrap",
-          }}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-            <span style={{ color: "var(--text-mute)", fontSize: 9, marginRight: 2 }}>SPD</span>
+        <div className="wf-head-right">
+          <span className="wf-ctrl-group">
+            <span className="wf-ctrl-lbl">SPD</span>
             {([1, 2] as const).map((s) => (
               <button
+                type="button"
                 key={s}
-                className={`bracket-btn ${speed === s ? "active" : ""}`}
-                style={{ padding: "0px 4px", fontSize: 9.5, lineHeight: "15px" }}
+                className={`bracket-btn wf-mini-btn ${speed === s ? "active" : ""}`}
                 onClick={() => setSpeed(s)}
                 title={`Waterfall scroll speed ${s}x`}
               >
@@ -552,137 +815,99 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz }) => {
             ))}
           </span>
 
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-            <span style={{ color: "var(--text-mute)", fontSize: 9, marginRight: 2 }}>GAIN</span>
+          <span className="wf-ctrl-group">
+            <span className="wf-ctrl-lbl">GAIN</span>
             {GAIN_STEPS.map((g) => (
               <button
+                type="button"
                 key={g}
-                className={`bracket-btn ${gainDb === g ? "active" : ""}`}
-                style={{ padding: "0px 4px", fontSize: 9.5, lineHeight: "15px" }}
+                className={`bracket-btn wf-mini-btn ${gainDb === g ? "active" : ""}`}
                 onClick={() => setGainDb(g)}
                 title={`Display gain ${g > 0 ? `+${g}` : g} dB`}
               >
                 {g > 0 ? `+${g}` : g}
               </button>
             ))}
-            <span style={{ color: "var(--text-mute)", fontSize: 9, marginLeft: 1 }}>dB</span>
+            <span className="wf-ctrl-lbl">dB</span>
           </span>
 
-          <span style={{ color: "var(--warn)", fontSize: 9.5 }} title="Phase 2: rigctld / soundcard RF">
+          <span className="wf-sim-tag" title="Phase 2: rigctld / soundcard RF">
             SIM RF
           </span>
 
           <button
-            className="bracket-btn"
-            style={{
-              padding: "0px 6px",
-              fontSize: 9.5,
-              lineHeight: "15px",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 3,
-            }}
+            type="button"
+            className="bracket-btn wf-ctrl-btn"
             onClick={() => setPaused((p) => !p)}
           >
             {paused ? <Play size={9} /> : <Pause size={9} />}
             {paused ? "RESUME" : "HOLD"}
           </button>
+
+          <button
+            type="button"
+            className="bracket-btn wf-ctrl-btn wf-toggle-btn"
+            onClick={() => setCompact(true)}
+            title="Collapse waterfall to compact 32px strip for extra map height"
+            aria-expanded={true}
+          >
+            [▼ COMPACT]
+          </button>
         </div>
       </div>
 
       <div
-        style={{
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-          position: "relative",
-          minHeight: 0,
-          overflow: "hidden",
-          cursor: "crosshair",
-          userSelect: "none",
-        }}
-        title="Click to lock tracking notch · Click again or right-click to clear"
+        className="wf-plot-stage"
+        title="Click to lock tracking offset · Click again or right-click to clear"
         onMouseMove={handleMove}
         onMouseLeave={() => {
-          setHoverHz(null);
+          setHoverOffsetHz(null);
           setHoverDbm(null);
         }}
         onClick={handleClick}
         onContextMenu={handleContextMenu}
       >
-        <canvas
-          ref={specRef}
-          style={{ width: "100%", height: "38px", display: "block", flexShrink: 0 }}
-        />
-        <canvas
-          ref={wfRef}
-          style={{
-            width: "100%",
-            height: "52px",
-            display: "block",
-            imageRendering: "auto",
-          }}
-        />
+        <canvas ref={specRef} className="wf-spec-canvas" />
+        <canvas ref={wfRef} className="wf-heat-canvas" />
 
         {/* Subtle hover hairline cursor */}
         {hoverPct != null && (
           <div
-            style={{
-              position: "absolute",
-              top: 0,
-              bottom: 0,
-              left: `${hoverPct}%`,
-              width: 1,
-              background: "rgba(255,255,255,0.22)",
-              pointerEvents: "none",
-              transform: "translateX(-0.5px)",
-            }}
+            className="wf-hover-line"
+            style={{ left: `${hoverPct}%` }}
           />
         )}
 
         {/* Glowing amber click-to-lock tracking notch */}
         {notchPct != null && (
           <div
-            style={{
-              position: "absolute",
-              top: 0,
-              bottom: 0,
-              left: `clamp(1px, ${notchPct}%, calc(100% - 1px))`,
-              width: 2,
-              background: "#fbbf24",
-              boxShadow: "0 0 7px #f59e0b, 0 0 14px rgba(245, 158, 11, 0.65)",
-              pointerEvents: "none",
-              transform: "translateX(-1px)",
-            }}
+            className="wf-notch-line"
+            style={{ left: `clamp(1px, ${notchPct}%, calc(100% - 1px))` }}
           >
-            <div
-              style={{
-                position: "absolute",
-                top: 0,
-                left: "50%",
-                transform: "translateX(-50%)",
-                width: 0,
-                height: 0,
-                borderLeft: "5px solid transparent",
-                borderRight: "5px solid transparent",
-                borderTop: "6px solid #fbbf24",
-              }}
-            />
-            <div
-              style={{
-                position: "absolute",
-                bottom: 0,
-                left: "50%",
-                transform: "translateX(-50%)",
-                width: 0,
-                height: 0,
-                borderLeft: "5px solid transparent",
-                borderRight: "5px solid transparent",
-                borderBottom: "6px solid #fbbf24",
-              }}
-            />
+            <div className="wf-notch-cap top" />
+            <div className="wf-notch-cap bottom" />
           </div>
         )}
+      </div>
+
+      {/* Crisp VFO-A synced RF kHz scale ruler */}
+      <div className="wf-ruler" aria-hidden="true">
+        {RULER_TICKS_HZ.map((offHz) => {
+          const pct = ((offHz + HALF_SPAN_HZ) / SPAN_HZ) * 100;
+          const isCenter = offHz === 0;
+          const label = isCenter
+            ? `VFO-A · ${vfoMhzShort} MHz`
+            : `${offHz > 0 ? "+" : ""}${(offHz / 1000).toFixed(1)} kHz`;
+          return (
+            <span
+              key={offHz}
+              className={`wf-ruler-tick ${isCenter ? "center" : ""}`}
+              style={{ left: `${pct}%` }}
+            >
+              {label}
+            </span>
+          );
+        })}
       </div>
     </div>
   );

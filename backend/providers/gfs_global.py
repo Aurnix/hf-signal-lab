@@ -20,6 +20,8 @@ from typing import Any
 import httpx
 import numpy as np
 
+from .weather import c_to_f, compass_dir, hpa_to_inhg
+
 try:
     import eccodes  # type: ignore
 except Exception:  # pragma: no cover - optional runtime fallback
@@ -399,6 +401,45 @@ def _gaussian_smooth_3x3(grid: np.ndarray, passes: int = 1) -> np.ndarray:
             + (p[:-2, :-2] + p[:-2, 2:] + p[2:, :-2] + p[2:, 2:])
         ) / 16.0
     return out
+
+
+def sample_gfs_point(state: dict[str, Any], lat: float, lon: float) -> dict[str, Any]:
+    """Bilinearly interpolate surface telemetry at a single (lat, lon) point from the GFS grid."""
+    lat_c = max(-90.0, min(90.0, float(lat)))
+    lon_c = ((float(lon) + 180.0) % 360.0) - 180.0
+    t_lat = np.array([lat_c], dtype=np.float64)
+    t_lon = np.array([lon_c], dtype=np.float64)
+
+    p_hpa = float(_sample_global_bilinear(state["prmsl"], t_lat, t_lon)[0, 0])
+    t_c = float(_sample_global_bilinear(state["tmp2m"], t_lat, t_lon)[0, 0])
+    u_kt = float(_sample_global_bilinear(state["u10"], t_lat, t_lon)[0, 0])
+    v_kt = float(_sample_global_bilinear(state["v10"], t_lat, t_lon)[0, 0])
+
+    wind_kt_raw = math.hypot(u_kt, v_kt)
+    if wind_kt_raw > 0.1:
+        wdir = round((math.degrees(math.atan2(-u_kt, -v_kt)) + 360.0) % 360.0, 0) % 360.0
+        wcard = compass_dir(wdir)
+    else:
+        wdir = 0.0
+        wcard = "CALM"
+
+    cycle_short = state.get("cycle_short") or ""
+    source = f"GFS 0.25° ({cycle_short})" if cycle_short else "GFS 0.25°"
+    return {
+        "lat": round(lat_c, 4),
+        "lon": round(lon_c, 4),
+        "pressure_hpa": round(p_hpa, 1),
+        "pressure_inhg": hpa_to_inhg(p_hpa),
+        "temp_c": round(t_c, 1),
+        "temp_f": c_to_f(t_c),
+        "wind_kt": round(wind_kt_raw, 1),
+        "wind_kmh": round(wind_kt_raw * 1.852, 1),
+        "wind_dir_deg": wdir,
+        "wind_dir_card": wcard,
+        "valid_time": state.get("valid_time") or state.get("fetched_at") or "",
+        "fhr": int(state.get("fhr", 0)),
+        "source": source,
+    }
 
 
 def slice_gfs_region(
