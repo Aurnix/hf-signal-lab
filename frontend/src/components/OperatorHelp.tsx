@@ -46,7 +46,7 @@ const guides = {
     title: "Comms",
     steps: [
       ["Choose a peer", "Each peer keeps a separate draft. Shift+Enter starts a new line."],
-      ["Test a WX2 frame", "Open Fireball for a local loopback. Winlink draft prepares a template and Open B2F reads a saved message."],
+      ["Test a WX2 frame", "Fireball → Try 1 second stages an offline example. Winlink draft prepares a template and Open B2F reads saved messages and drafts replies."],
       ["Try a message", "Enter simulates a transmission locally. No radio is keyed. Position beacons use Home."],
       ["Inspect a frame", "Open Packets and select a row to inspect its contents. The WX2 inbox holds saved weather reports."],
     ],
@@ -161,6 +161,7 @@ export function OperatorHelp(props: Props) {
   }, []);
 
   const shortcuts = [
+    ["K", "Find tools, mail and Fireball"],
     ["F1", "Explain the pointed or focused control"],
     ["1 / 2 / 3 / 4", "Weather / Comms / Space / Dispatch"],
     ["B", "Weather briefing and offline assistant"],

@@ -99,8 +99,9 @@ async def modem_status() -> dict:
 @router.post("/example")
 def short_example() -> dict:
     """Make a repeatable synthetic WX2 without reading any live observations."""
-    weather = {"fetched_at": 946684800, "current": {"condition_abbr": "DEMO"}}
-    return {"wire_b64": encode_wx_grid_v2(weather, {})["wire_b64"]}
+    weather = {"fetched_at": 946684800, "current": {"condition_abbr": "DEMO", "temp_c": 18.2,
+               "humidity": 65, "wind_dir_deg": 235, "wind_kt": 12, "baro_hpa": 1014.2}}
+    return {"wire_b64": encode_wx_grid_v2(weather, {"sfi": 128, "kp": 2})["wire_b64"]}
 
 
 # Fixed 2.4 kHz presets for the offline packet comparison. Slot capacity is
@@ -117,11 +118,17 @@ class Trial(BaseModel):
     packet_mode: StrictBool = False
     variable_burst: StrictBool = False
     combined_burst: StrictBool = False
+    compact_receipt: StrictBool = False
+    turnaround_ms: int = Field(default=550, strict=True, ge=0, le=5000)
     fast_control: StrictBool = False
     use_l4: StrictBool = True
 
 
 def check_trial(trial: Trial, size: int) -> Trial:
+    if trial.compact_receipt and not trial.combined_burst:
+        raise HTTPException(422, "Compact receipt requires a combined Direct packet.")
+    if not trial.packet_mode and trial.turnaround_ms != 550:
+        raise HTTPException(422, "Only Direct packets support a custom modeled turnaround.")
     if trial.combined_burst and not (trial.packet_mode and trial.variable_burst):
         raise HTTPException(422, "Combined burst requires Direct packet with Variable burst.")
     if trial.variable_burst and not trial.packet_mode:
@@ -221,15 +228,41 @@ def packet_headers(data: dict, trial: Trial, attempts: int) -> dict:
     out = dict(packet_combined_attempts=count, packet_header_saved_s=saved)
     if "packet_receipts_sent" in data:
         out["packet_receipts_sent"] = _number(data, "packet_receipts_sent", 1, attempts)
-    if trial.combined_burst:
-        # A receipt lost on the return path still consumes airtime.
-        receipts = out.get("packet_receipts_sent", 1)
-        if (not math.isclose(_number(data, "control_s", 0, 86400, False),
-                             .38 * attempts - saved + .30 * receipts, abs_tol=1e-5)
-                or not math.isclose(_number(data, "turnaround_s", 0, 86400, False),
-                                    .275 * (attempts + receipts), abs_tol=1e-5)):
-            raise ValueError("inconsistent header or receipt timing")
     return out
+
+
+def packet_receipts(data: dict, trial: Trial, out: dict, attempts: int) -> dict:
+    """Count transmitted receipts even if only a later reply reached the sender."""
+    fields = ("compact_receipt", "packet_compact_acked", "packet_compact_receipts",
+              "packet_receipt_saved_s", "turnaround_ms")
+    modern = any(k in data for k in fields)
+    if not modern and not trial.compact_receipt and trial.turnaround_ms == 550 and not trial.combined_burst:
+        return {}  # Preserve legacy timings before receipt accounting.
+    receipts = out.get("packet_receipts_sent", 1)
+    summary = {}
+    saved = 0.0
+    if modern or trial.compact_receipt or trial.turnaround_ms != 550:
+        if (data.get("compact_receipt") is not trial.compact_receipt
+                or _number(data, "turnaround_ms", 0, 5000) != trial.turnaround_ms
+                or type(data.get("packet_compact_acked")) is not bool):
+            raise ValueError("unexpected receipt mode or turnaround")
+        receipts = _number(data, "packet_receipts_sent", 1, attempts)
+        acked = data["packet_compact_acked"]
+        eligible = out.get("packet_combined_attempts", 0) if trial.compact_receipt else 0
+        compact = _number(data, "packet_compact_receipts", int(acked), min(receipts, eligible))
+        saved = _number(data, "packet_receipt_saved_s", 0, .30 * receipts, False)
+        # A late compact receipt can arrive after a full retry was already sent.
+        if (not int(not acked) <= receipts - compact <= attempts - eligible
+                or not math.isclose(saved, compact * .15, abs_tol=1e-6)):
+            raise ValueError("inconsistent compact receipts")
+        summary.update(packet_receipts_sent=receipts, packet_compact_acked=acked,
+                       packet_compact_receipts=compact, packet_receipt_saved_s=saved)
+    controls = .38 * attempts - out.get("packet_header_saved_s", 0) + .30 * receipts - saved
+    turns = trial.turnaround_ms / 2000 * (attempts + receipts)
+    if (not math.isclose(_number(data, "control_s", 0, 86400, False), controls, abs_tol=1e-5)
+            or not math.isclose(_number(data, "turnaround_s", 0, 86400, False), turns, abs_tol=1e-5)):
+        raise ValueError("inconsistent header or receipt timing")
+    return summary
 
 
 def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
@@ -239,6 +272,7 @@ def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
             or data.get("packet_mode", False) is not trial.packet_mode
             or data.get("variable_burst", False) is not trial.variable_burst
             or data.get("combined_burst", False) is not trial.combined_burst
+            or data.get("compact_receipt", False) is not trial.compact_receipt
             or data.get("fast_control") is not trial.fast_control or type(data.get("use_l4")) is not bool
             or (not trial.use_l4 and data["use_l4"])):
         raise ValueError("trial mode mismatch")
@@ -260,10 +294,11 @@ def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
     if trial.packet_mode:
         attempts = _number(data, "packet_attempts", 1, 3)
         out.update(packet_headers(data, trial, attempts))
-        # Only separate headers and the returning receipt count as fast controls.
+        out.update(packet_receipts(data, trial, out, attempts))
         separate = attempts - out.get("packet_combined_attempts", 0)
+        fast = separate + int(not out.get("packet_compact_acked", False))
         if (data.get("packet_acked") is not True or data.get("disconnect_acked") is not False
-                or out["fast_controls"] != separate + 1 or out["rx_controls"] != 1
+                or out["fast_controls"] != fast or out["rx_controls"] != 1
                 or out["bursts"] != attempts or out["controls"] != separate or len(path) != attempts):
             raise ValueError("unverified packet receipt")
         out.update(packet_acked=True, packet_attempts=attempts, disconnect_acked=False)
@@ -295,6 +330,10 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
                 args.append("--variable-burst")
             if trial.combined_burst:
                 args.append("--combined-burst")
+            if trial.compact_receipt:
+                args.append("--compact-receipt")
+            if trial.turnaround_ms != 550:
+                args.extend(["--turnaround-ms", str(trial.turnaround_ms)])
         else:
             args.extend(["--burst", str(trial.burst)])
         if not trial.use_l4:
@@ -315,8 +354,12 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
         # v0.2 reports an argument error before starting the trial. Never
         # repeat a timed-out, malformed or unsuccessful round trip.
         argument_error = result.returncode == 2 and b"unrecognized arguments:" in result.stderr
+        if argument_error and trial.turnaround_ms != 550 and b"--turnaround-ms" in result.stderr:
+            raise HTTPException(422, "Custom turnaround needs Fireball with --turnaround-ms. Try the 550 ms default.")
+        if argument_error and trial.compact_receipt:
+            raise HTTPException(422, "Compact receipt needs Fireball with --compact-receipt. Try Combined burst.")
         if argument_error and trial.combined_burst:
-            raise HTTPException(422, "Combined burst needs Fireball with --combined-burst. Uncheck it to run Variable burst alone.")
+            raise HTTPException(422, "Combined burst needs Fireball with --combined-burst. Try Variable burst.")
         if argument_error and trial.variable_burst:
             raise HTTPException(422, "Variable burst needs Fireball with --packet --variable-burst --json. Try Full slots.")
         if argument_error and trial.packet_mode:
@@ -340,7 +383,8 @@ def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
     if trial.fixed_mcs is not None and any(m != trial.fixed_mcs for m in data["mcs"]):
         raise HTTPException(502, "The recorded MCS path differs from the fixed setting. Try adaptive mode.")
     return dict(data, fixed_mcs=trial.fixed_mcs, packet_mode=trial.packet_mode,
-                variable_burst=trial.variable_burst, combined_burst=trial.combined_burst)
+                variable_burst=trial.variable_burst, combined_burst=trial.combined_burst,
+                compact_receipt=trial.compact_receipt, turnaround_ms=trial.turnaround_ms)
 
 
 @router.post("/loopback")

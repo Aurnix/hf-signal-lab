@@ -12,7 +12,7 @@ export function saildocsMessage(command: string): MessageDraft {
 
 // This exporter supports one ordinary Internet address or Winlink callsign.
 // Do not silently expand a recipient list or accept an Express routing prefix.
-function oneRecipient(to: string) {
+export function oneRecipient(to: string) {
   if (/^[a-z0-9]{1,12}(?:-[a-z0-9]{1,4})?$/i.test(to)) return true;
   const [local, domain, extra] = to.split("@");
   if (!domain || extra !== undefined || local.length > 64 || to.length > 254) return false;

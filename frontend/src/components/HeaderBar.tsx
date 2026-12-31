@@ -1,4 +1,6 @@
 import { UnitPicker } from "./UnitPicker";
+import { ToolFinder } from "./ToolFinder";
+import type { CommsTool } from "../tools";
 import { RadioSnapshot } from "./RadioSnapshot";
 import { fmtTemp, fmtSpeed, fmtBaro } from "../units";
 import { FeedStatus } from "./FeedStatus";
@@ -31,6 +33,8 @@ import type {
 export interface Props {
   field: ReturnType<typeof useFieldDisplay>;
   onBriefing: () => void;
+  findTools: React.RefObject<HTMLButtonElement>;
+  onCommsTool: (tool: CommsTool) => void;
   onGuide: () => void;
   mode: AppMode;
   setMode: (m: AppMode) => void;
@@ -71,7 +75,7 @@ function formatModelLabel(model: string): string {
 }
 
 export const HeaderBar: React.FC<Props> = ({
-  field, onGuide, onBriefing,
+  field, onGuide, onBriefing, findTools, onCommsTool,
   mode,
   setMode,
   config,
@@ -198,6 +202,17 @@ export const HeaderBar: React.FC<Props> = ({
         </nav>
       </div>
       <div className="chrome-right">
+        <ToolFinder launch={findTools} select={tool => {
+          switch (tool) {
+            case "mail": case "winlink-reader": case "fireball": return onCommsTool(tool);
+            case "briefing": return onBriefing();
+            case "settings": return settings.current?.showModal();
+            case "offline": return onOpenOffline?.();
+            case "locations": return onOpenLocations();
+            case "preview": return onOpenX6100Preview();
+            default: return setMode(tool);
+          }
+        }}/>
         <button className="chrome-btn sky-brief" onClick={onBriefing} data-help="briefing"
           title="Weather briefing and offline assistant (B)" aria-haspopup="dialog"><BookOpenText size={16}/> Briefing</button>
           <button

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { burstTiming, codecLabel, controlLabel, directBaseline, fastFor, importTrial, labelFrame, packetPlan, standardFor,
-  finalSlotFit, suggestedBurst, toSample, trialModes, trialsCsv } from "../src/fireball.ts";
+  finalSlotFit, packetBudget, suggestedBurst, toSample, trialModes, trialsCsv, turnaroundMs } from "../src/fireball.ts";
 import { airtimeBudget } from "../src/airtime.ts";
 
 test("variable preview covers minimum, last-block and next-slot boundaries", () => {
@@ -77,10 +77,10 @@ test("Direct compares only with matching raw, fast connected runs and exports re
 });
 
 test("variable burst comparison uses full Direct as the baseline and keeps demo results out of planning", () => {
-  const settings = {direct:true, variable:true, combined:false, fast:true};
+  const settings = {direct:true, mode:"Variable", fast:true};
   assert.deepEqual(trialModes(settings, true), ["Direct","Variable"]);
   assert.deepEqual(trialModes(settings, false), ["Variable"]);
-  assert.deepEqual(trialModes({...settings,variable:false}, true), ["Fast","Direct"]);
+  assert.deepEqual(trialModes({...settings,mode:"Direct"}, true), ["Fast","Direct"]);
   assert.deepEqual(trialModes({...settings,direct:false}, true), ["Standard","Fast"]);
   assert.deepEqual(trialModes({...settings,direct:false}, false), ["Fast"]);
   const full = {...fast, packet_mode:true, packet_acked:true, fixed_mcs:10, burst:1, mcs:[10],
@@ -99,10 +99,10 @@ test("variable burst comparison uses full Direct as the baseline and keeps demo 
 });
 
 test("Combined compares only against a matching Variable transfer and tracks separate header costs", () => {
-  const settings = {direct:true, variable:true, combined:true, fast:false};
+  const settings = {direct:true, mode:"Combined", fast:false};
   assert.deepEqual(trialModes(settings, true), ["Variable","Combined"]);
   assert.deepEqual(trialModes(settings, false), ["Combined"]);
-  assert.deepEqual(trialModes({...settings,variable:false}, false), ["Direct"]);
+  assert.deepEqual(trialModes({...settings,mode:"Direct"}, false), ["Direct"]);
   assert.deepEqual(trialModes({...settings,direct:false}, false), ["Standard"]);
   const regular = {...fast, packet_mode:true, packet_acked:true, fixed_mcs:10, burst:1, mcs:[10],
     variable_burst:true, packet_attempts:1, packet_block_history:[19], packet_full_blocks:19, packet_saved_s:0};
@@ -129,6 +129,50 @@ test("modem counters supersede estimates and the planner keeps full session time
   assert.equal(controlLabel({...fast,fast_controls:0}), "Fallback");
   assert.equal(codecLabel({...fast,requested_l4:true}), "Raw fallback");
   assert.equal(codecLabel({...fast,requested_l4:true,use_l4:null}), "L4 unconfirmed");
+});
+
+test("one-second budget uses a strict threshold and includes every slot and the receipt", () => {
+  for (const text of ["", " ", "3.5", "-1", "5500", "1e2"]) assert.equal(turnaroundMs(text),null);
+  assert.equal(turnaroundMs("0"),0);
+  assert.equal(turnaroundMs("5000"),5000);
+  const quick = packetBudget(70,20,"Compact",350);
+  assert.equal(quick.total.toFixed(1),"916.7");
+  assert.equal(quick.receipt,150);
+  assert.equal(quick.maxTurn,433);
+  assert.equal(packetBudget(70,20,"Compact",433).under,true);
+  assert.equal(packetBudget(70,20,"Compact",434).under,false);
+  assert.equal(packetBudget(70,20,"Combined",350).maxTurn,283);
+  assert.equal(packetBudget(70,20,"Variable",350).maxTurn,11);
+  assert.equal(packetBudget(70,20,"Direct",0).maxTurn,null);
+  assert.equal(packetBudget(988,20,"Compact",0).total.toFixed(1),"1516.7");
+  assert.equal(packetBudget(938,20,"Compact",0).maxTurn,null);
+  assert.equal(packetBudget(938,20,"Compact",-1),null);
+  assert.equal(packetBudget(3500,5,"Compact",0),null);
+});
+
+test("Compact compares only with Combined at matching turns and keeps hypothetical rates out of the planner", () => {
+  const settings = {direct:true,mode:"Compact",fast:false};
+  assert.deepEqual(trialModes(settings,true),["Combined","Compact"]);
+  assert.deepEqual(trialModes(settings,false),["Compact"]);
+  const baseline = {...fast,packet_mode:true,packet_acked:true,variable_burst:true,combined_burst:true,
+    fixed_mcs:10, turnaround_ms:350,packet_attempts:1, app_bytes:64,wire_bytes:64,burst:1,mcs:[10]};
+  const compact = {...baseline,compact_receipt:true,packet_compact_receipts:1,packet_receipt_saved_s:.15,
+    packet_compact_acked:true,fast_controls:0,seconds:.916667};
+  assert.equal(directBaseline(compact,[compact,baseline]),baseline);
+  for (const change of [{turnaround_ms:550},{packet:"other"},{packet_acked:false},{fixed_mcs:null},
+    {combined_burst:false},{compact_receipt:true},{variable_burst:false}]) {
+    assert.equal(directBaseline(compact,[{...baseline,...change}]),undefined);
+  }
+  assert.equal(fastFor({...baseline,variable_burst:false,combined_burst:false},[fast]),undefined);
+  assert.equal(toSample(compact),null);
+  assert.match(toSample({...compact,turnaround_ms:550}).source,/Direct · Compact/);
+  assert.equal(controlLabel({...compact,packet_compact_acked:false}),"Direct · Compact fallback");
+  const [head,row] = trialsCsv([compact]).trim().split("\r\n").map(s => s.split(","));
+  for (const [name,value] of Object.entries({turnaround_ms:350,compact_receipt:true,packet_compact_acked:true,
+      packet_compact_receipts:1,packet_receipt_saved_s:.15,under_one_second:true,
+      one_attempt_estimate_ms:916.667,max_turn_under_one_second_ms:433})) {
+    assert.equal(row[head.indexOf(name)],String(value));
+  }
 });
 
 test("control comparisons require identical bytes and matching trial settings", () => {

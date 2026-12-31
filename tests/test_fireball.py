@@ -412,3 +412,79 @@ def test_combined_flag_requires_variable_direct_and_never_falls_back(monkeypatch
     error = api.post(endpoint,json=params)
     assert error.status_code == 422 and "--combined-burst" in error.json()["detail"]
     assert len(calls) == 2
+
+
+def receipt_report(size, turns=350, attempts=1, compact=1, ordinary=0, acked=True):
+    receipts = compact + ordinary
+    data = combined_report(size,[4,4,19][:attempts],receipts)
+    control = data["control_s"] - .15 * compact
+    turnaround = turns / 2000 * (attempts + receipts)
+    total = data["data_s"] + control + turnaround
+    return {**data, "compact_receipt":True, "packet_compact_receipts":compact,
+            "packet_compact_acked":acked, "packet_receipt_saved_s":.15*compact,
+            "turnaround_ms":turns, "turnaround_s":turnaround, "control_s":control,
+            "fast_controls":data["controls"] + int(not acked), "seconds":total,
+            "raw_bps":8*size/total, "effective_bps":8*size/total}
+
+
+def test_compact_receipt_tracks_late_replies_and_turnaround():
+    trial = fb.Trial(**fb.short_example(), snr_db=20, fixed_mcs=10, fast_control=True, use_l4=False,
+                     packet_mode=True, variable_burst=True, combined_burst=True, compact_receipt=True,
+                     turnaround_ms=350)
+    report = receipt_report(64)
+    data = fb.parse_json_trial(json.dumps(report),64,trial)
+    assert data["seconds"] == pytest.approx(.9166666667)
+    assert data["packet_compact_acked"] is True and data["fast_controls"] == 0
+    for accepted in (True,False):
+        late = receipt_report(64,attempts=3,compact=1,ordinary=1,acked=accepted)
+        data = fb.parse_json_trial(json.dumps(late),64,trial)
+        assert data["fast_controls"] == (1 if accepted else 2)
+        assert data["packet_receipt_saved_s"] == .15
+    for bad in ({"turnaround_ms":550}, {"packet_compact_acked":False}, {"packet_compact_acked":1},
+                {"packet_compact_receipts":0}, {"packet_compact_receipts":2}, {"compact_receipt":False},
+                {"fast_controls":1}, {"packet_receipt_saved_s":0}, {"packet_receipt_saved_s":float("inf")},
+                {"turnaround_s":.36, "control_s":report["control_s"]-.01}):
+        with pytest.raises(ValueError):
+            fb.parse_json_trial(json.dumps({**report, **bad}),64,trial)
+    with pytest.raises(ValueError):
+        fb.parse_json_trial(json.dumps(combined_report(64,[4])),64,trial)
+
+
+@pytest.mark.parametrize("turn", [0,350,550,5000])
+def test_compact_cli_turnaround_bounds_and_no_implicit_downgrade(monkeypatch,turn):
+    import sys
+    from types import SimpleNamespace
+    monkeypatch.setenv("HF_FIREBALL_PYTHON",sys.executable)
+    params = dict(**fb.short_example(), snr_db=20, fixed_mcs=10, fast_control=True, use_l4=False,
+                  packet_mode=True, variable_burst=True, combined_burst=True, compact_receipt=True,
+                  turnaround_ms=turn)
+    calls = []
+
+    def runner(args, **opts):
+        assert {"--packet","--combined-burst","--variable-burst","--compact-receipt","--no-l4"}.issubset(args)
+        if turn == 550:
+            assert "--turnaround-ms" not in args
+        else:
+            assert args[args.index("--turnaround-ms")+1] == str(turn)
+        calls.append(args)
+        size = len(Path(args[-1]).read_bytes())
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(receipt_report(size,turn)).encode())
+        return SimpleNamespace(returncode=2, stderr=b"error: unrecognized arguments: --compact-receipt")
+
+    monkeypatch.setattr(fb.subprocess,"run",runner)
+    api = client()
+    endpoint = "/api/fireball/loopback"
+    for bad in ({"compact_receipt":1}, {"combined_burst":False}, {"variable_burst":False},
+                {"turnaround_ms":-1}, {"turnaround_ms":5001}, {"turnaround_ms":1.5},
+                {"turnaround_ms":True}, {"turnaround_ms":"350"},
+                {"packet_mode":False, "turnaround_ms":350, "compact_receipt":False,
+                 "combined_burst":False, "variable_burst":False}):
+        assert api.post(endpoint,json={**params,**bad}).status_code == 422
+    assert not calls
+    data = api.post(endpoint,json=params).json()
+    assert data["compact_receipt"] and data["turnaround_ms"] == turn
+    assert data["turnaround_s"] == turn/1000 and data["packet_receipt_saved_s"] == .15
+    error = api.post(endpoint,json=params)
+    assert error.status_code == 422 and "--compact-receipt" in error.json()["detail"]
+    assert len(calls) == 2

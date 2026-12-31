@@ -1,4 +1,5 @@
 import { normalizeUnits } from "./units";
+import type { CommsTool } from "./tools";
 import { createInbox, formatUtc, packetTime } from "./inbox";
 import { InboxContext } from "./inboxContext";
 import { useWeatherLayout } from "./components/WeatherLayout";
@@ -80,6 +81,9 @@ export default function App() {
   const [guideRun, setGuideRun] = useState(0);
   const [stagedRequest, setStagedRequest] = useState<StagedRequest | null>(null);
   const [mode, setMode] = useState<AppMode>("weather");
+  const findTools = useRef<HTMLButtonElement>(null);
+  const [commsTool, setCommsTool] = useState<CommsTool | null>(null);
+  useEffect(() => { if (mode !== "comms") setCommsTool(null); }, [mode]);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [activeLocation, setActiveLocation] = useState<SavedLocation | null>(null);
   const [themes, setThemes] = useState<ThemePack[]>([]);
@@ -588,7 +592,10 @@ export default function App() {
 
       if (anyModalOpen) return;
 
-      if (k === "b" && !e.repeat) {
+      if (k === "k" && !e.repeat) {
+        e.preventDefault();
+        findTools.current?.click();
+      } else if (k === "b" && !e.repeat) {
         e.preventDefault();
         setBriefing(true);
       } else if (k === "m" && mode === "weather" && !e.repeat) {
@@ -699,6 +706,8 @@ export default function App() {
     <div className={inField ? "app-shell field field-" + field.display : "app-shell"}>
       {briefing && <WeatherIntelligence dashboard={dashboard} units={config.units} syncFailed={syncFailed} onClose={() => setBriefing(false)} />}
       <HeaderBar
+        findTools={findTools}
+        onCommsTool={tool => { setMode("comms"); setCommsTool(tool); }}
         onBriefing={() => setBriefing(true)}
         field={field}
         onGuide={() => setGuideRun(n => n + 1)}
@@ -911,6 +920,7 @@ export default function App() {
 
         {mode === "comms" && (
           <CommsView
+            tool={commsTool} onToolOpened={() => setCommsTool(null)}
             homeLocation={activeLocation}
             onOpenDispatch={() => setMode("dispatch")}
             stagedRequest={stagedRequest}

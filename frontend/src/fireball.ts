@@ -34,6 +34,11 @@ export interface Trial {
   packet_combined_attempts?: number;
   packet_header_saved_s?: number;
   packet_receipts_sent?: number;
+  compact_receipt?: boolean;
+  packet_compact_acked?: boolean;
+  packet_compact_receipts?: number;
+  packet_receipt_saved_s?: number;
+  turnaround_ms?: number;
   packet_block_history?: number[];
   packet_full_blocks?: number;
   packet_saved_s?: number;
@@ -66,7 +71,7 @@ export function labelFrame(encoded: string) {
 }
 
 export function toSample(t: Trial) {
-  if (t.synthetic) return null;
+  if (t.synthetic || (t.turnaround_ms ?? 550) !== 550) return null;
   if (!Number.isSafeInteger(t.app_bytes) || t.app_bytes <= 0 || !Number.isFinite(t.seconds) || t.seconds <= 0) return null;
   return { bytes: String(t.app_bytes), elapsed: String(t.seconds), active: true,
     source: (t.crc ? "WX2 loopback · " + t.crc : "Imported loopback · " + t.source) + " · " + t.snr_db + " dB" +
@@ -131,6 +136,7 @@ export function burstTiming(t: Trial) {
 }
 
 export function controlLabel(t: Trial) {
+  if (t.compact_receipt) return t.packet_compact_acked ? "Direct · Compact" : "Direct · Compact fallback";
   if (t.combined_burst) return "Direct · Combined";
   if (t.packet_mode) return t.variable_burst ? "Direct · Variable" : "Direct · Full slots";
   if (!t.fast_control) return "Standard";
@@ -190,17 +196,41 @@ export function suggestedBurst(bytes: number, snr: number, l4: boolean, fast: bo
 }
 
 export function sameFrame(a: Trial, b: Trial) {
-  return !!a.packet && a.packet === b.packet && a.snr_db === b.snr_db && !!a.synthetic === !!b.synthetic;
+  return !!a.packet && a.packet === b.packet && a.snr_db === b.snr_db && !!a.synthetic === !!b.synthetic &&
+    (a.turnaround_ms ?? 550) === (b.turnaround_ms ?? 550);
 }
 
-type LabMode = "Standard" | "Fast" | "Direct" | "Variable" | "Combined";
-type LabOptions = { direct: boolean; variable: boolean; combined: boolean; fast: boolean };
+export const directLabels = {
+  Direct: "Full slots", Variable: "Variable burst", Combined: "Combined burst", Compact: "Compact receipt"
+};
+export type DirectMode = keyof typeof directLabels;
+type LabMode = "Standard" | "Fast" | DirectMode;
+const priorMode: Record<DirectMode, LabMode> = {
+  Direct: "Fast", Variable: "Direct", Combined: "Variable", Compact: "Combined"
+};
 
-export function trialModes({direct, variable, combined, fast}: LabOptions, compare: boolean): LabMode[] {
+export function trialModes({direct, mode, fast}: {direct:boolean; mode:DirectMode; fast:boolean}, compare: boolean): LabMode[] {
   if (!direct) return compare ? ["Standard", "Fast"] : [fast ? "Fast" : "Standard"];
-  if (variable && combined) return compare ? ["Variable", "Combined"] : ["Combined"];
-  if (variable) return compare ? ["Direct", "Variable"] : ["Variable"];
-  return compare ? ["Fast", "Direct"] : ["Direct"];
+  return compare ? [priorMode[mode],mode] : [mode];
+}
+
+export function turnaroundMs(text: string) {
+  return /^\d+$/.test(text) && Number(text) <= 5000 ? Number(text) : null;
+}
+
+export function packetBudget(bytes:number, snr:number, mode:DirectMode, turn:number) {
+  const fit = finalSlotFit(bytes, snr);
+  if (!fit || !Number.isInteger(turn) || turn < 0 || turn > 5000) return null;
+  const {slots} = packetPlan(bytes,snr);
+  const blocks = 19 * (slots-1) + (mode === "Direct" ? 19 : fit.blocks);
+  // Thirds of a millisecond keep the strict one-second boundary exact.
+  const data = 325 + 150 * blocks;
+  const header = mode === "Combined" || mode === "Compact" ? 325 : 1140;
+  const receipt = mode === "Compact" ? 450 : 900;
+  const fixed = data + header + receipt;
+  const maxTurn = Math.floor((2999 - fixed) / 3);
+  return {data:data/3, header:header/3, receipt:receipt/3, fixed:fixed/3, total:fixed/3+turn,
+    under: turn <= maxTurn, maxTurn: maxTurn < 0 ? null : maxTurn};
 }
 
 export function standardFor(fast: Trial, runs: Trial[]) {
@@ -211,7 +241,8 @@ export function standardFor(fast: Trial, runs: Trial[]) {
 }
 
 export function fastFor(direct: Trial, runs: Trial[]) {
-  if (!direct.packet_mode || !direct.packet_acked || direct.variable_burst || direct.use_l4 !== false || !direct.fixed_mcs) return undefined;
+  if (!direct.packet_mode || !direct.packet_acked || direct.variable_burst || direct.use_l4 !== false ||
+      !direct.fixed_mcs || (direct.turnaround_ms ?? 550) !== 550) return undefined;
   return runs.find(t => sameFrame(direct, t) && !t.packet_mode && t.fast_control && t.fast_controls &&
     t.burst === direct.burst && t.fixed_mcs === direct.fixed_mcs && t.requested_l4 === false &&
     t.use_l4 === false && t.wire_bytes === direct.wire_bytes && t.data_s != null);
@@ -220,19 +251,27 @@ export function fastFor(direct: Trial, runs: Trial[]) {
 export function directBaseline(current: Trial, runs: Trial[]) {
   if (!current.variable_burst || !current.packet_acked || !current.packet_mode ||
       current.use_l4 !== false || !current.fixed_mcs) return undefined;
-  // Full slots → Variable isolates the data change. Variable → Combined
-  // holds that change constant while measuring the different header.
-  return runs.find(t => sameFrame(current,t) && t.packet_mode && t.packet_acked && !t.combined_burst &&
-    !!t.variable_burst === !!current.combined_burst &&
+  // Compare only adjacent steps. Each pair changes one part of the waveform.
+  return runs.find(t => sameFrame(current,t) && t.packet_mode && t.packet_acked && !t.compact_receipt &&
+    !!t.combined_burst === !!current.compact_receipt && !!t.variable_burst === !!current.combined_burst &&
     t.burst === current.burst && t.fixed_mcs === current.fixed_mcs && t.use_l4 === false &&
     t.wire_bytes === current.wire_bytes && t.data_s != null && (!t.at || !current.at || t.at <= current.at));
 }
 
 export function trialsCsv(runs: Trial[]) {
-  const heading = "utc,crc32,snr_db,burst,control_requested,fast_controls,codec,app_bytes,wire_bytes,session_s,session_app_bps,session_wire_bps,timing_source,data_s,control_s,turnaround_s,data_only_wire_bps,tx_data_bursts,tx_controls,rx_controls,transfer,packet_acked,packet_attempts,variable_burst,packet_block_history,packet_full_blocks,packet_saved_s,synthetic,combined_burst,packet_combined_attempts,packet_header_saved_s,packet_receipts_sent,local_elapsed_s,mcs_path,mcs_setting";
+  const heading = [
+    "utc,crc32,snr_db,burst,control_requested,fast_controls,codec,app_bytes,wire_bytes,session_s,session_app_bps,session_wire_bps",
+    "timing_source,data_s,control_s,turnaround_s,data_only_wire_bps,tx_data_bursts,tx_controls,rx_controls,transfer,packet_acked",
+    "packet_attempts,variable_burst,packet_block_history,packet_full_blocks,packet_saved_s,synthetic,combined_burst",
+    "packet_combined_attempts,packet_header_saved_s,packet_receipts_sent,turnaround_ms,compact_receipt,packet_compact_acked",
+    "packet_compact_receipts,packet_receipt_saved_s,under_one_second,one_attempt_estimate_ms,max_turn_under_one_second_ms",
+    "local_elapsed_s,mcs_path,mcs_setting"
+  ].join(",");
   // Only fixed labels and validated numeric/hex fields. Omit packet contents and filenames.
   return [heading, ...runs.filter(t => t.packet).map(t => {
     const timing = burstTiming(t);
+    const mode = t.compact_receipt ? "Compact" : t.combined_burst ? "Combined" : t.variable_burst ? "Variable" : "Direct";
+    const budget = t.packet_mode ? packetBudget(t.app_bytes, t.snr_db, mode, t.turnaround_ms ?? 550) : null;
     return [t.at, t.crc, t.snr_db, t.burst, t.fast_control ? "fast" : "standard", t.fast_controls,
       codecLabel(t), t.app_bytes, t.wire_bytes, t.seconds, t.effective_bps, t.raw_bps,
       t.data_s != null ? "modem" : timing ? "estimated" : "unknown",
@@ -241,6 +280,9 @@ export function trialsCsv(runs: Trial[]) {
       t.packet_mode ? !!t.variable_burst : undefined, t.packet_block_history?.join(" "), t.packet_full_blocks,
       t.packet_saved_s, !!t.synthetic,
       t.packet_mode ? !!t.combined_burst : undefined, t.packet_combined_attempts, t.packet_header_saved_s, t.packet_receipts_sent,
+      t.packet_mode ? t.turnaround_ms ?? 550 : undefined, t.packet_mode ? !!t.compact_receipt : undefined,
+      t.packet_compact_acked, t.packet_compact_receipts, t.packet_receipt_saved_s, t.seconds < 1,
+      budget?.total.toFixed(3), budget ? budget.maxTurn ?? "impossible" : undefined,
       t.elapsed_s?.toFixed(3), t.mcs.join(" "), mcsLabel(t)].join(",");
   })].join("\r\n") + "\r\n";
 }

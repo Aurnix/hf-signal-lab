@@ -8,6 +8,8 @@
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   font: 13px/1.45 var(--font-mono);
+  overflow: auto;
+  text-align: left;
   overflow-wrap: anywhere;
   user-select: text;
   white-space: normal;
@@ -15,19 +17,48 @@
   letter-spacing: normal;
 }
 .b2-reader::backdrop { background: #000a; }
+.b2-reader[data-list=true] { width: min(962px, 96vw); }
+.b2-reader :is(header,h3,p,button,select,summary) { font-family: var(--sky-face, sans-serif); }
+.b2-reader .chrome-btn { min-height: 31px; font-size: 12px; }
+.b2-reader .b2-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 .b2-reader header, .b2-attachment { display: flex; gap: 10px; align-items: center; }
 .b2-reader header {
   background: var(--panel);
   border-bottom: 1px solid var(--border);
-  position: sticky; top: 0; padding: 12px 0;
+  position: sticky; top: 0; z-index: 1; padding: 12px 0;
 }
 .b2-reader h2, .b2-reader h3 { color: var(--text-value); font-size: 15px; margin-right: auto; }
-.b2-reader p { margin: 10px 0; color: var(--text-soft); font-size: 12px; }
-.b2-reader p[role=alert] { color: var(--err); }
+.b2-reader p { margin: 10px 0; color: var(--text-soft); font-size: 13px; }
+.b2-reader .b2-errors { max-height: 15dvh; overflow: auto; }
+.b2-reader .b2-errors p { color: var(--err); margin: 4px 0; }
 .b2-reader input[type=file] { width: 100%; padding: 10px; border: 1px dashed var(--border-strong); font: inherit; color: inherit; }
 .b2-reader input::file-selector-button { background: var(--btn); color: var(--btn-text); border: 1px solid var(--btn-border); padding: 6px 9px; cursor: pointer; font: inherit; }
-.b2-reader article { margin-top: 16px; }
-.b2-reader dl > div { display: grid; grid-template-columns: 92px 1fr; margin: 4px 0; }
+.b2-reader .b2-filters input, .b2-reader .b2-filters select {
+  font-size: 13px; min-height: 32px; min-width: 0;
+  background: var(--bg); color: var(--text-value); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-btn); padding: 5px 8px;
+}
+.b2-reader .b2-filters input { flex: 1 1 190px; }
+.b2-reader .b2-filters span { margin-inline-start: auto; font-size: 12px; color: var(--text-soft); }
+.b2-layout { margin-top: 12px; }
+.b2-reader[data-list=true] .b2-layout { display: grid; gap: 16px; grid-template-columns: minmax(200px, 30%) minmax(0, 1fr); }
+.b2-layout nav { max-height: 50dvh; overflow: auto; border: 1px solid var(--border); border-radius: 5px; align-self: start; }
+.b2-layout nav button {
+  display: grid; gap: 3px; width: 100%; cursor: pointer; text-align: left;
+  grid-template-columns: minmax(0, 1fr); background: var(--bg); color: var(--text);
+  border: 0; border-inline-start: 3px solid transparent; padding: 9px; font-size: 13px;
+}
+.b2-layout nav button + button { border-top: 1px solid var(--border); }
+.b2-layout nav button:hover { background: var(--panel-alt); }
+.b2-layout nav button[aria-current=true] { border-inline-start-color: var(--accent); background: var(--sel-bg); }
+.b2-layout nav span { display: flex; gap: 6px; align-items: center; justify-content: space-between; color: var(--text-value); font-weight: 650; }
+.b2-layout nav :is(bdi,small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b2-layout nav small { color: var(--text-soft); font-size: 12px; }
+.b2-layout nav em { color: var(--accent); font-style: normal; }
+.b2-reader dl > div { display: grid; grid-template-columns: 92px minmax(0,1fr); margin: 4px 0; }
+.b2-reader dd { margin: 0; }
+.b2-reader .mail-draft, .b2-confirm { margin-top: 10px; }
+.b2-reader .mail-draft details pre { margin-bottom: 6px; }
 .b2-reader dt, .b2-reader h4 { color: var(--accent); }
 .b2-reader h4 { margin: 14px 0 5px; font-size: 12px; }
 .b2-reader pre {
@@ -38,3 +69,8 @@
 .b2-attachment bdi { flex: 1; min-width: 100px; }
 .b2-attachment span { font-size: 11px; color: var(--text-soft); }
 .field .b2-reader :is(button,input) { min-height: 36px; }
+@media (max-width: 710px) {
+  .b2-reader[data-list=true] .b2-layout { grid-template-columns: minmax(0,1fr); }
+  .b2-layout nav { max-height: 19dvh; }
+  .b2-reader .b2-filters input { flex-basis: 100%; }
+}

@@ -12,6 +12,7 @@ import { packetLabel, simulatedPws } from "../feeds";
 import { homeBeacon, stationView } from "../station";
 import { useWorkspaceState, useWorkspaceRef } from "../workspace";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import type { CommsTool } from "../tools";
 import {
   Activity,
   AlertTriangle,
@@ -55,6 +56,8 @@ interface Props {
   onClearRequest?: () => void;
   homeLocation: SavedLocation;
   onOpenDispatch?: () => void;
+  tool: CommsTool | null;
+  onToolOpened: () => void;
   contacts: CommsContact[];
   dashboard: DashboardPayload | null;
   onInspectPayload: (title: string, content: string) => void;
@@ -740,6 +743,7 @@ export const CommsView: React.FC<Props> = ({
   onClearRequest,
   homeLocation,
   onOpenDispatch,
+  tool, onToolOpened,
   contacts,
   dashboard,
   onInspectPayload,
@@ -764,6 +768,18 @@ export const CommsView: React.FC<Props> = ({
   const diagnostics = diag ?? !compact;
   const fieldDisplay = React.useContext(FieldContext);
   const streamRef = useRef<HTMLDivElement>(null);
+  const linkTools = useRef<HTMLDivElement>(null);
+  // Run only after this lazy workspace has mounted. Use the same launchers
+  // as pointer navigation so drafts, dialogs and focus return stay shared.
+  useEffect(() => {
+    if (!tool) return;
+    const button = linkTools.current?.querySelector<HTMLButtonElement>(`button[data-help="${tool}"]`);
+    if (button && !document.querySelector("dialog[open]")) {
+      button.focus();
+      button.click();
+    }
+    onToolOpened();
+  }, [tool, onToolOpened]);
   const [following, setFollowing] = useState(true);
   const [sentNotice, setSentNotice] = useState("");
   useEffect(() => {
@@ -2280,7 +2296,7 @@ export const CommsView: React.FC<Props> = ({
           <button className="chrome-btn" aria-pressed={diagnostics}
             onClick={() => setDiag(!diagnostics)}><Activity size={12} /> Diagnostics</button>
           {onOpenDispatch && <button className="chrome-btn" onClick={onOpenDispatch}><Mail size={12} /> WX Dispatch</button>}
-          <div className="link-tools">
+          <div className="link-tools" ref={linkTools}>
             <FireballPanel frame={v2Info?.wire_b64} source={packet ? "Viewed packet" : "Dashboard"}/>
             <MailDraft command="" />
             <WinlinkReader />

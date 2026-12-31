@@ -34,7 +34,17 @@ To try a short transfer, open **Dispatch → Fireball → Direct packet**, choos
 
 The final-slot meter predicts the spare bytes and the next smaller packet size that saves airtime. At +20 dB, for example, 935 bytes use 18 blocks and 936 bytes use all 19. Each measured result records the actual blocks sent across attempts. A compatible Fireball build must support `loopback --packet --variable-burst --json` for the new mode. Older Direct installations can use Full slots.
 
-With **Variable burst** selected, enable **Combined burst → Compare with Variable** to test a shared header and data waveform. This requires Fireball's `--combined-burst` option. The two runs use the same pinned bytes and MCS. Sharing the preamble saves about 272 ms per combined attempt, even for a full slot. Both runs still include the receipt and simulated turnaround. Compare total times when retries differ.
+Choose **Combined burst → Compare with Variable** to test a shared header and data waveform. This requires Fireball's `--combined-burst` option. The two runs use the same pinned bytes and MCS. Sharing the preamble saves about 272 ms per combined attempt, even for a full slot. Both runs still include the receipt and simulated turnaround. Compare total times when retries differ.
+
+Choose **Fireball → Try 1 second → Compare with Combined** to send a synthetic 64-byte WX2 through two offline loopbacks. The example uses +20 dB, a compact 150 ms receipt and 350 ms of hypothetical radio switching time. At that setting a successful first exchange takes about 917 ms. At the default 550 ms it takes 1,117 ms. **Restore setup** brings back the prior packet and settings. Custom turnaround and example runs stay out of the planner. The paired comparison requires Fireball with `--compact-receipt` and `--turnaround-ms`.
+
+### Faster access and local mail
+
+Press **K** outside an editor or use the search icon to find tools from any workspace. Search for **email**, **reply** or **Fireball**. Arrow keys select a result, Enter opens it and Esc closes search.
+
+- **Write an email** opens a plain draft. Try Check-in, Weather or Supplies. Next blank finds a missing field. The editor shows the body size, checks Winlink Express template compatibility and can replace common typographic punctuation with an undo option. The plain draft stays in the tab until reload.
+- **Read or reply to saved mail** opens up to 24 local B2F messages (8 MiB each, 24 MiB total). Search sender, subject, body or attachment names. Filter by attachments, GRIB or reply drafts. Verify the suggested recipient and choose whether to quote an excerpt. Closing and clearing the reader removes its messages and temporary replies.
+- Copy individual fields or download a template for review in Winlink Express. Skywave does not send mail or connect to an account.
 
 Open **Dispatch → Fireball** to pin a WX2 packet and test it on a simulated 2.4 kHz channel. **Auto** estimates a burst size from the packet length and SNR. A longer burst reduces acknowledgement traffic but padding can cost more on short messages. Choose **Raw bytes** for previously compressed files. At +20 dB you can try **Fixed MCS 10** to compare against Fireball’s physical-layer benchmark. Adaptive remains the default.
 
