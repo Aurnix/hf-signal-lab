@@ -7,21 +7,25 @@ Baseline [b3f6dc8](https://github.com/Aurnix/hf-signal-lab/tree/b3f6dc8305103105
 
 Keep the instrument-panel character, the linked map and meteogram, the OpenX6X00 themes and the compact weather packet. The priorities are to tell the operator what the workstation knows, keep their work intact as they move between views, and give the map room when they need it.
 
-**Suggested first assignment after the accompanying forecast patch**
+**Branch update · 31 December 2026**
 
-> Read this file, HANDOFF.md and the actual branch diff. Run the baseline tests in a disposable profile. Complete A1 and A2 as one reviewable change, including the disconnected, partial and recovery cases. Keep WX2 wire compatibility, existing themes and the working marine and HF packet views. Update the status table with tests run and residual limitations. Do not start a visual rewrite or radio transport work in that change.
+The first implementation pass covers provider health, packet handling, WX Dispatch and the Weather workspace. See [Implementation record](#implementation-record) for test results and limits. The remaining sections describe the original baseline and proposed work. Check the status table before implementing anything.
+
+**Next review**
+
+Run the interactive checks in the implementation record on Windows. Resolve any clipping or keyboard conflicts there first. Then continue B3 and extend the health model to the remaining products.
 
 The tasks below are a suggested sequence. Each row is a unit of review. Check the actual branch before starting a row. An item marked **planned** describes desired behavior, not current behavior. Existing tests and source take precedence over stale handoff claims. New paths and API fields are proposals unless explicitly identified as existing.
 
 | ID | Scope | Depends on | Status at handoff |
 |---|---|---|---|
-| [A0](#a0) | Bound reconstructed forecasts, explain absent and partial coverage | Existing codec | First patch on this branch. Field-level gaps remain in A2 |
-| [A1](#a1) | Provider health, timestamps and outage tests | Baseline | Planned |
-| [A2](#a2) | Missing values through charts, alerts, bulletins, radio preview and exports | A1 | Planned |
-| [A3](#a3) | Operator and viewed locations, packet selection and recovery | A1 | Planned |
-| [A4](#a4) | Separate Saildocs export from local packet production | A0 | Planned |
-| [B1](#b1) | Workspace lifetime and persistence | A3 | Planned |
-| [B2](#b2) | Responsive shell, layout presets, typography and key handling | B1 | Planned |
+| [A0](#a0) | Bound reconstructed forecasts, explain absent and partial coverage | Existing codec | Implemented, including gaps between individual readings |
+| [A1](#a1) | Provider health, timestamps and outage tests | Baseline | Weather, space products, wave source and grid status implemented. Other feeds remain |
+| [A2](#a2) | Missing values through charts, alerts, bulletins, radio preview and exports | A1 | Core telemetry, charts, bulletins and WX2 export updated. Audit remaining views and edge cases |
+| [A3](#a3) | Operator and viewed locations, packet selection and recovery | A1 | Automatic packet takeover removed. Home, viewed location and packet return separated. Further race testing pending |
+| [A4](#a4) | Separate Saildocs export from local packet production | A0 | Copy, preview, verified save and explicit load implemented |
+| [B1](#b1) | Workspace lifetime and persistence | A3 | In-memory drafts, bounded session history, route inputs and selections implemented. Full viewport restore pending |
+| [B2](#b2) | Responsive shell, layout presets, typography and key handling | B1 | Three presets, adjustable rails, chart split, map focus and compact waterfall implemented. Native visual checks pending |
 | [B3](#b3) | Map layers, forecast time and source inspection | B2, A1 | Planned |
 | [B4](#b4) | First run, documentation, offline installation and CI | Start now, finish after B2 | Planned |
 | [C1](#c1) | Station history and event recorder | A1–A3 | Planned |
@@ -433,4 +437,34 @@ Next smallest independent change
 
 [44830b7](https://github.com/Aurnix/hf-signal-lab/commit/44830b7803bee37ac3a594d9d85e57230a7b1042) implements the A0 horizon fix and adds 12 regression cases in tests/test_hf_forecast.py. It rejects unusable offsets and empty slots for the display, keeps the last usable duplicate, preserves UTC minutes and includes the final received hour. A frame with no usable future slots retains current conditions with an empty hourly list. The meteogram labels snapshots, shows the packet horizon and explains missing products. The model selector is hidden while viewing a packet. The wire codec and saved frame format are unchanged.
 
-Verification included 34 passing Python tests, TypeScript plus the Vite production build, and a server-rendered Weather view with snapshot, +6h, +24h and +48h fixtures. Vite warned about chunk size and the test suite emitted a TestClient deprecation warning. Native rendering, pointer interactions, live providers, actual RF and device behavior remain unverified. This patch does not correct provider health, per-field imputation, advisory status, automatic packet selection or location ownership. Continue with A1 and A2.
+Verification included 34 passing Python tests, TypeScript plus the Vite production build, and a server-rendered Weather view with snapshot, +6h, +24h and +48h fixtures. Vite warned about chunk size and the test suite emitted a TestClient deprecation warning. Native rendering, pointer interactions, live providers, actual RF and device behavior remain unverified. The follow-up work below addresses the provider and workspace issues identified after that patch.
+
+## Implementation record
+
+[Provider health](https://github.com/Aurnix/hf-signal-lab/commit/c5d58af477abc2b47e7b62b6e18420209644bf15) · [Data checks and local packet preview](https://github.com/Aurnix/hf-signal-lab/commit/c30ac56f27808d75d3020d9bb15d0a1aa7a779d5) · [Workspace and Dispatch](https://github.com/Aurnix/hf-signal-lab/commit/cb3aef8da3ac06b4537df94c81c331e6dc56a0dd)
+
+### What changed
+
+- Open the feed status button in the top bar to inspect each product's retrieval time, observation time when known, and current status. Weather, aviation, NWS alerts, air quality, SWPC products and waves have separate data where available. A cached response retains its original age. The dashboard schedules a new request around product expiry and pauses automatic refresh for a selected packet.
+- A verified empty NWS response can show clear. An outage, unsupported location, expired response or packet without coverage cannot. A missing wave, surface wind or advisory input precludes a favorable marine rating. The existing favorable test now supplies an explicit empty alert list and separately asserts the missing-coverage behavior.
+- WX2 keeps its existing wire format. The dashboard suppresses binary generation without a fresh surface and omits expired contributing products when building a new frame. Interpolation requires both endpoints for the individual field. The simpler partial chart breaks the line at gaps and has a keyboard-operable hour control. A missing measurement is distinct from a measured zero.
+- Select a packet explicitly from the inbox. Returning to the live dashboard requires fresh surface data. Imports, local weather, local GFS and simulations have separate origin labels. Older records remain readable. Origin labels describe the workflow used to store the packet.
+- In Dispatch, copy a Saildocs query or preview a local GFS packet for one forecast hour. Saving rechecks the encoded bytes. A different model run that changes the bytes returns HTTP 409 and requires another preview. Load the saved packet separately. The route shortcut still directly saves a single f00 area snapshot.
+- Weather offers Standard, Forecast and Radio layouts. Drag a divider, focus it and use the arrows, or double-click it to reset. Home and End reach its limits. M temporarily hides the side panels, meteogram and waterfall. The Standard preset automatically hides the directory below 1320 px. Use Directory to bring it back.
+- Layout preferences use `hf-signal-lab.weather-layout.v1` in local storage. Existing waterfall preferences carry forward. Reset layout restores the standard geometry. Comms drafts are separated by peer. The bounded message and frame lists, selected views, route inputs and Dispatch coordinates last for the window session. Closing or reloading the app clears that working state. Recompute a route after returning to the map. WebGL instances and pending requests stay with their mounted view.
+
+### Checks performed
+
+In an isolated working copy and profile, 49 Python tests passed with `python -m pytest -q`. From `frontend`, seven selector and geometry tests passed with `npm test` on Node 24, and `npm run build` completed TypeScript and Vite. The frontend tests use Node's TypeScript stripping support. The backend fixtures cover provider failure, partial recovery, stale SWPC observations, missing wind direction, stale waves, exact preview matching, duplicate saves and explicit packet selection. The storm test now dates its simulated observations relative to the test clock.
+
+A separate local React server-render check exercised Weather, Comms, Space and Dispatch with three FastAPI fixtures each. The cases were disconnected, partial with valid zero readings, and a selected packet. All twelve rendered without exceptions or visible NaN, Infinity or undefined strings. Arithmetic checks covered 1180, 1280, 1320, 1366, 1560 and 1920 px wide layouts. Vite warned about the application and MapLibre chunk sizes. FastAPI TestClient emitted an httpx deprecation warning.
+
+### Remaining interactive checks
+
+1. At 1180×740 and 1366×768 with Windows scaling, inspect the header, dashboard rails, forecast tabs and Dispatch controls. Repeat at 1560×940 and 1920×1080. Confirm the map canvas follows divider drags and reset, and that the overlay does not drift when toggling M.
+2. Open Feed Status. Check Tab, Escape and focus restoration. Verify that Space on a focused button and arrows on a divider or range control leave forecast playback alone.
+3. Type drafts for two peers. Switch workspaces and back. Check each draft, the frame sequence, a cleared log and a route edit during a pending calculation. Check that compute results from the previous route stay hidden.
+4. Confirm live provider payloads and cached GFS behavior on a connected machine. Exercise a model update between preview and save. Inspect an imported WX2 file and a locally created packet in the device preview.
+5. Recheck rapid location changes, adding or deleting a QTH while viewing a packet, and a failed return to live data. Extend independent age checks to ancillary products such as TAF, tides, radar and satellite imagery.
+
+Interactive browser and WebView2 behavior, Windows scaling, live endpoints, hardware and over-the-air transport remain unverified. No new RF transport or background recording was introduced.
