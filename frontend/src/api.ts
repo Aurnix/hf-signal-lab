@@ -20,10 +20,11 @@ async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   bootstrap: () => jsonReq<BootstrapPayload>("/api/bootstrap"),
-  dashboard: (locationId?: string, includeSynoptic = true) => {
+  dashboard: (locationId?: string, includeSynoptic = true, hfRxId?: string) => {
     const qs = new URLSearchParams();
     if (locationId) qs.set("location_id", locationId);
     qs.set("include_synoptic", String(includeSynoptic));
+    if (hfRxId) qs.set("hf_rx_id", hfRxId);
     return jsonReq<DashboardPayload>(`/api/dashboard?${qs.toString()}`);
   },
   synopticViewport: (
@@ -58,6 +59,126 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ wire_b64: wireB64 }),
+    }),
+  ingestWxPacket: (body: {
+    wire_b64: string;
+    from_callsign?: string;
+    freq_hz?: number;
+    mode?: string;
+    snr_db?: number;
+    station_name?: string;
+  }) =>
+    jsonReq<{
+      packet: import("./types").HfRxPacketRecord;
+      decoded: import("./types").WxGridV2Decoded;
+      dashboard: DashboardPayload;
+    }>("/api/wx-bundle/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  listHfRxPackets: () =>
+    jsonReq<{
+      packets: import("./types").HfRxPacketRecord[];
+      pins: import("./types").HfRxMapPin[];
+    }>("/api/hf-rx"),
+  hfRxDashboard: (packetId: string) =>
+    jsonReq<DashboardPayload>(`/api/hf-rx/${encodeURIComponent(packetId)}/dashboard`),
+  deleteHfRxPacket: (packetId: string) =>
+    jsonReq<{ packets: import("./types").HfRxPacketRecord[] }>(
+      `/api/hf-rx/${encodeURIComponent(packetId)}`,
+      { method: "DELETE" }
+    ),
+  simulateHfPeer: (body: {
+    preset?: string;
+    from_callsign?: string;
+    station_name?: string;
+    lat?: number;
+    lon?: number;
+    fhr?: number;
+  }) =>
+    jsonReq<{
+      packet: import("./types").HfRxPacketRecord;
+      decoded: import("./types").WxGridV2Decoded;
+      dashboard: DashboardPayload;
+    }>("/api/hf-rx/simulate-peer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  winlinkCatalog: () =>
+    jsonReq<{ products: import("./types").WinlinkCatalogItem[] }>("/api/winlink/catalog"),
+  winlinkProduct: (productId: string, refresh = false) =>
+    jsonReq<import("./types").WinlinkProductPayload>(
+      `/api/winlink/product/${encodeURIComponent(productId)}?refresh=${refresh}`
+    ),
+  saildocsEstimate: (body: {
+    lat_min: number;
+    lat_max: number;
+    lon_min: number;
+    lon_max: number;
+    res_deg?: number;
+    hours?: number[];
+    fields?: string[];
+  }) =>
+    jsonReq<Record<string, unknown>>("/api/winlink/saildocs-estimate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  winlinkGribRequest: (body: {
+    lat_min: number;
+    lat_max: number;
+    lon_min: number;
+    lon_max: number;
+    res_deg?: number;
+    hours?: number[];
+    fields?: string[];
+    fhr?: number;
+    from_callsign?: string;
+    station_name?: string;
+    ingest?: boolean;
+  }) =>
+    jsonReq<{
+      saildocs_cmd: string;
+      v2_binary: import("./types").WxGridV2Info;
+      packet?: import("./types").HfRxPacketRecord;
+      dashboard?: DashboardPayload;
+      bounds: { lat_min: number; lat_max: number; lon_min: number; lon_max: number };
+      center_obs?: Record<string, unknown>;
+    }>("/api/winlink/grib-request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  routePresets: () =>
+    jsonReq<{ presets: Record<string, import("./types").RoutePreset> }>("/api/route/presets"),
+  routeWeather: (body: {
+    waypoints: import("./types").RouteWaypoint[];
+    speed_kt?: number;
+    departure_utc?: string;
+  }) =>
+    jsonReq<import("./types").RouteWeatherPayload>("/api/route/weather", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  offlineCoastlines: () => jsonReq<Record<string, unknown>>("/api/geo/coastlines"),
+  offlineGraticule: (step = 15) =>
+    jsonReq<Record<string, unknown>>(`/api/geo/graticule?step=${step}`),
+  offlineReadiness: () =>
+    jsonReq<import("./types").OfflineReadiness>("/api/offline/readiness"),
+  prestageOffgrid: (body?: { lat?: number; lon?: number; fhrs?: number[] }) =>
+    jsonReq<{
+      status: string;
+      gfs_ok: number[];
+      gfs_failed: number[];
+      hrrr_ok: number[];
+      readiness: import("./types").OfflineReadiness;
+    }>("/api/offline/prestage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
     }),
   searchLocations: (q: string) =>
     jsonReq<{ query: string; results: SearchCandidate[] }>(

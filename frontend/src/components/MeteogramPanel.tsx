@@ -5,6 +5,7 @@ import type {
   DashboardPayload,
   Grid48Row,
   HourlyPoint,
+  MarinePayload,
   UnitSystem,
 } from "../types";
 
@@ -16,7 +17,7 @@ interface Props {
   activeForecastHour?: number;
 }
 
-type ChartTab = "24h" | "48h" | "wind" | "precip" | "baro" | "7day";
+type ChartTab = "24h" | "48h" | "wind" | "precip" | "baro" | "7day" | "marine";
 type SpreadRisk = "none" | "dew" | "fog" | "icing";
 
 interface AxisScale {
@@ -61,10 +62,60 @@ const SPREAD_BOTTOM = baseY;
 const SPREAD_H = SPREAD_BOTTOM - SPREAD_TOP;
 const SPREAD_RISK_C = 2.5;
 const HPA_TO_INHG = 0.0295299831;
+const M_TO_FT = 3.280839895;
+
+type MarineHourlyRaw = NonNullable<MarinePayload["hourly_48h"]>[number] & {
+  swell_wave_m?: number | null;
+  swell_wave_ft?: number | null;
+  swell_wave_period_s?: number | null;
+  wind_wave_ft?: number | null;
+  wave_dir_deg?: number | null;
+  wave_dir_card?: string | null;
+};
+
+type MarineCurrentRaw = NonNullable<MarinePayload["current"]> & {
+  swell_wave_m?: number | null;
+  swell_wave_ft?: number | null;
+  swell_wave_period_s?: number | null;
+  swell_wave_dir_deg?: number | null;
+  swell_wave_dir_card?: string | null;
+  wind_kt?: number | null;
+  gust_kt?: number | null;
+};
+
+interface MarinePoint {
+  offset_h: number;
+  time: string;
+  utcMs: number | null;
+  waveM: number | null;
+  waveFt: number | null;
+  waveDisp: number | null;
+  swellM: number | null;
+  swellFt: number | null;
+  swellDisp: number | null;
+  periodS: number | null;
+  swellPeriodS: number | null;
+  windWaveM: number | null;
+  windWaveFt: number | null;
+  windWaveDisp: number | null;
+  sstC: number | null;
+  sstF: number | null;
+  waveDirCard: string;
+}
+
+interface TideMarker {
+  x: number;
+  type: "H" | "L";
+  heightDisp: number;
+  heightLabel: string;
+  timeUtc: string;
+  showLabel: boolean;
+}
 
 const EMPTY_HOURLY: HourlyPoint[] = [];
 const EMPTY_GRID48: Grid48Row[] = [];
 const EMPTY_DAILY: DailyPoint[] = [];
+const EMPTY_MARINE_HOURLY: MarineHourlyRaw[] = [];
 
 function finiteOr(v: number | null | undefined, fallback: number): number {
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
@@ -272,6 +323,273 @@ function wxColor(abbr: string): string {
   return "var(--ok)";
 }
 
+function finiteOrNull(v: number | null | undefined): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function toHeightM(m: number | null | undefined, ft: number | null | undefined): number | null {
+  const mv = finiteOrNull(m);
+  if (mv !== null) return mv;
+  const fv = finiteOrNull(ft);
+  if (fv !== null) return fv / M_TO_FT;
+  return null;
+}
+
+function toHeightFt(m: number | null | undefined, ft: number | null | undefined): number | null {
+  const fv = finiteOrNull(ft);
+  if (fv !== null) return fv;
+  const mv = finiteOrNull(m);
+  if (mv !== null) return mv * M_TO_FT;
+  return null;
+}
+
+function fmtWaveHeight(
+  m: number | null | undefined,
+  ft: number | null | undefined,
+  units: UnitSystem
+): string {
+  if (units === "metric") {
+    const val = toHeightM(m, ft);
+    return val !== null ? `${val.toFixed(2)} m` : "—";
+  }
+  const val = toHeightFt(m, ft);
+  return val !== null ? `${val.toFixed(1)} ft` : "—";
+}
+
+function fmtWaveCompact(
+  m: number | null | undefined,
+  ft: number | null | undefined,
+  units: UnitSystem
+): string {
+  if (units === "metric") {
+    const val = toHeightM(m, ft);
+    return val !== null ? `${val.toFixed(1)}m` : "—";
+  }
+  const val = toHeightFt(m, ft);
+  return val !== null ? `${val.toFixed(1)}ft` : "—";
+}
+
+function fmtSst(
+  sstC: number | null | undefined,
+  sstF: number | null | undefined,
+  units: UnitSystem
+): string {
+  const c = finiteOrNull(sstC);
+  const f = finiteOrNull(sstF);
+  if (units === "imperial") {
+    const val = f !== null ? f : c !== null ? (c * 9) / 5 + 32 : null;
+    return val !== null ? `${val.toFixed(1)}°F` : "—";
+  }
+  const val = c !== null ? c : f !== null ? ((f - 32) * 5) / 9 : null;
+  return val !== null ? `${val.toFixed(1)}°C` : "—";
+}
+
+function beaufortFromWindKt(windKt: number | null | undefined): { force: number; label: string } | null {
+  const w = finiteOrNull(windKt);
+  if (w === null || w < 0) return null;
+  const thresholds: [number, number, string][] = [
+    [1, 0, "Calm"],
+    [4, 1, "Light Air"],
+    [7, 2, "Light Breeze"],
+    [11, 3, "Gentle Breeze"],
+    [17, 4, "Moderate Breeze"],
+    [22, 5, "Fresh Breeze"],
+    [28, 6, "Strong Breeze"],
+    [34, 7, "Near Gale"],
+    [41, 8, "Gale"],
+    [48, 9, "Strong Gale"],
+    [56, 10, "Storm"],
+    [64, 11, "Violent Storm"],
+  ];
+  for (const [limit, force, label] of thresholds) {
+    if (w < limit) return { force, label };
+  }
+  return { force: 12, label: "Hurricane" };
+}
+
+function douglasFromWaveM(waveM: number | null | undefined): { code: number | null; label: string } | null {
+  const h = finiteOrNull(waveM);
+  if (h === null || h < 0) return null;
+  if (h === 0) return { code: 0, label: "Glassy" };
+  const thresholds: [number, number, string][] = [
+    [0.1, 1, "Calm"],
+    [0.5, 2, "Smooth"],
+    [1.25, 3, "Slight"],
+    [2.5, 4, "Moderate"],
+    [4.0, 5, "Rough"],
+    [6.0, 6, "Very Rough"],
+    [9.0, 7, "High"],
+    [14.0, 8, "Very High"],
+  ];
+  for (const [limit, code, label] of thresholds) {
+    if (h < limit) return { code, label };
+  }
+  if (h === 14.0) return { code: 8, label: "Very High" };
+  return { code: 9, label: "Phenomenal" };
+}
+
+function deriveSafetyFallback(
+  waveM: number | null,
+  periodS: number | null,
+  windKt: number | null,
+  gustKt: number | null,
+  sstC: number | null
+): { rating: string; tone: "ok" | "warn" | "err"; summary: string } | null {
+  if (waveM === null && periodS === null && windKt === null && sstC === null) return null;
+  let level: 0 | 1 | 2 = 0;
+  const notes: string[] = [];
+  if (waveM !== null) {
+    if (waveM >= 2.5) {
+      level = 2;
+      notes.push(`Heavy seas (${waveM.toFixed(1)} m)`);
+    } else if (waveM >= 1.5) {
+      if (level < 1) level = 1;
+      notes.push(`Moderate seas (${waveM.toFixed(1)} m)`);
+    }
+  }
+  if (windKt !== null) {
+    if (windKt >= 25) {
+      level = 2;
+      notes.push(`High wind (${Math.round(windKt)} kt)`);
+    } else if (windKt >= 15) {
+      if (level < 1) level = 1;
+      notes.push(`Fresh wind (${Math.round(windKt)} kt)`);
+    }
+  }
+  if (gustKt !== null) {
+    if (gustKt >= 33) {
+      level = 2;
+      notes.push(`Gale gusts (${Math.round(gustKt)} kt)`);
+    } else if (gustKt >= 20) {
+      if (level < 1) level = 1;
+      notes.push(`Gusty (${Math.round(gustKt)} kt)`);
+    }
+  }
+  if (periodS !== null && periodS > 0 && periodS < 7 && (waveM === null || waveM >= 0.6)) {
+    if (level < 1) level = 1;
+    notes.push(`Short period (${periodS.toFixed(1)} s)`);
+  }
+  if (sstC !== null && sstC < 6) {
+    if (level < 1) level = 1;
+    notes.push(`Cold water (${sstC.toFixed(1)}°C)`);
+  }
+  if (level === 2) {
+    return { rating: "NO-GO", tone: "err", summary: notes.join(" · ") || "Hazardous sea state." };
+  }
+  if (level === 1) {
+    return { rating: "CAUTION", tone: "warn", summary: notes.join(" · ") || "Marginal marine conditions." };
+  }
+  return { rating: "GO", tone: "ok", summary: "Favorable sea state & wind snapshot." };
+}
+
+function safetyColors(tone: string | undefined, rating: string | undefined): {
+  fg: string;
+  bg: string;
+  border: string;
+} {
+  const r = (rating || "").toUpperCase();
+  if (tone === "err" || r === "NO-GO") {
+    return {
+      fg: "var(--err)",
+      bg: "rgba(239, 68, 68, 0.16)",
+      border: "rgba(239, 68, 68, 0.55)",
+    };
+  }
+  if (tone === "warn" || r === "CAUTION") {
+    return {
+      fg: "var(--warn)",
+      bg: "rgba(245, 158, 11, 0.16)",
+      border: "rgba(245, 158, 11, 0.55)",
+    };
+  }
+  return {
+    fg: "var(--ok)",
+    bg: "rgba(34, 197, 94, 0.15)",
+    border: "rgba(34, 197, 94, 0.5)",
+  };
+}
+
+function parseIsoToUtcMs(iso: string | undefined, utcOffsetSeconds: number): number | null {
+  if (typeof iso !== "string" || !iso.trim()) return null;
+  const s = iso.trim();
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const ms = Date.parse(s);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const localAsUtc = Date.UTC(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+    Number(m[6] || "0")
+  );
+  return localAsUtc - utcOffsetSeconds * 1000;
+}
+
+function buildNullableLinePath(xs: number[], ys: (number | null)[]): string {
+  let d = "";
+  let penDown = false;
+  for (let i = 0; i < xs.length && i < ys.length; i++) {
+    const x = xs[i];
+    const y = ys[i];
+    if (!Number.isFinite(x) || y === null || !Number.isFinite(y)) {
+      penDown = false;
+      continue;
+    }
+    d += `${penDown ? " L" : d.length === 0 ? "M" : " M"}${x.toFixed(1)},${y.toFixed(1)}`;
+    penDown = true;
+  }
+  return d.trim();
+}
+
+function buildNullableAreaPath(
+  xs: number[],
+  ys: (number | null)[],
+  baselineY = baseY
+): string {
+  let d = "";
+  let segStartX: number | null = null;
+  let segLastX: number | null = null;
+  let segLine = "";
+
+  const flush = () => {
+    if (segLine && segStartX !== null && segLastX !== null) {
+      d += `${d.length ? " " : ""}${segLine} L${segLastX.toFixed(1)},${baselineY.toFixed(
+        1
+      )} L${segStartX.toFixed(1)},${baselineY.toFixed(1)} Z`;
+    }
+    segStartX = null;
+    segLastX = null;
+    segLine = "";
+  };
+
+  for (let i = 0; i < xs.length && i < ys.length; i++) {
+    const x = xs[i];
+    const y = ys[i];
+    if (!Number.isFinite(x) || y === null || !Number.isFinite(y)) {
+      flush();
+      continue;
+    }
+    if (segStartX === null) {
+      segStartX = x;
+      segLine = `M${x.toFixed(1)},${y.toFixed(1)}`;
+    } else {
+      segLine += ` L${x.toFixed(1)},${y.toFixed(1)}`;
+    }
+    segLastX = x;
+  }
+  flush();
+  return d;
+}
+
+function fmtTideUtcShort(iso: string): string {
+  if (!iso || iso.length < 16) return iso || "—";
+  return `${iso.slice(5, 10)} ${iso.slice(11, 16)}Z`;
+}
+
 export const MeteogramPanel: React.FC<Props> = ({
   dashboard,
   units,
@@ -303,13 +621,133 @@ export const MeteogramPanel: React.FC<Props> = ({
   const grid48 = dashboard?.weather.grid_48h ?? EMPTY_GRID48;
   const daily = dashboard?.weather.daily ?? EMPTY_DAILY;
   const cur = dashboard?.weather.current;
+  const hfRxMeta = dashboard?.hf_rx_meta ?? null;
+  const marine = dashboard?.marine ?? null;
+  const marineAvailable = Boolean(marine?.available);
+  const marineCur = (marine?.current ?? null) as MarineCurrentRaw | null;
+  const marineHourlyRaw = (marine?.hourly_48h ?? EMPTY_MARINE_HOURLY) as MarineHourlyRaw[];
+  const utcOffsetSeconds = finiteOr(dashboard?.weather.utc_offset_seconds, 0);
 
+  const isMarineTab = tab === "marine";
   const is48Tab = tab === "48h" || tab === "baro";
   const isBaroTab = tab === "baro";
   const slice: HourlyPoint[] = useMemo(
     () => (is48Tab ? hourly.slice(0, 48) : hourly.slice(0, 24)),
     [hourly, is48Tab]
   );
+
+  const marinePoints: MarinePoint[] = useMemo(() => {
+    if (!marineAvailable || !marineHourlyRaw.length) return [];
+    const useMetric = units === "metric";
+    return marineHourlyRaw.slice(0, 48).map((row, i) => {
+      const waveM = toHeightM(row.wave_m, row.wave_ft);
+      const waveFt = toHeightFt(row.wave_m, row.wave_ft);
+      const swellM = toHeightM(row.swell_m ?? row.swell_wave_m, row.swell_ft ?? row.swell_wave_ft);
+      const swellFt = toHeightFt(row.swell_m ?? row.swell_wave_m, row.swell_ft ?? row.swell_wave_ft);
+      const windWaveM = toHeightM(row.wind_wave_m, row.wind_wave_ft);
+      const windWaveFt = toHeightFt(row.wind_wave_m, row.wind_wave_ft);
+      const swellPeriodS = finiteOrNull(row.swell_period_s ?? row.swell_wave_period_s);
+      const periodS = finiteOrNull(row.wave_period_s) ?? swellPeriodS;
+      const offsetH =
+        typeof row.offset_h === "number" && Number.isFinite(row.offset_h)
+          ? row.offset_h
+          : i;
+      return {
+        offset_h: offsetH,
+        time: row.time || "",
+        utcMs: parseIsoToUtcMs(row.time, utcOffsetSeconds),
+        waveM,
+        waveFt,
+        waveDisp: useMetric ? waveM : waveFt,
+        swellM,
+        swellFt,
+        swellDisp: useMetric ? swellM : swellFt,
+        periodS,
+        swellPeriodS,
+        windWaveM,
+        windWaveFt,
+        windWaveDisp: useMetric ? windWaveM : windWaveFt,
+        sstC: finiteOrNull(row.sst_c),
+        sstF: finiteOrNull(row.sst_f),
+        waveDirCard: typeof row.wave_dir_card === "string" ? row.wave_dir_card : "",
+      };
+    });
+  }, [marineAvailable, marineHourlyRaw, units, utcOffsetSeconds]);
+
+  const hasMarineHourly = marineAvailable && marinePoints.length > 0;
+  const marineHeightUnit = units === "metric" ? "m" : "ft";
+
+  const marineSummary = useMemo(() => {
+    const firstPt = marinePoints.length > 0 ? marinePoints[0] : null;
+    const waveM = toHeightM(marineCur?.wave_m, marineCur?.wave_ft) ?? firstPt?.waveM ?? null;
+    const waveFt = toHeightFt(marineCur?.wave_m, marineCur?.wave_ft) ?? firstPt?.waveFt ?? null;
+    const swellM =
+      toHeightM(
+        marineCur?.swell_m ?? marineCur?.swell_wave_m,
+        marineCur?.swell_ft ?? marineCur?.swell_wave_ft
+      ) ??
+      firstPt?.swellM ??
+      null;
+    const swellFt =
+      toHeightFt(
+        marineCur?.swell_m ?? marineCur?.swell_wave_m,
+        marineCur?.swell_ft ?? marineCur?.swell_wave_ft
+      ) ??
+      firstPt?.swellFt ??
+      null;
+    const swellPeriodS =
+      finiteOrNull(marineCur?.swell_period_s ?? marineCur?.swell_wave_period_s) ??
+      firstPt?.swellPeriodS ??
+      null;
+    const wavePeriodS =
+      finiteOrNull(marineCur?.wave_period_s) ?? firstPt?.periodS ?? swellPeriodS;
+    const windWaveM =
+      toHeightM(marineCur?.wind_wave_m, marineCur?.wind_wave_ft) ?? firstPt?.windWaveM ?? null;
+    const windWaveFt =
+      toHeightFt(marineCur?.wind_wave_m, marineCur?.wind_wave_ft) ?? firstPt?.windWaveFt ?? null;
+    const swellDirCard =
+      (marineCur?.swell_dir_card || marineCur?.swell_wave_dir_card || "").trim();
+    const swellDirDeg = finiteOrNull(marineCur?.swell_dir_deg ?? marineCur?.swell_wave_dir_deg);
+    const waveDirCard = (marineCur?.wave_dir_card || firstPt?.waveDirCard || "").trim();
+    const sstC = finiteOrNull(marineCur?.sst_c) ?? firstPt?.sstC ?? null;
+    const sstF = finiteOrNull(marineCur?.sst_f) ?? firstPt?.sstF ?? null;
+    const effWindKt = finiteOrNull(marineCur?.wind_kt) ?? finiteOrNull(cur?.wind_kt);
+    const effGustKt = finiteOrNull(marineCur?.gust_kt) ?? finiteOrNull(cur?.gust_kt);
+
+    const beaufort = marineCur?.beaufort ?? beaufortFromWindKt(effWindKt);
+    const douglas = marineCur?.douglas ?? douglasFromWaveM(waveM);
+    const rawSafety = marine?.safety;
+    const safety =
+      rawSafety && rawSafety.rating && rawSafety.rating !== "N/A"
+        ? rawSafety
+        : deriveSafetyFallback(waveM, swellPeriodS ?? wavePeriodS, effWindKt, effGustKt, sstC);
+
+    const douglasLabel = douglas
+      ? douglas.code != null
+        ? `Douglas ${douglas.code}: ${douglas.label}`
+        : douglas.label
+      : null;
+
+    return {
+      waveM,
+      waveFt,
+      swellM,
+      swellFt,
+      swellPeriodS,
+      wavePeriodS,
+      windWaveM,
+      windWaveFt,
+      swellDirCard,
+      swellDirDeg,
+      waveDirCard,
+      sstC,
+      sstF,
+      beaufort,
+      douglas,
+      douglasLabel,
+      safety,
+    };
+  }, [marine?.safety, marineCur, marinePoints, cur?.wind_kt, cur?.gust_kt]);
 
   const parsedSunrise = useMemo(
     () => parseStrictHourOfDay(cur?.sunrise),
@@ -677,13 +1115,157 @@ export const MeteogramPanel: React.FC<Props> = ({
     };
   }, [slice, series, tempScale, baroScale, windScale, precipScale, spreadMaxC, is48Tab, units]);
 
+  const { waveScale, periodScale } = useMemo(() => {
+    const heights: number[] = [];
+    const periods: number[] = [];
+    for (const pt of marinePoints) {
+      if (pt.waveDisp !== null && Number.isFinite(pt.waveDisp)) heights.push(pt.waveDisp);
+      if (pt.swellDisp !== null && Number.isFinite(pt.swellDisp)) heights.push(pt.swellDisp);
+      if (pt.periodS !== null && Number.isFinite(pt.periodS)) periods.push(pt.periodS);
+    }
+    const maxH = heights.length ? Math.max(...heights) : units === "metric" ? 2 : 6;
+    const maxP = periods.length ? Math.max(...periods) : 16;
+    return {
+      waveScale: niceScale(
+        0,
+        Math.max(maxH, units === "metric" ? 0.8 : 2),
+        4,
+        units === "metric" ? [0.25, 0.5, 1, 2, 3, 5] : [0.5, 1, 2, 3, 4, 5, 10],
+        true
+      ),
+      periodScale: niceScale(0, Math.max(maxP, 8), 4, [2, 3, 4, 5, 6, 8, 10], true),
+    };
+  }, [marinePoints, units]);
+
+  const marineChart = useMemo(() => {
+    const n = marinePoints.length;
+    const xs = Array.from({ length: n }, (_, i) =>
+      padL + plotInsetX + (n > 1 ? (i / (n - 1)) * innerPlotW : innerPlotW / 2)
+    );
+    const waveSpan = Math.max(0.25, waveScale.max);
+    const periodSpan = Math.max(1, periodScale.max);
+    const yWave = (v: number | null) =>
+      v === null || !Number.isFinite(v)
+        ? null
+        : padT + plotH - (clamp(v, 0, waveSpan * 1.05) / waveSpan) * plotH;
+    const yPeriod = (v: number | null) =>
+      v === null || !Number.isFinite(v)
+        ? null
+        : padT + plotH - (clamp(v, 0, periodSpan * 1.05) / periodSpan) * plotH;
+
+    const waveYs = marinePoints.map((pt) => yWave(pt.waveDisp));
+    const swellYs = marinePoints.map((pt) => yWave(pt.swellDisp));
+    const periodYs = marinePoints.map((pt) => yPeriod(pt.periodS));
+
+    const tickStep = 8;
+    const rawTickIdxs: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (i % tickStep === 0 || i === n - 1) rawTickIdxs.push(i);
+    }
+    const xTicks: { idx: number; x: number; label: string; isDayMark: boolean }[] = [];
+    for (const idx of rawTickIdxs) {
+      const x = xs[idx];
+      const prev = xTicks[xTicks.length - 1];
+      if (prev && Math.abs(x - prev.x) < 34) {
+        if (idx === n - 1) xTicks.pop();
+        else continue;
+      }
+      const hhmm = fmtIsoHHMM(marinePoints[idx]?.time, "");
+      const isMidnight = idx > 0 && hhmm === "00:00";
+      const curDate = fmtIsoMMDD(marinePoints[idx]?.time, "");
+      xTicks.push({
+        idx,
+        x,
+        label: isMidnight ? curDate || hhmm : hhmm || `+${Math.round(marinePoints[idx].offset_h)}h`,
+        isDayMark: isMidnight,
+      });
+    }
+
+    // NOAA CO-OPS High/Low tide markers interpolated at exact UTC offsets
+    const tideMarkers: TideMarker[] = [];
+    const preds = marine?.tides?.predictions ?? [];
+    if (preds.length > 0 && n > 1) {
+      const timePts: { ms: number; x: number }[] = [];
+      for (let i = 0; i < n; i++) {
+        const ms = marinePoints[i].utcMs;
+        if (ms !== null && Number.isFinite(ms)) timePts.push({ ms, x: xs[i] });
+      }
+      if (timePts.length > 1) {
+        const minMs = timePts[0].ms;
+        const maxMs = timePts[timePts.length - 1].ms;
+        const rawMarkers: TideMarker[] = [];
+        for (const p of preds) {
+          const ms = parseIsoToUtcMs(p.time_utc, 0);
+          if (ms === null || ms < minMs || ms > maxMs) continue;
+          let tx = timePts[0].x;
+          for (let j = 1; j < timePts.length; j++) {
+            if (ms <= timePts[j].ms) {
+              const span = timePts[j].ms - timePts[j - 1].ms;
+              const frac = span > 0 ? clamp((ms - timePts[j - 1].ms) / span, 0, 1) : 0;
+              tx = timePts[j - 1].x + frac * (timePts[j].x - timePts[j - 1].x);
+              break;
+            }
+          }
+          const hDisp = units === "metric" ? finiteOr(p.height_m, 0) : finiteOr(p.height_ft, 0);
+          rawMarkers.push({
+            x: tx,
+            type: p.type === "H" ? "H" : "L",
+            heightDisp: hDisp,
+            heightLabel: units === "metric" ? `${hDisp.toFixed(1)}m` : `${hDisp.toFixed(1)}ft`,
+            timeUtc: p.time_utc,
+            showLabel: true,
+          });
+        }
+        // Keep H labels and L labels spaced apart to avoid text collisions
+        let lastHx = -999;
+        let lastLx = -999;
+        for (const m of rawMarkers.sort((a, b) => a.x - b.x)) {
+          if (m.type === "H") {
+            if (m.x - lastHx < 46) m.showLabel = false;
+            else lastHx = m.x;
+          } else {
+            if (m.x - lastLx < 46) m.showLabel = false;
+            else lastLx = m.x;
+          }
+          tideMarkers.push(m);
+        }
+      }
+    }
+
+    return {
+      xs,
+      waveYs,
+      swellYs,
+      periodYs,
+      waveAreaPath: buildNullableAreaPath(xs, waveYs, baseY),
+      waveLinePath: buildNullableLinePath(xs, waveYs),
+      swellLinePath: buildNullableLinePath(xs, swellYs),
+      periodLinePath: buildNullableLinePath(xs, periodYs),
+      xTicks,
+      tideMarkers,
+    };
+  }, [marinePoints, marine?.tides?.predictions, waveScale, periodScale, units]);
+
   // Daylight / twilight / nighttime vertical background shading bands + sunrise/sunset markers
+  const activeXs = isMarineTab ? marineChart.xs : chart.xs;
+  const activeTimes = useMemo(
+    () => (isMarineTab ? marinePoints.map((p) => p.time) : slice.map((p) => p.time)),
+    [isMarineTab, marinePoints, slice]
+  );
+  const activeOffsets = useMemo(
+    () =>
+      isMarineTab
+        ? marinePoints.map((p) => p.offset_h)
+        : slice.map((p, i) => (p && Number.isFinite(p.offset_h) ? p.offset_h : i)),
+    [isMarineTab, marinePoints, slice]
+  );
+  const activeLen = isMarineTab ? marinePoints.length : slice.length;
+
   const { dayNightBands, solarMarkers } = useMemo(() => {
-    const n = slice.length;
-    if (!n) return { dayNightBands: [], solarMarkers: [] };
+    const n = activeTimes.length;
+    if (!n || activeXs.length < n) return { dayNightBands: [], solarMarkers: [] };
     const bands: { x: number; w: number; kind: "night" | "twilight" | "day" }[] = [];
     const markers: { x: number; kind: "sunrise" | "sunset"; label: string }[] = [];
-    const { xs } = chart;
     const solarDistinct = Math.abs(sunriseH - sunsetH) > 0.01;
     const crossesMidnight = sunriseH > sunsetH;
     const sunriseLabel = fmtIsoHHMM(cur?.sunrise, "SR");
@@ -691,9 +1273,9 @@ export const MeteogramPanel: React.FC<Props> = ({
     const fallbackKind: "day" | "night" = cur?.is_day ? "day" : "night";
 
     for (let i = 0; i < n; i++) {
-      const h = parseHourOfDay(slice[i]?.time, i % 24);
-      const xLeft = i === 0 ? padL : (xs[i - 1] + xs[i]) / 2;
-      const xRight = i === n - 1 ? W - padR : (xs[i] + xs[i + 1]) / 2;
+      const h = parseHourOfDay(activeTimes[i], i % 24);
+      const xLeft = i === 0 ? padL : (activeXs[i - 1] + activeXs[i]) / 2;
+      const xRight = i === n - 1 ? W - padR : (activeXs[i] + activeXs[i + 1]) / 2;
 
       let kind: "night" | "twilight" | "day";
       if (!solarDistinct) {
@@ -722,14 +1304,14 @@ export const MeteogramPanel: React.FC<Props> = ({
       }
 
       if (i > 0 && solarDistinct) {
-        const prevH = parseHourOfDay(slice[i - 1]?.time, (i - 1) % 24);
+        const prevH = parseHourOfDay(activeTimes[i - 1], (i - 1) % 24);
         const delta = (((h - prevH) % 24) + 24) % 24;
         if (delta > 0 && delta <= 6) {
           if (parsedSunrise !== null) {
             const srOff = (((parsedSunrise - prevH) % 24) + 24) % 24;
             if (srOff > 0 && srOff <= delta) {
               const frac = srOff / delta;
-              const mx = xs[i - 1] + frac * (xs[i] - xs[i - 1]);
+              const mx = activeXs[i - 1] + frac * (activeXs[i] - activeXs[i - 1]);
               if (Number.isFinite(mx)) {
                 markers.push({ x: mx, kind: "sunrise", label: sunriseLabel });
               }
@@ -739,7 +1321,7 @@ export const MeteogramPanel: React.FC<Props> = ({
             const ssOff = (((parsedSunset - prevH) % 24) + 24) % 24;
             if (ssOff > 0 && ssOff <= delta) {
               const frac = ssOff / delta;
-              const mx = xs[i - 1] + frac * (xs[i] - xs[i - 1]);
+              const mx = activeXs[i - 1] + frac * (activeXs[i] - activeXs[i - 1]);
               if (Number.isFinite(mx)) {
                 markers.push({ x: mx, kind: "sunset", label: sunsetLabel });
               }
@@ -751,8 +1333,8 @@ export const MeteogramPanel: React.FC<Props> = ({
 
     return { dayNightBands: bands, solarMarkers: markers };
   }, [
-    slice,
-    chart,
+    activeTimes,
+    activeXs,
     sunriseH,
     sunsetH,
     parsedSunrise,
@@ -765,13 +1347,10 @@ export const MeteogramPanel: React.FC<Props> = ({
   // Synoptic map forecast scrubber sync marker (MAP +Xh)
   const mapScrubber = useMemo(() => {
     const fhr = finiteOr(activeForecastHour, 0);
-    if (fhr <= 0 || slice.length === 0 || tab === "7day") return null;
+    if (fhr <= 0 || activeOffsets.length === 0 || tab === "7day") return null;
 
-    const offsets = slice.map((p, i) =>
-      p && Number.isFinite(p.offset_h) ? p.offset_h : i
-    );
-    const firstOff = offsets[0];
-    const lastOff = offsets[offsets.length - 1];
+    const firstOff = activeOffsets[0];
+    const lastOff = activeOffsets[activeOffsets.length - 1];
     const label = `MAP +${Math.round(fhr)}h`;
 
     if (fhr < firstOff) return null;
@@ -779,35 +1358,77 @@ export const MeteogramPanel: React.FC<Props> = ({
       return { status: "beyond" as const, x: W - padR, label };
     }
 
-    let x = chart.xs[0];
-    for (let i = 1; i < offsets.length; i++) {
-      if (fhr <= offsets[i]) {
-        const span = offsets[i] - offsets[i - 1];
-        const frac = span > 0 ? clamp((fhr - offsets[i - 1]) / span, 0, 1) : 0;
-        x = chart.xs[i - 1] + frac * (chart.xs[i] - chart.xs[i - 1]);
+    let x = activeXs[0];
+    for (let i = 1; i < activeOffsets.length; i++) {
+      if (fhr <= activeOffsets[i]) {
+        const span = activeOffsets[i] - activeOffsets[i - 1];
+        const frac = span > 0 ? clamp((fhr - activeOffsets[i - 1]) / span, 0, 1) : 0;
+        x = activeXs[i - 1] + frac * (activeXs[i] - activeXs[i - 1]);
         break;
       }
     }
     if (!Number.isFinite(x)) return null;
     return { status: "in-range" as const, x, label };
-  }, [activeForecastHour, slice, chart.xs, tab]);
+  }, [activeForecastHour, activeOffsets, activeXs, tab]);
 
   const refNow = hourly.length > 0 ? hourly[0] : null;
+  const marineRefNow = marinePoints.length > 0 ? marinePoints[0] : null;
 
   const validHoverIdx =
-    hoverIdx != null && hoverIdx >= 0 && hoverIdx < slice.length ? hoverIdx : null;
-  const hovered = validHoverIdx != null ? slice[validHoverIdx] : null;
-  const hoverX = validHoverIdx != null ? chart.xs[validHoverIdx] : null;
+    hoverIdx != null && hoverIdx >= 0 && hoverIdx < activeLen ? hoverIdx : null;
+  const hovered = !isMarineTab && validHoverIdx != null ? slice[validHoverIdx] : null;
+  const hoveredMarine =
+    isMarineTab && validHoverIdx != null ? marinePoints[validHoverIdx] : null;
+  const hoverX = validHoverIdx != null ? activeXs[validHoverIdx] : null;
   const hoverPct =
     hoverX != null && Number.isFinite(hoverX) ? (hoverX / W) * 100 : 50;
 
   const validPinnedIdx =
-    pinnedIdx != null && pinnedIdx >= 0 && pinnedIdx < slice.length
+    pinnedIdx != null && pinnedIdx >= 0 && pinnedIdx < activeLen
       ? pinnedIdx
       : null;
-  const pinnedPoint = validPinnedIdx != null ? slice[validPinnedIdx] : null;
-  const pinX = validPinnedIdx != null ? chart.xs[validPinnedIdx] : null;
+  const pinnedPoint =
+    !isMarineTab && validPinnedIdx != null ? slice[validPinnedIdx] : null;
+  const pinnedMarine =
+    isMarineTab && validPinnedIdx != null ? marinePoints[validPinnedIdx] : null;
+  const pinX = validPinnedIdx != null ? activeXs[validPinnedIdx] : null;
   const pinPct = pinX != null && Number.isFinite(pinX) ? (pinX / W) * 100 : 50;
+
+  const buildMarineDeltaVsNow = (pt: MarinePoint | null, idx: number | null) => {
+    if (!pt || idx === null || !marineRefNow) return null;
+    const offsetLbl =
+      Math.round(pt.offset_h) === 0 ? "NOW" : `+${Math.round(pt.offset_h)}h`;
+    if (idx === 0 && offsetLbl === "NOW") {
+      return { isNow: true, offsetLbl, compact: "REF NOW" };
+    }
+    const parts: string[] = [];
+    if (pt.waveDisp !== null && marineRefNow.waveDisp !== null) {
+      const dw = pt.waveDisp - marineRefNow.waveDisp;
+      const dec = units === "metric" ? 2 : 1;
+      parts.push(`${dw >= 0 ? "+" : ""}${dw.toFixed(dec)}${marineHeightUnit}`);
+    }
+    if (pt.periodS !== null && marineRefNow.periodS !== null) {
+      const dp = pt.periodS - marineRefNow.periodS;
+      if (Math.abs(dp) >= 0.1) parts.push(`${dp >= 0 ? "+" : ""}${dp.toFixed(1)}s`);
+    }
+    if (units === "imperial") {
+      if (pt.sstF !== null && marineRefNow.sstF !== null) {
+        const ds = pt.sstF - marineRefNow.sstF;
+        if (Math.abs(ds) >= 0.1) parts.push(`${ds >= 0 ? "+" : ""}${ds.toFixed(1)}°F`);
+      }
+    } else if (pt.sstC !== null && marineRefNow.sstC !== null) {
+      const ds = pt.sstC - marineRefNow.sstC;
+      if (Math.abs(ds) >= 0.1) parts.push(`${ds >= 0 ? "+" : ""}${ds.toFixed(1)}°C`);
+    }
+    return {
+      isNow: false,
+      offsetLbl,
+      compact: parts.length ? `Δ ${parts.join(" · ")}` : "Δ —",
+    };
+  };
+
+  const marinePinDelta = buildMarineDeltaVsNow(pinnedMarine, validPinnedIdx);
+  const marineHoverDelta = buildMarineDeltaVsNow(hoveredMarine, validHoverIdx);
 
   // Compute formatted delta vs NOW for a given forecast point
   const buildDeltaVsNow = (pt: HourlyPoint | null, idx: number | null) => {
@@ -866,7 +1487,7 @@ export const MeteogramPanel: React.FC<Props> = ({
   }, [daily]);
 
   const clientEventToIdx = (e: React.MouseEvent<SVGSVGElement>): number | null => {
-    if (!slice.length) return null;
+    if (!activeLen) return null;
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return null;
     const rx = ((e.clientX - rect.left) / rect.width) * W;
@@ -875,7 +1496,7 @@ export const MeteogramPanel: React.FC<Props> = ({
       0,
       1
     );
-    return Math.round(frac * (slice.length - 1));
+    return Math.round(frac * (activeLen - 1));
   };
 
   const tempUnit = units === "imperial" ? "°F" : "°C";
@@ -909,8 +1530,8 @@ export const MeteogramPanel: React.FC<Props> = ({
   const mapPillY =
     mapScrubber &&
     mapScrubber.status === "in-range" &&
-    chart.xs.length > 0 &&
-    mapScrubber.x - chart.xs[0] < 48
+    activeXs.length > 0 &&
+    mapScrubber.x - activeXs[0] < 48
       ? padT + 14
       : padT + 2;
 
@@ -967,10 +1588,59 @@ export const MeteogramPanel: React.FC<Props> = ({
   return (
     <div className="panel" style={{ flex: 0.94 }}>
       <div className="panel-head">
-        <span>
-          {tab === "7day"
-            ? "METEOGRAM & 7-DAY OUTLOOK"
-            : "METEOGRAM & 48H FORECAST GRID"}
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            flexWrap: "wrap",
+            minWidth: 0,
+          }}
+        >
+          <span>
+            {tab === "7day"
+              ? "METEOGRAM & 7-DAY OUTLOOK"
+              : tab === "marine"
+              ? "METEOGRAM & MARINE SWELL"
+              : "METEOGRAM & 48H FORECAST GRID"}
+          </span>
+          {hfRxMeta?.active && (
+            <span
+              title={`Offline HF-RX packet from ${hfRxMeta.from_callsign} · ${(
+                hfRxMeta.freq_hz / 1_000_000
+              ).toFixed(3)} MHz ${hfRxMeta.mode} · SNR ${hfRxMeta.snr_db} dB · ${
+                hfRxMeta.wire_bytes
+              } B · CRC ${hfRxMeta.crc32_hex}`}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 3.5,
+                padding: "0.5px 5px",
+                borderRadius: 3,
+                fontSize: 8.8,
+                fontWeight: 700,
+                letterSpacing: "0.04em",
+                color: "#f5d0fe",
+                background: "rgba(217, 70, 239, 0.2)",
+                border: "1px solid rgba(232, 121, 249, 0.65)",
+                whiteSpace: "nowrap",
+                lineHeight: 1.35,
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 5,
+                  height: 5,
+                  borderRadius: "50%",
+                  background: "#e879f9",
+                  boxShadow: "0 0 5px rgba(232, 121, 249, 0.9)",
+                  flexShrink: 0,
+                }}
+              />
+              HF-RX · {hfRxMeta.from_callsign}
+            </span>
+          )}
         </span>
         <div
           style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
@@ -994,20 +1664,58 @@ export const MeteogramPanel: React.FC<Props> = ({
             </label>
           )}
           <div className="bracket-bar">
-            {(["24h", "48h", "wind", "precip", "baro", "7day"] as ChartTab[]).map(
-              (t) => (
-                <button
-                  key={t}
-                  className={`bracket-btn ${tab === t ? "active" : ""}`}
-                  onClick={() => {
-                    setTab(t);
-                    setHoverIdx(null);
-                  }}
-                >
-                  [{t.toUpperCase()}]
-                </button>
-              )
-            )}
+            {(
+              [
+                "24h",
+                "48h",
+                "wind",
+                "precip",
+                "baro",
+                "7day",
+                "marine",
+              ] as ChartTab[]
+            ).map((t) => (
+              <button
+                key={t}
+                className={`bracket-btn ${tab === t ? "active" : ""}`}
+                title={
+                  t === "marine"
+                    ? marineAvailable
+                      ? "Marine swell, wave height, period & NOAA tides"
+                      : "Marine data unavailable for inland QTH"
+                    : undefined
+                }
+                onClick={() => {
+                  if ((t === "marine") !== (tab === "marine")) {
+                    setPinnedIdx(null);
+                  }
+                  setTab(t);
+                  setHoverIdx(null);
+                }}
+              >
+                {t === "marine" ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                    [MARINE]
+                    {marineAvailable && (
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 5,
+                          height: 5,
+                          borderRadius: "50%",
+                          background: "#22d3ee",
+                          boxShadow: "0 0 5px rgba(34, 211, 238, 0.9)",
+                          display: "inline-block",
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                  </span>
+                ) : (
+                  `[${t.toUpperCase()}]`
+                )}
+              </button>
+            ))}
           </div>
         </div>
       </div>
@@ -1016,12 +1724,1374 @@ export const MeteogramPanel: React.FC<Props> = ({
         className="panel-body tight"
         style={{
           display: "grid",
-          gridTemplateColumns: tab === "7day" ? "1fr" : "1.58fr 1fr",
+          gridTemplateColumns:
+            tab === "7day" || (tab === "marine" && !hasMarineHourly)
+              ? "1fr"
+              : "1.58fr 1fr",
           gap: 8,
           overflow: "hidden",
         }}
       >
-        {tab === "7day" ? (
+        {tab === "marine" ? (
+          !marineAvailable ? (
+            /* Inland QTH empty state */
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 8,
+                padding: "16px 20px",
+                minHeight: 140,
+                borderRadius: 4,
+                border: "1px dashed color-mix(in srgb, var(--border-strong) 80%, transparent)",
+                background: "rgba(6, 182, 212, 0.035)",
+                textAlign: "center",
+              }}
+            >
+              <svg
+                width="30"
+                height="20"
+                viewBox="0 0 36 22"
+                fill="none"
+                aria-hidden="true"
+                style={{ opacity: 0.55 }}
+              >
+                <path
+                  d="M2 7.5C5.5 3.5 9 3.5 12.5 7.5C16 11.5 19.5 11.5 23 7.5C26.5 3.5 30 3.5 34 7.5"
+                  stroke="#22d3ee"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M2 15C5.5 11 9 11 12.5 15C16 19 19.5 19 23 15C26.5 11 30 11 34 15"
+                  stroke="#38bdf8"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  opacity="0.65"
+                />
+              </svg>
+              <div
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  letterSpacing: "0.06em",
+                  color: "var(--text-value)",
+                }}
+              >
+                INLAND QTH — NO COASTAL MARINE / SWELL DATA
+              </div>
+              <div
+                style={{
+                  fontSize: 10,
+                  color: "var(--text-soft)",
+                }}
+              >
+                Switch to a coastal QTH or load a marine HF-RX packet
+              </div>
+            </div>
+          ) : !hasMarineHourly ? (
+            /* Marine Snapshot Summary Card (e.g., HF-RX marine packet without 48h series) */
+            (() => {
+              const sCol = safetyColors(
+                marineSummary.safety?.tone,
+                marineSummary.safety?.rating
+              );
+              const swellDirStr = marineSummary.swellDirCard
+                ? marineSummary.swellDirDeg !== null
+                  ? `${marineSummary.swellDirCard} (${Math.round(marineSummary.swellDirDeg)}°)`
+                  : marineSummary.swellDirCard
+                : marineSummary.swellDirDeg !== null
+                ? `${Math.round(marineSummary.swellDirDeg)}°`
+                : "—";
+              const metrics: { label: string; value: string; accent?: string; sub?: string }[] = [
+                {
+                  label: "WAVE HEIGHT",
+                  value: fmtWaveHeight(marineSummary.waveM, marineSummary.waveFt, units),
+                  accent: "#22d3ee",
+                  sub: marineSummary.waveDirCard || "Sig. wave",
+                },
+                {
+                  label: "SWELL HEIGHT",
+                  value: fmtWaveHeight(marineSummary.swellM, marineSummary.swellFt, units),
+                  accent: "#38bdf8",
+                  sub: "Primary swell",
+                },
+                {
+                  label: "SWELL PERIOD",
+                  value:
+                    marineSummary.swellPeriodS !== null
+                      ? `${marineSummary.swellPeriodS.toFixed(1)} s`
+                      : "—",
+                  accent: "#fbbf24",
+                  sub:
+                    marineSummary.swellPeriodS !== null && marineSummary.swellPeriodS >= 10
+                      ? "Groundswell"
+                      : marineSummary.swellPeriodS !== null
+                      ? "Wind chop / mix"
+                      : "Dominant",
+                },
+                {
+                  label: "SWELL DIR",
+                  value: swellDirStr,
+                  sub: "Direction from",
+                },
+                {
+                  label: "SST",
+                  value: fmtSst(marineSummary.sstC, marineSummary.sstF, units),
+                  accent: "#2dd4bf",
+                  sub: "Sea surface",
+                },
+                {
+                  label: "BEAUFORT",
+                  value: marineSummary.beaufort
+                    ? `BF ${marineSummary.beaufort.force}`
+                    : "—",
+                  sub: marineSummary.beaufort?.label || "Wind scale",
+                },
+                {
+                  label: "DOUGLAS",
+                  value: marineSummary.douglas
+                    ? marineSummary.douglas.code != null
+                      ? `Douglas ${marineSummary.douglas.code}`
+                      : marineSummary.douglas.label
+                    : "—",
+                  sub: marineSummary.douglas?.label || "Sea scale",
+                },
+                {
+                  label: "SAFETY RATING",
+                  value: marineSummary.safety?.rating || "—",
+                  accent: sCol.fg,
+                  sub: "Dive / small craft",
+                },
+              ];
+              return (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    padding: "8px 10px",
+                    minHeight: 0,
+                    overflowY: "auto",
+                    borderRadius: 4,
+                    border: "1px solid rgba(34, 211, 238, 0.28)",
+                    background:
+                      "linear-gradient(180deg, rgba(6, 182, 212, 0.08) 0%, rgba(2, 6, 16, 0.16) 100%)",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      borderBottom: "1px solid color-mix(in srgb, var(--border) 70%, transparent)",
+                      paddingBottom: 5,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                      <span
+                        style={{
+                          padding: "1px 7px",
+                          borderRadius: 999,
+                          fontSize: 9.2,
+                          fontWeight: 800,
+                          letterSpacing: "0.06em",
+                          color: sCol.fg,
+                          background: sCol.bg,
+                          border: `1px solid ${sCol.border}`,
+                        }}
+                      >
+                        {marineSummary.safety?.rating || "SNAPSHOT"}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          letterSpacing: "0.05em",
+                          color: "#22d3ee",
+                        }}
+                      >
+                        MARINE SNAPSHOT SUMMARY
+                      </span>
+                      {hfRxMeta?.active && (
+                        <span style={{ fontSize: 9.2, color: "#e879f9", fontWeight: 700 }}>
+                          · HF-RX {hfRxMeta.from_callsign}
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ fontSize: 9, color: "var(--text-soft)" }}>
+                      {marine?.fetched_at
+                        ? `OBS ${fmtIsoMMDD(marine.fetched_at)} ${fmtIsoHHMM(marine.fetched_at)}Z`
+                        : "NO 48H SWELL SERIES"}
+                    </span>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                      gap: 6,
+                    }}
+                  >
+                    {metrics.map((m) => (
+                      <div
+                        key={m.label}
+                        style={{
+                          padding: "6px 8px",
+                          borderRadius: 3,
+                          background: "rgba(2, 6, 16, 0.34)",
+                          border: "1px solid color-mix(in srgb, var(--border) 75%, transparent)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 2,
+                          minWidth: 0,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: 8.2,
+                            fontWeight: 700,
+                            letterSpacing: "0.06em",
+                            color: "var(--text-soft)",
+                          }}
+                        >
+                          {m.label}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 700,
+                            color: m.accent || "var(--text-value)",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {m.value}
+                        </span>
+                        {m.sub && (
+                          <span
+                            style={{
+                              fontSize: 8.5,
+                              color: "var(--text-soft)",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {m.sub}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {marineSummary.safety?.summary && (
+                    <div
+                      style={{
+                        fontSize: 9.5,
+                        color: "var(--text-soft)",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <strong style={{ color: sCol.fg }}>ASSESSMENT:</strong>
+                      <span>{marineSummary.safety.summary}</span>
+                      <span style={{ marginLeft: "auto", opacity: 0.78, fontSize: 8.8 }}>
+                        Snapshot packet — 48h wave/tide time series unavailable offline
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()
+          ) : (
+            /* Full 48-hour Dual-Axis Marine Swell, Wave Height, Period & NOAA Tide Meteogram */
+            <>
+              <div
+                style={{
+                  position: "relative",
+                  display: "flex",
+                  flexDirection: "column",
+                  minHeight: 0,
+                }}
+              >
+                {/* Compact Legend & Safety Status Bar */}
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    fontSize: 9.2,
+                    color: "var(--text-soft)",
+                    marginBottom: 2,
+                    gap: 6,
+                    minHeight: 16,
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <strong style={{ color: "#22d3ee" }}>━ Wave</strong>
+                    <strong style={{ color: "#38bdf8" }}>┄ Swell</strong>
+                    <strong style={{ color: "#fbbf24" }}>━ Per</strong>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      minWidth: 0,
+                      overflow: "hidden",
+                    }}
+                  >
+                    {marineSummary.safety && (() => {
+                      const sCol = safetyColors(
+                        marineSummary.safety.tone,
+                        marineSummary.safety.rating
+                      );
+                      return (
+                        <span
+                          title={marineSummary.safety.summary}
+                          style={{
+                            padding: "0 5px",
+                            borderRadius: 999,
+                            fontSize: 8.5,
+                            fontWeight: 800,
+                            letterSpacing: "0.05em",
+                            color: sCol.fg,
+                            background: sCol.bg,
+                            border: `1px solid ${sCol.border}`,
+                            lineHeight: 1.4,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {marineSummary.safety.rating}
+                        </span>
+                      );
+                    })()}
+                    <span
+                      style={{ color: "#2dd4bf", fontWeight: 700, flexShrink: 0 }}
+                      title="Sea Surface Temperature"
+                    >
+                      {fmtSst(marineSummary.sstC, marineSummary.sstF, units)}
+                    </span>
+                    {marineSummary.douglasLabel && (
+                      <span
+                        title={marineSummary.douglasLabel}
+                        style={{
+                          color: "var(--text-value)",
+                          fontWeight: 600,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {marineSummary.douglasLabel}
+                      </span>
+                    )}
+                    {marineSummary.beaufort && (
+                      <span
+                        title={`Beaufort ${marineSummary.beaufort.force}: ${marineSummary.beaufort.label}`}
+                        style={{
+                          padding: "0 4px",
+                          borderRadius: 2,
+                          fontSize: 8.4,
+                          fontWeight: 700,
+                          color: "var(--text-value)",
+                          background: "var(--panel-alt)",
+                          border: "1px solid var(--border)",
+                          flexShrink: 0,
+                        }}
+                      >
+                        BF {marineSummary.beaufort.force}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Dual-Axis Marine SVG Frame */}
+                <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
+                  <svg
+                    viewBox={`0 0 ${W} ${H}`}
+                    tabIndex={0}
+                    style={{
+                      width: "100%",
+                      height: "100%",
+                      display: "block",
+                      cursor: "crosshair",
+                      outline: "none",
+                    }}
+                    onMouseLeave={() => setHoverIdx(null)}
+                    onMouseMove={(e) => {
+                      const idx = clientEventToIdx(e);
+                      if (idx !== null) setHoverIdx(idx);
+                    }}
+                    onClick={(e) => {
+                      const idx = clientEventToIdx(e);
+                      if (idx === null) return;
+                      setPinnedIdx((prev) => (prev === idx ? null : idx));
+                    }}
+                  >
+                    <defs>
+                      <linearGradient id={`${gid}-waveGrad`} x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.34" />
+                        <stop offset="55%" stopColor="#0891b2" stopOpacity="0.14" />
+                        <stop offset="100%" stopColor="#0e7490" stopOpacity="0.02" />
+                      </linearGradient>
+                      <filter
+                        id={`${gid}-waveGlow`}
+                        x="-8%"
+                        y="-20%"
+                        width="116%"
+                        height="140%"
+                      >
+                        <feGaussianBlur stdDeviation="1.35" result="blur" />
+                        <feMerge>
+                          <feMergeNode in="blur" />
+                          <feMergeNode in="SourceGraphic" />
+                        </feMerge>
+                      </filter>
+                    </defs>
+
+                    {/* 1. Daylight / Twilight / Nighttime vertical shading bands */}
+                    {dayNightBands.map((b, idx) => (
+                      <rect
+                        key={idx}
+                        x={b.x}
+                        y={padT}
+                        width={b.w}
+                        height={plotH}
+                        fill={
+                          b.kind === "night"
+                            ? "rgba(2, 6, 16, 0.34)"
+                            : b.kind === "twilight"
+                            ? "rgba(245, 158, 11, 0.08)"
+                            : "rgba(255, 236, 185, 0.032)"
+                        }
+                      />
+                    ))}
+
+                    {/* 2. Dual Y-Axis Unit Micro-Headers */}
+                    <text
+                      x={padL - 5}
+                      y={padT - 6}
+                      textAnchor="end"
+                      fill="#22d3ee"
+                      fontSize="8"
+                      fontWeight="700"
+                      letterSpacing="0.04em"
+                    >
+                      WV {marineHeightUnit}
+                    </text>
+                    <text
+                      x={W - padR + 5}
+                      y={padT - 6}
+                      textAnchor="start"
+                      fill="#fbbf24"
+                      fontSize="8"
+                      fontWeight="700"
+                      letterSpacing="0.04em"
+                    >
+                      PER s
+                    </text>
+
+                    {/* 3. Plot Gridlines & Dual Y-Axis Ticks */}
+                    {[0, 1, 2, 3, 4].map((idx) => {
+                      const frac = idx / 4;
+                      const y = padT + frac * plotH;
+                      const tickIdx = 4 - idx;
+                      const leftVal = waveScale.ticks[tickIdx] ?? 0;
+                      const rightVal = periodScale.ticks[tickIdx] ?? 0;
+                      return (
+                        <g key={idx}>
+                          <line
+                            x1={padL}
+                            x2={W - padR}
+                            y1={y}
+                            y2={y}
+                            stroke="rgba(148,163,184,0.26)"
+                            strokeDasharray={idx === 4 ? undefined : "2 3"}
+                          />
+                          <text
+                            x={padL - 5}
+                            y={y + 3}
+                            textAnchor="end"
+                            fill="var(--text-soft)"
+                            fontSize="8.8"
+                            fontWeight="500"
+                          >
+                            {formatTickVal(leftVal)}
+                          </text>
+                          <text
+                            x={W - padR + 5}
+                            y={y + 3}
+                            textAnchor="start"
+                            fill="#fbbf24"
+                            fontSize="8.6"
+                            fontWeight="500"
+                            opacity={0.9}
+                          >
+                            {formatTickVal(rightVal)}s
+                          </text>
+                        </g>
+                      );
+                    })}
+
+                    {/* Plot frame left / right / bottom axes */}
+                    <line
+                      x1={padL}
+                      x2={padL}
+                      y1={padT}
+                      y2={baseY}
+                      stroke="var(--border)"
+                      strokeWidth="0.9"
+                      opacity={0.9}
+                    />
+                    <line
+                      x1={W - padR}
+                      x2={W - padR}
+                      y1={padT}
+                      y2={baseY}
+                      stroke="var(--border)"
+                      strokeWidth="0.9"
+                      opacity={0.9}
+                    />
+                    <line
+                      x1={padL}
+                      x2={W - padR}
+                      y1={baseY}
+                      y2={baseY}
+                      stroke="var(--border)"
+                      strokeWidth="1"
+                    />
+
+                    {/* 4. Sunrise / Sunset vertical markers */}
+                    {solarMarkers.map((m, idx) => (
+                      <g key={idx}>
+                        <line
+                          x1={m.x}
+                          x2={m.x}
+                          y1={padT}
+                          y2={baseY}
+                          stroke={
+                            m.kind === "sunrise"
+                              ? "rgba(251, 191, 36, 0.32)"
+                              : "rgba(167, 139, 250, 0.32)"
+                          }
+                          strokeWidth="0.85"
+                          strokeDasharray="2 2.5"
+                        />
+                        <text
+                          x={m.x + 2.5}
+                          y={padT + 16}
+                          fill={
+                            m.kind === "sunrise"
+                              ? "rgba(251, 191, 36, 0.78)"
+                              : "rgba(196, 181, 253, 0.78)"
+                          }
+                          fontSize="6.8"
+                          fontWeight="700"
+                        >
+                          {m.kind === "sunrise" ? "☀↑" : "☀↓"}
+                        </text>
+                      </g>
+                    ))}
+
+                    {/* 5. Marine Series (Ocean Area -> Period -> Swell -> Glowing Wave) */}
+                    {marineChart.waveAreaPath && (
+                      <path
+                        d={marineChart.waveAreaPath}
+                        fill={`url(#${gid}-waveGrad)`}
+                      />
+                    )}
+                    {marineChart.periodLinePath && (
+                      <>
+                        <path
+                          d={marineChart.periodLinePath}
+                          fill="none"
+                          stroke="var(--bg)"
+                          strokeWidth="2.6"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          opacity={0.5}
+                        />
+                        <path
+                          d={marineChart.periodLinePath}
+                          fill="none"
+                          stroke="#fbbf24"
+                          strokeWidth="1.45"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          opacity={0.88}
+                        />
+                      </>
+                    )}
+                    {marineChart.swellLinePath && (
+                      <>
+                        <path
+                          d={marineChart.swellLinePath}
+                          fill="none"
+                          stroke="var(--bg)"
+                          strokeWidth="2.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          opacity={0.55}
+                        />
+                        <path
+                          d={marineChart.swellLinePath}
+                          fill="none"
+                          stroke="#38bdf8"
+                          strokeWidth="1.65"
+                          strokeDasharray="3.5 2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </>
+                    )}
+                    {marineChart.waveLinePath && (
+                      <>
+                        <path
+                          d={marineChart.waveLinePath}
+                          fill="none"
+                          stroke="var(--bg)"
+                          strokeWidth="4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          opacity={0.72}
+                        />
+                        <path
+                          d={marineChart.waveLinePath}
+                          fill="none"
+                          stroke="#22d3ee"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          filter={`url(#${gid}-waveGlow)`}
+                        />
+                      </>
+                    )}
+
+                    {/* 6. NOAA CO-OPS High/Low Tide Triangle Markers */}
+                    {marineChart.tideMarkers.map((tm, i) => {
+                      const isHigh = tm.type === "H";
+                      const lbl = `${tm.type} ${tm.heightLabel}`;
+                      const pillW = lbl.length * 4.1 + 7;
+                      const pillX = clamp(tm.x - pillW / 2, padL + 2, W - padR - pillW - 2);
+                      const color = isHigh ? "#67e8f9" : "#94a3b8";
+                      const nearNow =
+                        marineChart.xs.length > 0 &&
+                        Number.isFinite(marineChart.xs[0]) &&
+                        Math.abs(pillX - marineChart.xs[0]) < 28;
+                      const hPillY = nearNow ? padT + 15 : padT + 5;
+                      return (
+                        <g key={`${tm.type}-${tm.timeUtc}-${i}`}>
+                          <title>
+                            {isHigh ? "High Tide" : "Low Tide"} {tm.heightLabel} at {tm.timeUtc}
+                          </title>
+                          {isHigh ? (
+                            <>
+                              <line
+                                x1={tm.x}
+                                x2={tm.x}
+                                y1={padT}
+                                y2={hPillY + 9}
+                                stroke="rgba(103, 232, 249, 0.35)"
+                                strokeWidth="0.7"
+                                strokeDasharray="1.5 2"
+                              />
+                              <polygon
+                                points={`${tm.x},${padT - 1} ${tm.x - 3.2},${padT + 4} ${
+                                  tm.x + 3.2
+                                },${padT + 4}`}
+                                fill="#22d3ee"
+                                stroke="var(--bg)"
+                                strokeWidth="0.5"
+                              />
+                              {tm.showLabel && (
+                                <>
+                                  <rect
+                                    x={pillX}
+                                    y={hPillY}
+                                    width={pillW}
+                                    height={9.5}
+                                    rx={2}
+                                    fill="var(--bar)"
+                                    stroke="rgba(34, 211, 238, 0.55)"
+                                    strokeWidth="0.55"
+                                    opacity={0.9}
+                                  />
+                                  <text
+                                    x={pillX + pillW / 2}
+                                    y={hPillY + 7}
+                                    textAnchor="middle"
+                                    fill={color}
+                                    fontSize="6.6"
+                                    fontWeight="700"
+                                  >
+                                    {lbl}
+                                  </text>
+                                </>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <polygon
+                                points={`${tm.x},${baseY + 1} ${tm.x - 3.2},${baseY - 4} ${
+                                  tm.x + 3.2
+                                },${baseY - 4}`}
+                                fill="#94a3b8"
+                                stroke="var(--bg)"
+                                strokeWidth="0.5"
+                              />
+                              {tm.showLabel && (
+                                <>
+                                  <rect
+                                    x={pillX}
+                                    y={baseY - 14.5}
+                                    width={pillW}
+                                    height={9.5}
+                                    rx={2}
+                                    fill="var(--bar)"
+                                    stroke="rgba(148, 163, 184, 0.55)"
+                                    strokeWidth="0.55"
+                                    opacity={0.9}
+                                  />
+                                  <text
+                                    x={pillX + pillW / 2}
+                                    y={baseY - 7.5}
+                                    textAnchor="middle"
+                                    fill="#cbd5e1"
+                                    fontSize="6.6"
+                                    fontWeight="700"
+                                  >
+                                    {lbl}
+                                  </text>
+                                </>
+                              )}
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+
+                    {/* 7. X-axis time ticks */}
+                    {marineChart.xTicks.map((tick) => (
+                      <text
+                        key={tick.idx}
+                        x={tick.x}
+                        y={H - 6}
+                        textAnchor="middle"
+                        fill={tick.isDayMark ? "var(--accent-soft)" : "var(--text-soft)"}
+                        fontSize="8.6"
+                        fontWeight={tick.isDayMark ? "700" : "500"}
+                      >
+                        {tick.label}
+                      </text>
+                    ))}
+
+                    {/* 8. NOW vertical anchor line at offset 0 */}
+                    {marineChart.xs.length > 0 && Number.isFinite(marineChart.xs[0]) && (
+                      <g>
+                        <line
+                          x1={marineChart.xs[0]}
+                          x2={marineChart.xs[0]}
+                          y1={padT}
+                          y2={baseY}
+                          stroke="var(--ok)"
+                          strokeWidth="1"
+                          strokeDasharray="2 2"
+                          opacity={0.78}
+                        />
+                        <rect
+                          x={marineChart.xs[0] + 2}
+                          y={padT + 2}
+                          width={23}
+                          height={10}
+                          rx={2}
+                          fill="var(--ok-bg)"
+                          stroke="var(--ok)"
+                          strokeWidth="0.6"
+                          opacity={0.94}
+                        />
+                        <text
+                          x={marineChart.xs[0] + 13.5}
+                          y={padT + 9.2}
+                          textAnchor="middle"
+                          fill="var(--ok)"
+                          fontSize="7"
+                          fontWeight="700"
+                        >
+                          NOW
+                        </text>
+                      </g>
+                    )}
+
+                    {/* 9. Map Forecast Scrubber Sync Marker (amber dashed line) */}
+                    {mapScrubber && mapScrubber.status === "in-range" && (() => {
+                      const pillW = mapScrubber.label.length * 4.6 + 9;
+                      const pillX = clamp(
+                        mapScrubber.x - pillW / 2,
+                        padL + 2,
+                        W - padR - pillW - 2
+                      );
+                      return (
+                        <g>
+                          <line
+                            x1={mapScrubber.x}
+                            x2={mapScrubber.x}
+                            y1={padT}
+                            y2={baseY}
+                            stroke="var(--warn)"
+                            strokeWidth="1.4"
+                            strokeDasharray="4 2.5"
+                            opacity={0.95}
+                          />
+                          <polygon
+                            points={`${mapScrubber.x},${padT + 4} ${
+                              mapScrubber.x - 3.2
+                            },${padT - 0.5} ${mapScrubber.x + 3.2},${padT - 0.5}`}
+                            fill="var(--warn)"
+                          />
+                          <rect
+                            x={pillX}
+                            y={mapPillY}
+                            width={pillW}
+                            height={10.5}
+                            rx={2}
+                            fill="var(--warn-bg)"
+                            stroke="var(--warn)"
+                            strokeWidth="0.75"
+                            opacity={0.96}
+                          />
+                          <text
+                            x={pillX + pillW / 2}
+                            y={mapPillY + 7.6}
+                            textAnchor="middle"
+                            fill="var(--warn)"
+                            fontSize="7"
+                            fontWeight="700"
+                          >
+                            {mapScrubber.label}
+                          </text>
+                        </g>
+                      );
+                    })()}
+
+                    {mapScrubber && mapScrubber.status === "beyond" && (() => {
+                      const text = `${mapScrubber.label} →`;
+                      const pillW = text.length * 4.6 + 8;
+                      const pillX = W - padR - pillW - 2;
+                      return (
+                        <g>
+                          <rect
+                            x={pillX}
+                            y={padT + 2}
+                            width={pillW}
+                            height={10.5}
+                            rx={2}
+                            fill="var(--warn-bg)"
+                            stroke="var(--warn)"
+                            strokeWidth="0.7"
+                          />
+                          <text
+                            x={pillX + pillW / 2}
+                            y={padT + 9.5}
+                            textAnchor="middle"
+                            fill="var(--warn)"
+                            fontSize="7"
+                            fontWeight="700"
+                          >
+                            {text}
+                          </text>
+                        </g>
+                      );
+                    })()}
+
+                    {/* 10. Pinned Comparison Hour Marker */}
+                    {validPinnedIdx != null && pinX != null && Number.isFinite(pinX) && (
+                      <g>
+                        <line
+                          x1={pinX}
+                          x2={pinX}
+                          y1={padT}
+                          y2={baseY}
+                          stroke="#38bdf8"
+                          strokeWidth="1.2"
+                          strokeDasharray="3 2"
+                          opacity={0.9}
+                        />
+                        <polygon
+                          points={`${pinX},${padT - 2.5} ${pinX + 3.5},${
+                            padT + 1.5
+                          } ${pinX},${padT + 5.5} ${pinX - 3.5},${padT + 1.5}`}
+                          fill="#38bdf8"
+                          stroke="var(--bg)"
+                          strokeWidth="0.7"
+                        />
+                        {marineChart.periodYs[validPinnedIdx] != null && (
+                          <circle
+                            cx={pinX}
+                            cy={marineChart.periodYs[validPinnedIdx] as number}
+                            r={2.8}
+                            fill="var(--bg)"
+                            stroke="#fbbf24"
+                            strokeWidth="1.4"
+                          />
+                        )}
+                        {marineChart.swellYs[validPinnedIdx] != null && (
+                          <circle
+                            cx={pinX}
+                            cy={marineChart.swellYs[validPinnedIdx] as number}
+                            r={3}
+                            fill="var(--bg)"
+                            stroke="#38bdf8"
+                            strokeWidth="1.4"
+                          />
+                        )}
+                        {marineChart.waveYs[validPinnedIdx] != null && (
+                          <circle
+                            cx={pinX}
+                            cy={marineChart.waveYs[validPinnedIdx] as number}
+                            r={3.7}
+                            fill="var(--bg)"
+                            stroke="#22d3ee"
+                            strokeWidth="1.7"
+                          />
+                        )}
+                      </g>
+                    )}
+
+                    {/* 11. Hover Crosshair & Value Dots */}
+                    {validHoverIdx != null && hoverX != null && Number.isFinite(hoverX) && (
+                      <g>
+                        <line
+                          x1={hoverX}
+                          x2={hoverX}
+                          y1={padT}
+                          y2={baseY}
+                          stroke="var(--text-value)"
+                          strokeWidth="1"
+                          strokeDasharray="2 2"
+                          opacity={0.82}
+                        />
+                        {marineChart.periodYs[validHoverIdx] != null && (
+                          <circle
+                            cx={hoverX}
+                            cy={marineChart.periodYs[validHoverIdx] as number}
+                            r={2.9}
+                            fill="#fbbf24"
+                            stroke="var(--bg)"
+                            strokeWidth="1"
+                          />
+                        )}
+                        {marineChart.swellYs[validHoverIdx] != null && (
+                          <circle
+                            cx={hoverX}
+                            cy={marineChart.swellYs[validHoverIdx] as number}
+                            r={3.1}
+                            fill="#38bdf8"
+                            stroke="var(--bg)"
+                            strokeWidth="1"
+                          />
+                        )}
+                        {marineChart.waveYs[validHoverIdx] != null && (
+                          <circle
+                            cx={hoverX}
+                            cy={marineChart.waveYs[validHoverIdx] as number}
+                            r={3.9}
+                            fill="#22d3ee"
+                            stroke="var(--bg)"
+                            strokeWidth="1.1"
+                          />
+                        )}
+                        {(() => {
+                          const flagTxt = fmtIsoHHMM(marinePoints[validHoverIdx]?.time, "");
+                          if (!flagTxt) return null;
+                          const fw = 30;
+                          const fx = clamp(hoverX - fw / 2, padL, W - padR - fw);
+                          return (
+                            <g>
+                              <rect
+                                x={fx}
+                                y={baseY + 2}
+                                width={fw}
+                                height={12}
+                                rx={2}
+                                fill="var(--sel-bg)"
+                                stroke="#22d3ee"
+                                strokeWidth="0.7"
+                              />
+                              <text
+                                x={fx + fw / 2}
+                                y={baseY + 10.6}
+                                textAnchor="middle"
+                                fill="var(--text-value)"
+                                fontSize="7.8"
+                                fontWeight="700"
+                              >
+                                {flagTxt}
+                              </text>
+                            </g>
+                          );
+                        })()}
+                      </g>
+                    )}
+                  </svg>
+
+                  {/* Smart-Flipped Marine Hover Tooltip */}
+                  {hoveredMarine && validHoverIdx !== null && (
+                    <div
+                      className="meteo-tooltip"
+                      style={{
+                        ...tooltipPosStyle,
+                        background: "var(--bar)",
+                        opacity: 0.98,
+                        borderColor: "rgba(34, 211, 238, 0.55)",
+                        minWidth: 162,
+                        maxWidth: 208,
+                        padding: "4px 6px",
+                        fontSize: 9,
+                        lineHeight: 1.32,
+                      }}
+                    >
+                      <div
+                        className="meteo-tip-head"
+                        style={{ marginBottom: 2, paddingBottom: 1.5 }}
+                      >
+                        <span>
+                          {fmtIsoMMDD(hoveredMarine.time)} {fmtIsoHHMM(hoveredMarine.time)}{" "}
+                          <span style={{ color: "var(--text-soft)", fontWeight: 500 }}>
+                            (
+                            {Math.round(hoveredMarine.offset_h) === 0
+                              ? "NOW"
+                              : `+${Math.round(hoveredMarine.offset_h)}h`}
+                            )
+                          </span>
+                        </span>
+                        <span style={{ color: "#22d3ee" }}>
+                          {hoveredMarine.waveDirCard || "MARINE"}
+                        </span>
+                      </div>
+                      <div className="meteo-tip-grid" style={{ gap: 1 }}>
+                        <span>
+                          WAVE{" "}
+                          <strong style={{ color: "#22d3ee" }}>
+                            {fmtWaveHeight(hoveredMarine.waveM, hoveredMarine.waveFt, units)}
+                          </strong>{" "}
+                          · SWELL{" "}
+                          <strong style={{ color: "#38bdf8" }}>
+                            {fmtWaveHeight(hoveredMarine.swellM, hoveredMarine.swellFt, units)}
+                          </strong>
+                        </span>
+                        <span>
+                          PERIOD{" "}
+                          <strong style={{ color: "#fbbf24" }}>
+                            {hoveredMarine.periodS !== null
+                              ? `${hoveredMarine.periodS.toFixed(1)}s`
+                              : "—"}
+                          </strong>
+                          {hoveredMarine.swellPeriodS !== null &&
+                          (hoveredMarine.periodS === null ||
+                            Math.abs(hoveredMarine.swellPeriodS - hoveredMarine.periodS) >= 0.2)
+                            ? ` · SW ${hoveredMarine.swellPeriodS.toFixed(1)}s`
+                            : ""}
+                        </span>
+                        <span>
+                          WIND WV{" "}
+                          <strong>
+                            {fmtWaveHeight(
+                              hoveredMarine.windWaveM,
+                              hoveredMarine.windWaveFt,
+                              units
+                            )}
+                          </strong>{" "}
+                          · SST{" "}
+                          <strong style={{ color: "#2dd4bf" }}>
+                            {fmtSst(hoveredMarine.sstC, hoveredMarine.sstF, units)}
+                          </strong>
+                        </span>
+                        {marineHoverDelta && !marineHoverDelta.isNow && (
+                          <span
+                            style={{
+                              borderTop: "1px dashed var(--border)",
+                              paddingTop: 1.5,
+                              marginTop: 1,
+                              fontSize: 8.5,
+                              color: "var(--accent-soft)",
+                            }}
+                          >
+                            vs NOW: <strong>{marineHoverDelta.compact}</strong>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Idle Pinned Comparison Card (Marine) */}
+                  {!hoveredMarine &&
+                    pinnedMarine &&
+                    validPinnedIdx !== null &&
+                    marinePinDelta && (
+                      <div
+                        className="meteo-tooltip"
+                        style={{
+                          ...pinCardPosStyle,
+                          pointerEvents: "auto",
+                          borderColor: "#22d3ee",
+                          minWidth: 158,
+                          maxWidth: 215,
+                        }}
+                      >
+                        <div className="meteo-tip-head">
+                          <span style={{ color: "#22d3ee" }}>
+                            PIN {marinePinDelta.offsetLbl} · {fmtIsoHHMM(pinnedMarine.time)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPinnedIdx(null);
+                            }}
+                            aria-label="Unpin comparison hour"
+                            style={{
+                              background: "transparent",
+                              border: "none",
+                              color: "var(--text-soft)",
+                              cursor: "pointer",
+                              fontSize: 11,
+                              lineHeight: 1,
+                              fontFamily: "var(--font-mono)",
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                        <div className="meteo-tip-grid">
+                          <span>
+                            WV{" "}
+                            <strong style={{ color: "#22d3ee" }}>
+                              {fmtWaveHeight(pinnedMarine.waveM, pinnedMarine.waveFt, units)}
+                            </strong>{" "}
+                            · SW{" "}
+                            <strong style={{ color: "#38bdf8" }}>
+                              {fmtWaveHeight(pinnedMarine.swellM, pinnedMarine.swellFt, units)}
+                            </strong>
+                          </span>
+                          <span>
+                            PER{" "}
+                            <strong style={{ color: "#fbbf24" }}>
+                              {pinnedMarine.periodS !== null
+                                ? `${pinnedMarine.periodS.toFixed(1)}s`
+                                : "—"}
+                            </strong>{" "}
+                            · SST{" "}
+                            <strong style={{ color: "#2dd4bf" }}>
+                              {fmtSst(pinnedMarine.sstC, pinnedMarine.sstF, units)}
+                            </strong>
+                          </span>
+                          <span style={{ color: "var(--accent-soft)", fontWeight: 700 }}>
+                            {marinePinDelta.compact}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                </div>
+              </div>
+
+              {/* Right-hand Marine Summary & NOAA CO-OPS Tides Rail */}
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  minHeight: 0,
+                  borderLeft: "1px solid var(--border)",
+                  paddingLeft: 8,
+                  gap: 5,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    letterSpacing: "0.06em",
+                    color: "#22d3ee",
+                    flexShrink: 0,
+                  }}
+                >
+                  <span>MARINE & TIDES</span>
+                  {marinePinDelta ? (
+                    <button
+                      type="button"
+                      onClick={() => setPinnedIdx(null)}
+                      title="Click or press Esc to unpin"
+                      style={{
+                        background: "var(--sel-bg)",
+                        border: "1px solid rgba(34, 211, 238, 0.5)",
+                        borderRadius: 3,
+                        color: "#22d3ee",
+                        fontSize: 8.4,
+                        fontWeight: 700,
+                        padding: "0 4px",
+                        cursor: "pointer",
+                        fontFamily: "var(--font-mono)",
+                      }}
+                    >
+                      PIN {marinePinDelta.offsetLbl} ×
+                    </button>
+                  ) : (
+                    <span style={{ color: "var(--text-soft)", fontWeight: 600 }}>
+                      {marine?.tides?.datum || "48H SWELL"}
+                    </span>
+                  )}
+                </div>
+
+                {/* Compact Current Sea-State Readout */}
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
+                    gap: "3px 6px",
+                    fontSize: 9.5,
+                    paddingBottom: 4,
+                    borderBottom: "1px dashed color-mix(in srgb, var(--border) 65%, transparent)",
+                    flexShrink: 0,
+                  }}
+                >
+                  <div style={{ color: "var(--text-soft)" }}>
+                    WV{" "}
+                    <strong style={{ color: "#22d3ee" }}>
+                      {fmtWaveCompact(marineSummary.waveM, marineSummary.waveFt, units)}
+                    </strong>
+                    {marineSummary.waveDirCard ? ` ${marineSummary.waveDirCard}` : ""}
+                  </div>
+                  <div style={{ color: "var(--text-soft)", textAlign: "right" }}>
+                    SW{" "}
+                    <strong style={{ color: "#38bdf8" }}>
+                      {fmtWaveCompact(marineSummary.swellM, marineSummary.swellFt, units)}
+                    </strong>
+                    {marineSummary.swellPeriodS !== null
+                      ? ` ${marineSummary.swellPeriodS.toFixed(0)}s`
+                      : ""}
+                    {marineSummary.swellDirCard ? ` ${marineSummary.swellDirCard}` : ""}
+                  </div>
+                  <div style={{ color: "var(--text-soft)" }}>
+                    WW{" "}
+                    <strong style={{ color: "var(--text-value)" }}>
+                      {fmtWaveCompact(marineSummary.windWaveM, marineSummary.windWaveFt, units)}
+                    </strong>
+                  </div>
+                  <div style={{ color: "var(--text-soft)", textAlign: "right" }}>
+                    {marine?.nearest_buoy ? (
+                      <span title={`NDBC Buoy ${marine.nearest_buoy.station_id}`}>
+                        B:{marine.nearest_buoy.station_id}{" "}
+                        {marine.nearest_buoy.distance_nm != null
+                          ? `${marine.nearest_buoy.distance_nm.toFixed(0)}nm`
+                          : ""}
+                      </span>
+                    ) : (
+                      <span>
+                        {marineSummary.beaufort?.label || "—"}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* NOAA CO-OPS High/Low Tides Table */}
+                <div style={{ overflowY: "auto", flex: 1, minHeight: 0 }}>
+                  {marine?.tides?.predictions?.length ? (
+                    <>
+                      <div
+                        style={{
+                          fontSize: 8.4,
+                          fontWeight: 700,
+                          color: "var(--text-soft)",
+                          letterSpacing: "0.04em",
+                          marginBottom: 2,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                        title={`NOAA CO-OPS ${marine.tides.station_id} · ${marine.tides.station_name}`}
+                      >
+                        {marine.tides.station_name} ({marine.tides.station_id})
+                      </div>
+                      <table
+                        style={{
+                          width: "100%",
+                          borderCollapse: "collapse",
+                          fontSize: 9.8,
+                        }}
+                      >
+                        <tbody>
+                          {marine.tides.predictions.slice(0, 8).map((pred, i) => {
+                            const isHigh = pred.type === "H";
+                            const hVal =
+                              units === "metric"
+                                ? `${finiteOr(pred.height_m, 0).toFixed(2)} m`
+                                : `${finiteOr(pred.height_ft, 0).toFixed(2)} ft`;
+                            return (
+                              <tr
+                                key={`${pred.time_utc}-${i}`}
+                                style={{
+                                  borderBottom: "1px dashed rgba(255,255,255,0.06)",
+                                }}
+                                title={pred.time_utc}
+                              >
+                                <td
+                                  style={{
+                                    padding: "2px 0",
+                                    color: isHigh ? "#22d3ee" : "#94a3b8",
+                                    fontWeight: 700,
+                                    width: 28,
+                                  }}
+                                >
+                                  {isHigh ? "▲ H" : "▼ L"}
+                                </td>
+                                <td style={{ color: "var(--text-soft)", fontSize: 9.2 }}>
+                                  {fmtTideUtcShort(pred.time_utc)}
+                                </td>
+                                <td
+                                  style={{
+                                    textAlign: "right",
+                                    color: "var(--text-value)",
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  {hVal}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </>
+                  ) : (
+                    <div style={{ fontSize: 9.5, color: "var(--text-soft)", padding: "6px 0" }}>
+                      {marineSummary.safety?.summary ||
+                        "No NOAA CO-OPS tide station within range."}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          )
+        ) : tab === "7day" ? (
           /* Compact, zero-clip 7-Day Horizontal Outlook Rows (all 7 days visible) */
           <div
             style={{

@@ -1,34 +1,41 @@
 # HF-AI Signal Lab — Session Handoff
 
 **Repo:** `C:\Users\Arzos\projects\hf-signal-lab` · **GitHub:** `https://github.com/Aurnix/hf-signal-lab` (`main`)
-**Last updated:** 2026-12-30 (Ultimate Polish Pass)
+**Last updated:** 2026-12-30 (Off-Grid HF + Marine + Winlink/Saildocs + Passage Routing Pass)
 **Launch:** `launch.bat` or `.\.venv\Scripts\python.exe app.py` (flags: `--web`, `--host 0.0.0.0`, `--port 8765`, `--server-only`)
-**Test & Build:** `.\.venv\Scripts\python.exe -m pytest -v` (19/19 passing) · `cd frontend && npm run build` (0 TS errors)
+**Test & Build:** `.\.venv\Scripts\python.exe -m pytest -v` (22/22 passing) · `cd frontend && npm run build` (0 TS errors)
 
 ---
 
-## 1. Current State (Phase 1 Complete, Polished & Live-Verified)
+## 1. Current State (Phase 1 Complete — Full Off-Grid HF, Marine & Winlink/Saildocs Workstation)
 
-Everything in Phase 1 (live weather + global/CONUS synoptic map + binary HF broadcast codec + space weather + OpenX6X00 themes + Comms/X6100 shells) is live, built into `frontend/dist/`, and verified end-to-end:
+Everything in Phase 1 (live & off-grid HF weather + global/CONUS synoptic map + Marine/Buoys/Tides + Winlink/Saildocs composer + Passage Route planner + offline coastlines + space weather + OpenX6X00 themes + Comms/X6100 shells) is live, built into `frontend/dist/`, and verified end-to-end:
 
 * **Backend (`backend/main.py` + `backend/providers/`):**
   * Shared FastAPI `lifespan`-managed `httpx.AsyncClient` connection pool (`max_connections=64`, `keepalive=32`).
-  * **Global Synoptic Engine (`gfs_global.py` + `hrrr_conus.py` + `synoptic.py`):**
-    * **NOAA GFS 0.25° GRIB2 on AWS S3** (`noaa-gfs-bdp-pds.s3.amazonaws.com`): 4 surface fields via `.idx` + HTTP `206` (~3.7 MB), decoded via `eccodes` + `numpy`, disk-cached atomically to `~/.hf-signal-lab/gfs_cache/`, supporting global viewports (`z2.0..z18`, up to `350° × 156°`), forecast scrubber hours `fhr` in `(0, 6, 12, 18, 24, 36, 48, 72)`, and `sample_gfs_point()` QTH forecast interpolation (`qth_forecast`).
-    * **NOAA HRRR 3 km CONUS Mesoscale Engine (`hrrr_conus.py`):** Auto-engages non-blockingly on CONUS viewports zoomed to `z >= 7.5` (`fhr <= 18`) via AWS Open Data `.idx` + HTTP `206` (`noaa-hrrr-bdp-pds.s3.amazonaws.com`), rotating Lambert Conformal grid-relative winds to Earth coordinates, regridding to a `0.05°` regular CONUS mesh (`641×1321`), disk-caching to `~/.hf-signal-lab/hrrr_cache/`, and slicing in ~30 ms (`GET /api/hrrr/status` + `/api/health`).
-    * Open-Meteo remains wired as an automatic fallback (rolling 60s coord budget + local cached-grid re-contouring on `429`).
-  * **Quantized Binary HF Broadcast Codec (`wx_bundle.py`):** Real `wx_grid_v2` encoder & CRC-32 verified offline decoder (`encode_wx_grid_v2`, `decode_wx_grid_v2`, `POST /api/wx-bundle/decode`) packing Tiers 1–3 (point obs + Space WX + alerts + 48h meteogram + up to `13×17` synoptic MSLP/temp/wind scalar grid + 4 H/L centers) into `WX2Z` zlib + IEEE 802.3 CRC-32 wire frames (~0.6–1.1 KB, ~1.1–2.1 s @ Fireball MCS 6, pressure MAE < 0.1 hPa).
-  * **Surface Weather & Alerts (`weather.py`):** Open-Meteo hourly/48h/7-day + Air Quality (US AQI/PM2.5) + NOAA AviationWeather live METAR/TAF (with METAR sky/wx reconciliation) + NWS Active Alerts (`api.weather.gov`) + bounded LRU/TTL stale-on-error caches.
-  * **Space Weather & HF Prop (`space_weather.py`):** Live NOAA SWPC SFI, Sunspots, Planetary Kp + 72h Kp history + `kp_delta_3h`, GOES 6h X-Ray flux + `xray_peak_6h`/`xray_peak_class`, Solar Wind & IMF Bt/Bz, NOAA R/S/G scales, active `storm_alerts`, 6m/2m `vhf_status`, QTH-calibrated `MUF(3000)` + 24h `muf_24h` band-opening curve + 10-band Day/Night HF matrix.
-  * **Dynamic Global Locations & Local PWS (`geocoding.py`, `pws.py`, `config_store.py`):** Universal search (city, 4/6/8-char Maidenhead, ICAO, lat/lon; auto-binds nearest METAR), atomic `save_config()` to `~/.hf-signal-lab/config.json`, plus Ecowitt/WS-2902 LAN push receiver (`POST/GET /api/pws/ecowitt`), Ambient Cloud, WU PWS, Custom JSON, and 1-click WS-2902 simulator.
-  * **Themes (`themes.py`):** 6 OpenX6X00 `theme.json` packs (`signal_lab`, `ops_room`, `nerv`, `night`, `codec`, `holo`) with import/export + palette swatch preview.
+  * **Global & Mesoscale Synoptic Engine (`gfs_global.py`, `hrrr_conus.py`, `synoptic.py`):**
+    * **NOAA GFS 0.25° GRIB2 on AWS S3**: 4 surface fields via `.idx` + HTTP `206` (~3.7 MB), disk-cached atomically to `~/.hf-signal-lab/gfs_cache/`, supporting global viewports (`z2.0..z18`), forecast scrubber hours `(0..72)`, and `sample_gfs_point()` QTH interpolation.
+    * **NOAA HRRR 3 km CONUS Mesoscale Engine (`hrrr_conus.py`)**: Auto-engages non-blockingly on CONUS viewports zoomed to `z >= 7.5` (`fhr <= 18`), rotating Lambert Conformal winds to Earth coordinates, regridding to `0.05°` (`641×1321`), disk-cached to `~/.hf-signal-lab/hrrr_cache/`.
+    * Open-Meteo remains wired as automatic fallback.
+  * **End-to-End Off-Grid HF Weather Mode (`wx_bundle.py`, `hf_rx_store.py`):**
+    * Real quantized `wx_grid_v2` binary HF broadcast codec (`WX2Z` zlib + IEEE 802.3 CRC-32) packing point obs + Space WX + alerts + 48h meteogram + up to `13×17` synoptic scalar grid + 4 H/L centers + optional 10-byte Marine extension (`flags & 0x08`) into ~0.6–1.1 KB (~1.1–2.1 s @ Fireball MCS 6).
+    * Persistent atomic HF-RX inbox (`~/.hf-signal-lab/hf_rx_store.json`, max 32 packets), `POST /api/wx-bundle/ingest`, `GET /api/hf-rx/{id}/dashboard`, `POST /api/hf-rx/simulate-peer`, and full zero-internet `DashboardPayload` reconstruction (runs marching-squares isobars, baroclinic fronts, wind barbs, and interpolated 48h curves directly from any received packet, plus auto-fallback if internet is down!).
+  * **Winlink / Saildocs Composer & NOAA Catalog (`winlink_catalog.py`):**
+    * Canonical Saildocs GRIB query composer + exact byte/airtime calculator (Fireball MCS 6 `4.07k` / VARA HF `2.4k` / Robust `1.2k`), 10 live/disk-cached NOAA High Seas, Offshore Waters, NHC Tropical & SWPC text products (`~/.hf-signal-lab/winlink_cache/`), and local-GFS GRIB-to-`wx_grid_v2` responder (`POST /api/winlink/grib-request`).
+  * **Marine, Offshore Buoys & NOAA Tides (`marine.py`):**
+    * Open-Meteo Marine (waves, primary swell, wind waves, SST, 48h hourly), live **NOAA NDBC offshore buoys** (`latest_obs.txt` + viewport map pins), **67 NOAA CO-OPS tide stations** (48h High/Low predictions), Beaufort (0–12), Douglas Sea Scale (0–9), and Dive/Small-Craft `GO / CAUTION / NO-GO` rating.
+  * **Time-Aware Passage / Expedition Route Planner (`route_weather.py`):**
+    * Multi-waypoint great-circle routing sampling local GFS `0..72h` at each leg's exact ETA (`POST /api/route/weather`), computing headwind/crosswind/point-of-sail, Beaufort force, hazard flags, and 5 coastal presets.
+  * **Offline Vector Coastlines & Pre-Stage Manager (`offline_geo.py`):**
+    * Bundled Natural Earth 50m adaptively simplified coastlines (88 closed polygons / 4,606 vertices, zero internet!) + 15° Lat/Lon Graticule (`GET /api/geo/coastlines`, `/api/geo/graticule`), Off-Grid Readiness score (`GET /api/offline/readiness`), and 1-click Pre-Stage (`POST /api/offline/prestage`).
+  * **Surface Weather, Space Weather, Locations, PWS & Themes (`weather.py`, `space_weather.py`, `geocoding.py`, `pws.py`, `themes.py`):** Full METAR/TAF/NWS/AQI, SWPC storm alerts + `muf_24h` + `vhf_status`, dynamic Maidenhead/ICAO search, Ecowitt WS-2902 LAN push receiver, and 6 OpenX6X00 themes.
 * **Frontend (`frontend/src/`):**
-  * Vite vendor-split bundle (`index` 342 kB, `vendor-react` 162 kB, `vendor-maplibre` 802 kB, `css` 95 kB).
-  * **SynopticMap (`SynopticMap.tsx`):** Esri Dark Gray basemap (`maxZoom: 18`), RainViewer animated radar loop, auto-blended CONUS **IEM NEXRAD HD** at `z >= 6.5`, auto-upgrading **HRRR 3km MESO** badge at `z >= 7.5`, IEM GOES-IR satellite, multi-world-copy Solar Grayline, contiguous baroclinic fronts, unified screen-space collision box registry + haloed labels, click-anywhere map probe, zoom presets (`[REG] [STATE] [LOCAL] [STREET]`), collapsible floating **`[LEGEND]`**, on-map forecast watermark, **forecast-synced bottom QTH telemetry strip** during `fhr > 0`, and keyboard scrubbing (`←`/`→`/`Space`).
-  * **Meteogram (`MeteogramPanel.tsx`):** `[24H] [48H] [WIND] [PRECIP] [BARO] [7DAY]`, fixed precip/temp z-order + crisp dual Y-axes, new **`[BARO]`** MSLP + `T − Td ≤ 2.5°C` Fog/Icing risk subplot, hover crosshair + click-to-pin hour delta comparison, live amber `MAP +Xh` sync marker linked to the map scrubber, single-line 7-day rows, and inline NWP model picker (`Best Match` / `GFS` / `ECMWF`).
-  * **SpaceWeatherView (`SpaceWeatherView.tsx`):** Active storm/flare alert banner + live `UPDATED` age, grouped `SOLAR` / `GEOMAGNETIC` / `IONOSPHERE` KPI strip with trend arrows, **interactive SVG World Grayline & Great-Circle DX Map** (antimeridian-safe Short/Long Path arcs + click-to-set Maidenhead target), unified 3-chart console (`72h Kp` with G1/G2/G3 lines, `6h X-Ray` with C/M/X lines, **`24h QTH MUF`** opening curve), and accessible non-color-coded 10-band matrix + VHF 6m/2m Es/Aurora card.
-  * **CommsView (`CommsView.tsx`):** Live HF Path propagation strip, direction/text search filter on `[Session]`/`[Packets]`, non-color semantic glyphs, separated 2-click `CLEAR LOG`, and **`[WX_V2 DECODER]`** offline receiver reconstructor with `[TX WX_V2 BIN]`, real IEEE 802.3 CRC-32 verification, **`[SIMULATE 1-BIT RF CORRUPTION]`**, and interactive **Reconstructed Synoptic Scalar Field Heatmap**!
-  * **Chrome, Waterfall, Toasts & Modals (`HeaderBar.tsx`, `WaterfallStrip.tsx`, `App.tsx`, `Modals.tsx`):** 1280×800 responsive header with live feed freshness pill & model tier badge, collapsible **`[▼ COMPACT]`** VFO-synced kHz waterfall (persisted in `localStorage`), global bottom-right toast notifications, and **X6100 800×480 Simulator** with authentic **`[LCD BEZEL]`** + **`[PIXEL GRID]`** toggles, SVG weather icons, grouped readouts, sparkline crosshair, and dual `v1`/`v2` wire inspector.
+  * Vite vendor-split bundle (`index` 488 kB, `vendor-react` 166 kB, `vendor-maplibre` 802 kB, `css` 105 kB) wrapped in a fault-tolerant `ErrorBoundary`.
+  * **SynopticMap (`SynopticMap.tsx`):** Esri Dark Gray + zero-internet **`[Offline]`** vector coastlines & graticule, RainViewer + CONUS **IEM NEXRAD HD** + auto-upgrading **HRRR 3km MESO**, **`[Buoys]`** live NDBC diamond markers, **`[HF-RX]`** amateur HF station pins with 1-click load, interactive **`[ROUTE]`** Passage Planner drawer + **`[PACK ROUTE WX_V2]`**, Off-Grid HF-RX mode lock, collapsible **`[LEGEND]`**, forecast-synced bottom strip, and `←/→/Space` scrubbing.
+  * **Meteogram (`MeteogramPanel.tsx`):** `[24H] [48H] [WIND] [PRECIP] [BARO] [7DAY] [MARINE]` (new 48h Wave/Swell/Period + NOAA High/Low Tide chart), `MAP +Xh` sync line, click-to-pin delta, and `HF-RX` source indicator.
+  * **WeatherView & App (`WeatherView.tsx`, `App.tsx`, `OfflineFieldModal.tsx`, `HeaderBar.tsx`):** Full-width **Off-Grid HF-RX Mode Banner** (`[SWITCH PACKET]` / `[RETURN TO LIVE INTERNET]`), left-rail **`[HF-RX]`** packet switcher tab, right-rail **Marine · Buoys · Tides** card, **Barometric Rapid-Drop Storm Alarm** (`<= -3.0` / `-6.0 hPa/3h`), **`[OFF-GRID]`** (`O` hotkey) Field Readiness & Pre-Stage Manager modal with `.wx2` import/export & remote peer simulator, collapsible VFO-synced kHz waterfall, and global toast stack.
+  * **CommsView (`CommsView.tsx`):** **`[WX_V2 DECODER]`** with 1-click **`[INGEST & LOAD INTO WEATHER STATION]`**, paste/`.wx2` import, 5 remote HF peer simulators, 1-bit RF corruption CRC-32 test, reconstructed synoptic heatmap, AND **`[WINLINK / SAILDOCS]`** GRIB request composer + 10-product NOAA marine/tropical/SWPC text catalog.
+  * **SpaceWeatherView & Modals (`SpaceWeatherView.tsx`, `Modals.tsx`):** Interactive SVG World Grayline & Great-Circle DX Map, 3-chart console (`72h Kp`, `6h X-Ray`, `24h MUF`), accessible 10-band + VHF matrix, and authentic **X6100 800×480 `[LCD BEZEL]` + `[PIXEL GRID]`** simulator.
 
 ---
 

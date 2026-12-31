@@ -7,7 +7,7 @@
 
     raw_body:
         Header : b"WX2" | uint8 version (2) | uint8 flags
-                 (bit0=has_f48, bit1=has_syn_grid, bit2=has_alerts)
+                 (bit0=has_f48, bit1=has_syn_grid, bit2=has_alerts, bit3=has_marine)
                  | uint32 unix_ts | int16 lat*100 | int16 lon*100
                  | char[6] Maidenhead | char[4] ICAO
         Tier 1 : point obs + space weather (36 B fixed)
@@ -18,6 +18,8 @@
                  min_p_hpa u16*10, min_t_c i16*10, pressure deltas u8 (0.25 hPa step),
                  temp deltas u8 (0.5 C step), u_kt i8 (2 kt step), v_kt i8 (2 kt step),
                  centers (u8 count + {type char[1], lat i16*100, lon i16*100, hpa u16*10})
+        Marine : optional (flag bit3): 10 B fixed
+                 {wave_m u16*10, swell_m u16*10, swell_period_s u16*10, swell_dir_deg u16, sst_c i16*10}
 """
 from __future__ import annotations
 
@@ -36,12 +38,14 @@ _WX2_MAGIC_WRAP = b"WX2Z"
 _WX2_FLAG_HAS_F48 = 0x01
 _WX2_FLAG_HAS_SYN = 0x02
 _WX2_FLAG_HAS_ALERTS = 0x04
+_WX2_FLAG_MARINE = 0x08
 _WX2_HEADER_STRUCT = struct.Struct(">3sBBIhh6s4s")
 _WX2_TIER1_STRUCT = struct.Struct(">hhhBHhHBBBHHB4sHHBHHH")
 _WX2_TIER2_ROW_STRUCT = struct.Struct(">hBBB4s6s")
 _WX2_ALERT_STRUCT = struct.Struct(">B16sI")
 _WX2_SYN_HEADER_STRUCT = struct.Struct(">hhhhBBHh")
 _WX2_CENTER_STRUCT = struct.Struct(">chhH")
+_WX2_MARINE_STRUCT = struct.Struct(">HHHHh")
 _WX2_MAX_F48_SLOTS = 16
 _WX2_MAX_GRID_LAT = 13
 _WX2_MAX_GRID_LON = 17
@@ -420,8 +424,9 @@ def encode_wx_grid_v2(
     weather: dict[str, Any],
     space_wx: dict[str, Any],
     synoptic: dict[str, Any] | None = None,
+    marine: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Pack Tiers 1-3 into the quantized binary `wx_grid_v2` wire frame + additive metrics."""
+    """Pack Tiers 1-3 (plus optional 10-byte Marine block) into the `wx_grid_v2` wire frame."""
     weather = weather if isinstance(weather, dict) else {}
     space_wx = space_wx if isinstance(space_wx, dict) else {}
 
@@ -561,6 +566,27 @@ def encode_wx_grid_v2(
             )
         tier3 = b"".join(parts3)
 
+    # ---- Marine block (optional, flag bit3, 10 B fixed) ----
+    marine_block = b""
+    if (
+        isinstance(marine, dict)
+        and marine.get("available")
+        and isinstance(marine.get("current"), dict)
+        and marine.get("current")
+    ):
+        m_cur = marine["current"]
+        sdir_src = m_cur.get("swell_dir_deg")
+        if sdir_src is None:
+            sdir_src = m_cur.get("swell_dir_card")
+        flags |= _WX2_FLAG_MARINE
+        marine_block = _WX2_MARINE_STRUCT.pack(
+            _wx_u16_scaled(m_cur.get("wave_m"), 10.0),
+            _wx_u16_scaled(m_cur.get("swell_m"), 10.0),
+            _wx_u16_scaled(m_cur.get("swell_period_s"), 10.0),
+            _wx_wind_dir_deg(sdir_src),
+            _wx_i16_scaled(m_cur.get("sst_c"), 10.0),
+        )
+
     # ---- Header + body + zlib + CRC-32 wrapper ----
     header = _WX2_HEADER_STRUCT.pack(
         _WX2_MAGIC_HEADER,
@@ -572,7 +598,7 @@ def encode_wx_grid_v2(
         grid_bytes,
         icao_bytes,
     )
-    raw_body = header + tier1 + alerts_block + tier2 + tier3
+    raw_body = header + tier1 + alerts_block + tier2 + tier3 + marine_block
     if len(raw_body) > 0xFFFF:
         raise ValueError(f"wx_grid_v2 raw body too large for uint16 header: {len(raw_body)} bytes")
     comp_body = zlib.compress(raw_body, level=9)
@@ -587,6 +613,14 @@ def encode_wx_grid_v2(
     )
 
     wire_len = len(wire)
+    tier_bytes: dict[str, int] = {
+        "header_obs": len(header) + len(tier1) + len(alerts_block),
+        "forecast_48h": len(tier2),
+        "synoptic_grid": len(tier3),
+    }
+    if marine_block:
+        tier_bytes["marine"] = len(marine_block)
+
     return {
         "version": WX_GRID_V2_VERSION,
         "wire_b64": base64.b64encode(wire).decode("ascii"),
@@ -597,11 +631,7 @@ def encode_wx_grid_v2(
         "tx_time_s_4kbps": round((wire_len * 8.0) / _WX2_TX_BPS_4KBPS, 2),
         "tx_time_s_1200bps": round((wire_len * 8.0) / _WX2_TX_BPS_1200, 2),
         "compression_ratio": round(len(raw_body) / max(1, len(comp_body)), 2),
-        "tier_bytes": {
-            "header_obs": len(header) + len(tier1) + len(alerts_block),
-            "forecast_48h": len(tier2),
-            "synoptic_grid": len(tier3),
-        },
+        "tier_bytes": tier_bytes,
         "grid_dims": grid_dims,
         "flags": flags,
     }
@@ -865,6 +895,38 @@ def decode_wx_grid_v2(wire: bytes | str) -> dict[str, Any]:
             "centers": centers,
         }
 
+    marine: dict[str, Any] | None = None
+    if flags & _WX2_FLAG_MARINE:
+        if len(body) < off + _WX2_MARINE_STRUCT.size:
+            raise ValueError("Truncated wx_grid_v2 Marine block")
+        wave_q, swell_q, period_q, sdir_q, sst_q = _WX2_MARINE_STRUCT.unpack(
+            body[off : off + _WX2_MARINE_STRUCT.size]
+        )
+        off += _WX2_MARINE_STRUCT.size
+        wave_m = None if wave_q == _WX2_UNL_U16 else round(wave_q / 10.0, 1)
+        swell_m = None if swell_q == _WX2_UNL_U16 else round(swell_q / 10.0, 1)
+        swell_period_s = None if period_q == _WX2_UNL_U16 else round(period_q / 10.0, 1)
+        swell_dir_deg = None if sdir_q == _WX2_UNL_U16 else int(sdir_q)
+        sst_c = _wx_dec_i16(sst_q)
+        marine = {
+            "available": True,
+            "current": {
+                "wave_m": wave_m,
+                "wave_ft": round(wave_m * 3.28084, 1) if wave_m is not None else None,
+                "swell_m": swell_m,
+                "swell_ft": round(swell_m * 3.28084, 1) if swell_m is not None else None,
+                "swell_period_s": swell_period_s,
+                "swell_dir_deg": swell_dir_deg,
+                "swell_dir_card": (
+                    _COMPASS_16[int(((swell_dir_deg % 360) + 11.25) // 22.5) % 16]
+                    if swell_dir_deg is not None
+                    else None
+                ),
+                "sst_c": sst_c,
+                "sst_f": round(sst_c * 9.0 / 5.0 + 32.0, 1) if sst_c is not None else None,
+            },
+        }
+
     try:
         ts_iso = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except Exception:  # pragma: no cover - defensive
@@ -885,6 +947,7 @@ def decode_wx_grid_v2(wire: bytes | str) -> dict[str, Any]:
         "alerts": alerts,
         "forecast_48h": forecast_48h,
         "synoptic": synoptic,
+        "marine": marine,
         "flags": flags,
         "crc_ok": True,
         "crc32_hex": f"{crc:08X}",
@@ -897,6 +960,7 @@ def build_wx_bundle(
     weather: dict[str, Any],
     space_wx: dict[str, Any],
     synoptic: dict[str, Any] | None = None,
+    marine: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serialize live telemetry into the compact OpenX6X00/Fireball wire schema + real codec metrics."""
     loc = weather.get("location") or {}
@@ -979,7 +1043,7 @@ def build_wx_bundle(
 
     v2_binary: dict[str, Any] | None = None
     try:
-        v2_binary = encode_wx_grid_v2(weather, space_wx, synoptic)
+        v2_binary = encode_wx_grid_v2(weather, space_wx, synoptic, marine=marine)
     except Exception:
         v2_binary = None
 

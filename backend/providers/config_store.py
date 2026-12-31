@@ -114,6 +114,9 @@ def default_config() -> dict[str, Any]:
             "grayline": True,
             "fronts": True,
             "metar_pins": True,
+            "buoys": True,
+            "hf_rx": True,
+            "offline_map": False,
         },
     }
 

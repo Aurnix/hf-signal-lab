@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   HelpCircle,
+  HardDrive,
   MapPin,
   Palette,
   Radio,
   RefreshCw,
   Sliders,
   Tv,
+  WifiOff,
 } from "lucide-react";
 import { fmtCoords, fmtFreqMHz } from "../api";
 import type {
@@ -39,6 +41,8 @@ export interface Props {
   onUpdateCallsign: (call: string) => void;
   rfChips: { pre: boolean; att: boolean; atu: boolean; bwHz: number };
   onToggleRfChip: (chip: "pre" | "att" | "atu") => void;
+  onOpenOffline?: () => void;
+  onExitHfRx?: () => void;
 }
 
 const HOTKEY_HINTS: { key: string; desc: string }[] = [
@@ -50,6 +54,7 @@ const HOTKEY_HINTS: { key: string; desc: string }[] = [
   { key: "R", desc: "Force Sync Feeds" },
   { key: "L", desc: "QTH Locations Modal" },
   { key: "P", desc: "Local PWS Config" },
+  { key: "O", desc: "Off-Grid / HF-RX Manager" },
   { key: "X", desc: "X6100 800×480 Sim" },
   { key: "T", desc: "Cycle X6100 Theme" },
   { key: "Esc", desc: "Close Open Modal" },
@@ -121,6 +126,7 @@ export const HeaderBar: React.FC<Props> = ({
   onUpdateCallsign,
   rfChips,
   onToggleRfChip,
+  onOpenOffline,
 }) => {
   const [now, setNow] = useState(() => new Date());
   const [editingCall, setEditingCall] = useState(false);
@@ -196,6 +202,11 @@ export const HeaderBar: React.FC<Props> = ({
   );
   const modelTier = dashboard?.synoptic?.model_tier || "GFS 0.25°";
   const isHrrrTier = modelTier.toUpperCase().includes("HRRR");
+  const hfRxMeta = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta : null;
+  const offlineReadyPct = dashboard?.offline_readiness?.ready_score_pct ?? 0;
+  const baroTrend3h = dashboard?.weather?.current?.baro_trend_3h ?? 0;
+  const baroDropActive = baroTrend3h <= -3.0;
+  const baroDropSevere = baroTrend3h <= -6.0;
 
   // IARU-calibrated S-meter: S9 = -73 dBm, 6 dB per S-unit below S9
   const baseS =
@@ -322,6 +333,31 @@ export const HeaderBar: React.FC<Props> = ({
             <span>PWS{config.pws.enabled ? " ●" : ""}</span>
           </button>
 
+          <button
+            className={`chrome-btn offgrid-btn ${hfRxMeta ? "hfrx-active" : ""}`}
+            onClick={() => onOpenOffline?.()}
+            title={
+              hfRxMeta
+                ? `Active Off-Grid HF-RX Packet from ${hfRxMeta.from_callsign} (${hfRxMeta.mode} · ${hfRxMeta.wire_bytes} B · CRC ${hfRxMeta.crc32_hex}) — click to manage (O)`
+                : `Off-Grid Field Toolkit & HF-RX Manager (O)${
+                    dashboard?.offline_readiness
+                      ? ` · ${offlineReadyPct}% ready`
+                      : ""
+                  }`
+            }
+          >
+            {hfRxMeta ? <WifiOff size={12} /> : <HardDrive size={12} />}
+            <span className="offgrid-btn-text">
+              {hfRxMeta ? `HF-RX · ${hfRxMeta.from_callsign}` : "OFF-GRID"}
+            </span>
+            {!hfRxMeta && offlineReadyPct >= 60 && (
+              <span
+                className="offgrid-ready-dot"
+                aria-label={`Off-grid cache ready (${offlineReadyPct}%)`}
+              />
+            )}
+          </button>
+
           <span
             className={`pill freshness-pill ${freshness.tone}`}
             title={
@@ -365,7 +401,7 @@ export const HeaderBar: React.FC<Props> = ({
                   return next;
                 });
               }}
-              title="Keyboard Shortcuts: 1/2/3 Views · ←/→ Forecast · Space Play/Pause · R Sync · L QTH · P PWS · X X6100 · T Theme · Esc Close"
+              title="Keyboard Shortcuts: 1/2/3 Views · ←/→ Forecast · Space Play/Pause · R Sync · L QTH · P PWS · O Off-Grid · X X6100 · T Theme · Esc Close"
               aria-label="Keyboard Shortcuts"
               aria-expanded={showHotkeys}
             >
@@ -486,6 +522,18 @@ export const HeaderBar: React.FC<Props> = ({
                 {activeLocation.icao ? ` · ${activeLocation.icao}` : ""}
               </span>
             </button>
+            {baroDropActive && (
+              <span
+                className={`pill storm-alarm-pill ${baroDropSevere ? "severe" : "watch"}`}
+                role="alert"
+                title={`Rapid barometric pressure fall: ${baroTrend3h.toFixed(1)} hPa over 3 hours (${
+                  baroDropSevere ? "Severe bombogenesis / storm threshold <= -6.0 hPa/3h" : "Gale watch threshold <= -3.0 hPa/3h"
+                })`}
+              >
+                ⚠ BARO DROP {baroTrend3h.toFixed(1)} hPa/3h ·{" "}
+                {baroDropSevere ? "SEVERE" : "GALE WATCH"}
+              </span>
+            )}
           </div>
         </div>
 

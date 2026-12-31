@@ -742,3 +742,130 @@ def test_space_weather_additive_alerts_and_muf24h():
     assert len(out["storm_alerts"]) >= 3
     assert len(out["muf_24h"]) == 24
     assert out["vhf_status"]["aurora_tone"] in ("warn", "err")
+
+
+def test_marine_scales_safety_and_wx_v2_marine_roundtrip():
+    from backend.providers import marine
+    from backend.providers.wx_bundle import decode_wx_grid_v2, encode_wx_grid_v2
+
+    assert marine.beaufort_scale(0.2)["force"] == 0
+    assert marine.beaufort_scale(36.0)["force"] == 8
+    assert marine.douglas_sea_scale(0.0)["code"] == 0
+    assert marine.douglas_sea_scale(3.0)["code"] == 5
+
+    go = marine.compute_marine_safety(0.8, 12.0, 8.0, 11.0, 16.0)
+    assert go["rating"] == "GO"
+    nogo = marine.compute_marine_safety(3.2, 11.0, 28.0, 35.0, 12.0)
+    assert nogo["rating"] == "NO-GO"
+
+    w = {
+        "location": {"lat": 36.62, "lon": -121.92, "grid": "CM96bo", "icao": "KMRY"},
+        "current": {"temp_c": 13.0, "baro_hpa": 1014.0, "wind_kt": 12, "wind_dir_deg": 300},
+    }
+    m = {
+        "available": True,
+        "current": {
+            "wave_m": 2.4, "swell_m": 2.1, "swell_period_s": 13.5,
+            "swell_dir_deg": 285.0, "sst_c": 14.2,
+        },
+    }
+    enc = encode_wx_grid_v2(w, {}, None, marine=m)
+    assert enc["tier_bytes"].get("marine") == 10
+    dec = decode_wx_grid_v2(enc["wire_b64"])
+    assert dec["marine"] is not None and dec["marine"]["available"] is True
+    assert abs(dec["marine"]["current"]["wave_m"] - 2.4) <= 0.1
+    assert abs(dec["marine"]["current"]["sst_c"] - 14.2) <= 0.1
+
+
+def test_hf_rx_store_offgrid_dashboard_and_endpoints(tmp_path, monkeypatch):
+    from backend.providers import hf_rx_store
+    from backend.providers.wx_bundle import encode_wx_grid_v2
+
+    store_file = tmp_path / "hf_rx_store.json"
+    monkeypatch.setattr(hf_rx_store, "HF_RX_STORE_PATH", store_file)
+
+    barbs = [
+        {
+            "lat": 32.0 + j * 1.5, "lon": -126.0 + i * 1.5,
+            "pressure_hpa": 1004.0 + j * 1.8 + i * 0.9,
+            "temp_c": 9.0 + j * 0.6, "speed_kt": 14.0, "dir_deg": 305.0,
+        }
+        for j in range(7) for i in range(9)
+    ]
+    w = {
+        "fetched_at": "2026-12-31T02:00:00+00:00",
+        "location": {"name": "Monterey Offshore", "lat": 36.62, "lon": -121.92, "grid": "CM96bo", "icao": "KMRY"},
+        "current": {"temp_c": 12.5, "dewp_c": 9.0, "baro_hpa": 1012.4, "wind_kt": 15, "wind_dir_deg": 305, "flight_cat": "VFR"},
+        "grid_48h": [
+            {"label": "+06h", "temp_c": 11.5, "wind_kt": 14, "wind_dir_card": "NW", "precip_prob": 20, "condition_abbr": "P/CL"},
+            {"label": "+24h", "temp_c": 14.0, "wind_kt": 10, "wind_dir_card": "W", "precip_prob": 10, "condition_abbr": "CLR"},
+        ],
+    }
+    syn = {
+        "bounds": {"lat_min": 32.0, "lat_max": 41.0, "lon_min": -126.0, "lon_max": -114.0},
+        "wind_barbs": barbs,
+        "centers": [{"type": "L", "lat": 33.5, "lon": -124.5, "hpa": 1005.0}],
+    }
+    m = {"available": True, "current": {"wave_m": 1.8, "swell_m": 1.6, "swell_period_s": 12.0, "swell_dir_deg": 290, "sst_c": 13.8}}
+    enc = encode_wx_grid_v2(w, {"sfi": 140, "kp": 2.3, "propagation": {"muf_mhz": 21.0}}, syn, marine=m)
+
+    with TestClient(app) as client:
+        r_ing = client.post(
+            "/api/wx-bundle/ingest",
+            json={"wire_b64": enc["wire_b64"], "from_callsign": "NMC-WX", "station_name": "Pt. Reyes"},
+        )
+        assert r_ing.status_code == 200
+        body = r_ing.json()
+        pkt_id = body["packet"]["id"]
+        dash = body["dashboard"]
+        assert dash["hf_rx_meta"]["active"] is True
+        assert dash["hf_rx_meta"]["from_callsign"] == "NMC-WX"
+        assert len(dash["synoptic"]["isobars"]) >= 2
+        assert len(dash["weather"]["hourly"]) >= 24
+        assert dash["marine"]["available"] is True
+
+        r_list = client.get("/api/hf-rx")
+        assert r_list.status_code == 200
+        assert len(r_list.json()["packets"]) == 1
+        assert len(r_list.json()["pins"]) == 1
+
+        r_dash = client.get(f"/api/hf-rx/{pkt_id}/dashboard")
+        assert r_dash.status_code == 200
+        assert r_dash.json()["hf_rx_meta"]["packet_id"] == pkt_id
+
+        r_del = client.delete(f"/api/hf-rx/{pkt_id}")
+        assert r_del.status_code == 200
+        assert len(r_del.json()["packets"]) == 0
+
+
+def test_winlink_route_and_offline_geo_endpoints():
+    from backend.providers import route_weather
+
+    rw_head = route_weather.relative_wind_analysis(course_deg=90.0, wind_from_deg=90.0, wind_kt=20.0)
+    assert rw_head["point_of_sail"] == "DEAD AHEAD" and rw_head["headwind_kt"] > 19.0
+    rw_tail = route_weather.relative_wind_analysis(course_deg=90.0, wind_from_deg=270.0, wind_kt=20.0)
+    assert rw_tail["point_of_sail"] == "RUNNING / TAILWIND" and rw_tail["headwind_kt"] < -19.0
+
+    with TestClient(app) as client:
+        cat = client.get("/api/winlink/catalog")
+        assert cat.status_code == 200 and len(cat.json()["products"]) >= 10
+
+        est = client.post(
+            "/api/winlink/saildocs-estimate",
+            json={"lat_min": 30, "lat_max": 42, "lon_min": -130, "lon_max": -118, "res_deg": 0.5, "hours": [0, 12, 24], "fields": ["PRMSL", "WIND"]},
+        )
+        assert est.status_code == 200
+        assert "send gfs:" in est.json()["saildocs_cmd"]
+
+        presets = client.get("/api/route/presets")
+        assert presets.status_code == 200 and "monterey_santa_barbara" in presets.json()["presets"]
+
+        coast = client.get("/api/geo/coastlines")
+        assert coast.status_code == 200 and coast.json()["type"] == "FeatureCollection"
+        assert len(coast.json()["features"]) >= 40
+
+        grat = client.get("/api/geo/graticule?step=15")
+        assert grat.status_code == 200 and len(grat.json()["features"]) >= 20
+
+        ready = client.get("/api/offline/readiness")
+        assert ready.status_code == 200 and 0 <= ready.json()["ready_score_pct"] <= 100

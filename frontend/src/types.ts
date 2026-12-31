@@ -83,6 +83,9 @@ export interface MapLayerFlags {
   grayline: boolean;
   fronts: boolean;
   metar_pins: boolean;
+  buoys?: boolean;
+  hf_rx?: boolean;
+  offline_map?: boolean;
 }
 
 export interface AppConfig {
@@ -414,6 +417,8 @@ export interface SynopticPayload {
     flt_cat: string;
     raw: string;
   }[];
+  buoy_pins?: MarineBuoy[];
+  hf_rx_pins?: HfRxMapPin[];
   rainviewer: {
     host: string;
     radar: { time: number; path: string; kind: string; tile_url: string }[];
@@ -507,13 +512,266 @@ export interface BulletinItem {
   body: string;
 }
 
+export interface MarineBuoy {
+  station_id: string;
+  lat: number;
+  lon: number;
+  distance_km?: number;
+  distance_nm?: number;
+  obs_time?: string | null;
+  wind_dir_deg?: number | null;
+  wind_dir_card?: string;
+  wind_kt?: number | null;
+  gust_kt?: number | null;
+  wave_m?: number | null;
+  wave_ft?: number | null;
+  dom_period_s?: number | null;
+  pressure_hpa?: number | null;
+  air_temp_c?: number | null;
+  air_temp_f?: number | null;
+  water_temp_c?: number | null;
+  water_temp_f?: number | null;
+}
+
+export interface MarineTidePrediction {
+  time_utc: string;
+  height_ft: number;
+  height_m: number;
+  type: "H" | "L";
+}
+
+export interface MarinePayload {
+  available: boolean;
+  fetched_at?: string;
+  current?: {
+    wave_m: number | null;
+    wave_ft: number | null;
+    wave_period_s?: number | null;
+    wave_dir_deg?: number | null;
+    wave_dir_card?: string;
+    swell_m: number | null;
+    swell_ft: number | null;
+    swell_period_s: number | null;
+    swell_dir_deg: number | null;
+    swell_dir_card: string;
+    wind_wave_m?: number | null;
+    wind_wave_ft?: number | null;
+    sst_c: number | null;
+    sst_f: number | null;
+    beaufort?: { force: number; label: string };
+    douglas?: { code: number | null; label: string };
+  } | null;
+  safety?: {
+    rating: "GO" | "CAUTION" | "NO-GO" | string;
+    tone: "ok" | "warn" | "err";
+    summary: string;
+    reasons: string[];
+  } | null;
+  nearest_buoy?: MarineBuoy | null;
+  buoys?: MarineBuoy[];
+  tides?: {
+    station_id: string;
+    station_name: string;
+    distance_km: number;
+    datum: string;
+    predictions: MarineTidePrediction[];
+    next_tide?: MarineTidePrediction | null;
+  } | null;
+  hourly_48h?: {
+    offset_h: number;
+    time: string;
+    wave_m: number | null;
+    wave_ft: number | null;
+    wave_period_s: number | null;
+    swell_m: number | null;
+    swell_ft: number | null;
+    swell_period_s: number | null;
+    wind_wave_m: number | null;
+    sst_c: number | null;
+    sst_f: number | null;
+  }[];
+}
+
+export interface HfRxPacketRecord {
+  id: string;
+  from_callsign: string;
+  station_name: string;
+  received_at: string;
+  freq_hz: number;
+  mode: string;
+  snr_db: number;
+  wire_b64: string;
+  wire_bytes: number;
+  raw_bytes: number;
+  crc32_hex: string;
+  qth: { lat: number; lon: number; grid: string; icao: string; timestamp?: number };
+  summary?: {
+    temp_c?: number | null;
+    temp_f?: number | null;
+    baro_hpa?: number | null;
+    wind_kt?: number | null;
+    wind_dir_card?: string;
+    condition?: string;
+    grid_dims?: [number, number];
+    has_marine?: boolean;
+  };
+}
+
+export interface HfRxMapPin {
+  packet_id: string;
+  callsign: string;
+  name: string;
+  grid: string;
+  lat: number;
+  lon: number;
+  temp_c: number | null;
+  temp_f: number | null;
+  wind_kt: number | null;
+  wind_dir_deg: number | null;
+  wind_dir_card: string;
+  baro_hpa: number | null;
+  condition: string;
+  received_at: string;
+  crc32_hex: string;
+}
+
+export interface HfRxMeta {
+  active: boolean;
+  packet_id: string;
+  from_callsign: string;
+  received_at: string;
+  freq_hz: number;
+  mode: string;
+  snr_db: number;
+  wire_bytes: number;
+  crc32_hex: string;
+}
+
+export interface OfflineReadiness {
+  gfs_cached_fhrs: number[];
+  gfs_cache_mb: number;
+  hrrr_cached_fhrs: number[];
+  hrrr_cache_mb: number;
+  hf_rx_packets: number;
+  winlink_cached_products: number;
+  total_cache_mb: number;
+  ready_score_pct: number;
+  summary: string;
+}
+
+export interface WinlinkCatalogItem {
+  id: string;
+  category: string;
+  region: string;
+  title: string;
+  summary: string;
+  cached: boolean;
+  cached_at: string | null;
+}
+
+export interface WinlinkProductPayload {
+  ok: boolean;
+  id: string;
+  title: string;
+  region: string;
+  category: string;
+  source_url?: string;
+  fetched_at?: string;
+  from_cache?: boolean;
+  stale?: boolean;
+  error?: string;
+  raw_bytes?: number;
+  zlib_bytes?: number;
+  compression_ratio?: number;
+  tx_time_s_4kbps?: number;
+  tx_time_s_2400bps?: number;
+  tx_time_s_1200bps?: number;
+  body?: string;
+}
+
+export interface RouteWaypoint {
+  name?: string;
+  lat: number;
+  lon: number;
+}
+
+export interface RoutePreset {
+  id: string;
+  label: string;
+  description: string;
+  default_speed_kt: number;
+  waypoints: RouteWaypoint[];
+}
+
+export interface RouteWeatherPayload {
+  offline_fallback?: boolean;
+  cycle_label?: string;
+  used_fhrs?: number[];
+  summary: {
+    total_nm: number;
+    total_km: number;
+    total_hours: number;
+    speed_kt: number;
+    departure_utc: string;
+    arrival_utc: string;
+    max_wind_kt: number;
+    max_beaufort: number;
+    min_pressure_hpa: number;
+    max_pressure_hpa: number;
+    avg_headwind_kt: number;
+    hazard_level: "ok" | "warn" | "err";
+    hazard_summary: string;
+    bounds: { lat_min: number; lat_max: number; lon_min: number; lon_max: number };
+  };
+  legs: {
+    index: number;
+    from_name: string;
+    to_name: string;
+    distance_nm: number;
+    distance_km: number;
+    bearing_deg: number;
+    bearing_card: string;
+    eta_start_h: number;
+    eta_end_h: number;
+    max_wind_kt: number;
+    hazard_level: "ok" | "warn" | "err";
+  }[];
+  points: {
+    index: number;
+    name: string;
+    is_waypoint: boolean;
+    lat: number;
+    lon: number;
+    cumulative_nm: number;
+    eta_h: number;
+    eta_utc: string;
+    fhr: number;
+    course_deg: number;
+    pressure_hpa: number;
+    temp_c: number;
+    temp_f: number;
+    wind_kt: number;
+    wind_dir_deg: number;
+    wind_dir_card: string;
+    beaufort: number;
+    headwind_kt: number;
+    crosswind_kt: number;
+    point_of_sail: string;
+    hazard_level: "ok" | "warn" | "err";
+  }[];
+}
+
 export interface DashboardPayload {
   location: SavedLocation;
   weather: WeatherPayload;
   space_weather: SpaceWeatherPayload;
   synoptic: SynopticPayload | null;
+  marine?: MarinePayload | null;
   wx_bundle: WxBundlePayload;
   bulletins: BulletinItem[];
+  hf_rx_meta?: HfRxMeta | null;
+  hf_rx_packets?: HfRxPacketRecord[];
+  offline_readiness?: OfflineReadiness | null;
   system: {
     cpu_pct: number;
     mem_mb: number;

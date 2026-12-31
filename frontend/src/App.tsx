@@ -10,6 +10,7 @@ import {
   X6100PreviewModal,
 } from "./components/Modals";
 import { SpaceWeatherView } from "./components/SpaceWeatherView";
+import { OfflineFieldModal } from "./components/OfflineFieldModal";
 import { WaterfallStrip } from "./components/WaterfallStrip";
 import { WeatherView } from "./components/WeatherView";
 import type {
@@ -65,6 +66,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function formatUtcShort(iso: string | undefined): string {
+  if (!iso) return "—";
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return iso;
+  const d = new Date(parsed);
+  const mon = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${mon}-${day} ${hh}:${mm}Z`;
+}
+
 export default function App() {
   const [mode, setMode] = useState<AppMode>("weather");
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -75,6 +88,7 @@ export default function App() {
   const [activeStation, setActiveStation] = useState<HFStation | null>(null);
   const [contacts, setContacts] = useState<CommsContact[]>([]);
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
+  const [activeHfRxId, setActiveHfRxId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -85,6 +99,7 @@ export default function App() {
   const [showPws, setShowPws] = useState(false);
   const [showThemeModal, setShowThemeModal] = useState(false);
   const [showX6100, setShowX6100] = useState(false);
+  const [showOffline, setShowOffline] = useState(false);
   const [inspect, setInspect] = useState<{ title: string; content: string } | null>(null);
 
   // Toast notifications
@@ -141,6 +156,8 @@ export default function App() {
   const themeReqIdRef = useRef(0);
   const activeLocationRef = useRef<SavedLocation | null>(null);
   activeLocationRef.current = activeLocation;
+  const configRef = useRef<AppConfig | null>(null);
+  configRef.current = config;
 
   const loadDashboard = useCallback(
     async (locationId?: string, opts?: { notify?: boolean }) => {
@@ -165,6 +182,9 @@ export default function App() {
         }
         const data = (await resp.json()) as DashboardPayload;
         if (reqId !== dashboardReqIdRef.current) return;
+        if (!data.hf_rx_meta?.active) {
+          setActiveHfRxId(null);
+        }
         setDashboard(data);
         setError(null);
         if (opts?.notify) {
@@ -181,6 +201,113 @@ export default function App() {
         if (reqId === dashboardReqIdRef.current) {
           setLoading(false);
         }
+      }
+    },
+    [pushToast]
+  );
+
+  const handleLoadHfRxDashboard = useCallback(
+    (dash: DashboardPayload) => {
+      dashboardReqIdRef.current++;
+      dashboardAbortRef.current?.abort();
+      setLoading(false);
+      setDashboard(dash);
+      setActiveHfRxId(dash.hf_rx_meta?.packet_id ?? null);
+      setMode("weather");
+      setError(null);
+      setShowOffline(false);
+      const callsign = dash.hf_rx_meta?.from_callsign || dash.location?.name || "HF-RX";
+      pushToast(`Off-Grid HF-RX loaded from ${callsign}`, "ok");
+    },
+    [pushToast]
+  );
+
+  const handleLoadHfRxPacket = useCallback(
+    async (packetId: string) => {
+      const reqId = ++dashboardReqIdRef.current;
+      dashboardAbortRef.current?.abort();
+      setLoading(true);
+      try {
+        const dash = await api.hfRxDashboard(packetId);
+        if (reqId !== dashboardReqIdRef.current) return;
+        handleLoadHfRxDashboard(dash);
+      } catch (e) {
+        if (reqId !== dashboardReqIdRef.current) return;
+        setLoading(false);
+        pushToast(
+          `HF-RX load failed: ${e instanceof Error ? e.message : String(e)}`,
+          "err"
+        );
+      }
+    },
+    [handleLoadHfRxDashboard, pushToast]
+  );
+
+  const handleExitHfRx = useCallback(() => {
+    setActiveHfRxId(null);
+    setShowOffline(false);
+    const locId = activeLocationRef.current?.id;
+    if (locId) {
+      void loadDashboard(locId, { notify: false });
+    }
+    pushToast("Returned to Live Internet Feeds", "info");
+  }, [loadDashboard, pushToast]);
+
+  const handlePackRouteWx = useCallback(
+    async (
+      bounds: { lat_min: number; lat_max: number; lon_min: number; lon_max: number },
+      label?: string
+    ) => {
+      const callsign = configRef.current?.callsign || "N0CALL";
+      try {
+        const res = await api.winlinkGribRequest({
+          lat_min: bounds.lat_min,
+          lat_max: bounds.lat_max,
+          lon_min: bounds.lon_min,
+          lon_max: bounds.lon_max,
+          fhr: 0,
+          from_callsign: callsign,
+          station_name: label || "Passage Route",
+          ingest: true,
+        });
+        setDashboard((prev) => {
+          const nextPackets = res.dashboard?.hf_rx_packets;
+          if (nextPackets) {
+            if (!prev) return res.dashboard ?? null;
+            return {
+              ...prev,
+              hf_rx_packets: nextPackets,
+              offline_readiness: res.dashboard?.offline_readiness ?? prev.offline_readiness,
+              synoptic:
+                prev.synoptic && res.dashboard?.synoptic?.hf_rx_pins
+                  ? { ...prev.synoptic, hf_rx_pins: res.dashboard.synoptic.hf_rx_pins }
+                  : prev.synoptic,
+            };
+          }
+          if (res.packet && prev) {
+            const existing = prev.hf_rx_packets ?? [];
+            return {
+              ...prev,
+              hf_rx_packets: [
+                res.packet,
+                ...existing.filter((p) => p.id !== res.packet!.id),
+              ],
+            };
+          }
+          return prev;
+        });
+        const wireBytes =
+          res.packet?.wire_bytes ??
+          res.v2_binary?.wire_bytes ??
+          res.v2_binary?.compressed_bytes ??
+          0;
+        const crcHex = res.packet?.crc32_hex ?? res.v2_binary?.crc32_hex ?? "—";
+        pushToast(`Route WX packed: ${wireBytes} B · CRC ${crcHex}`, "ok");
+      } catch (e) {
+        pushToast(
+          `Route WX pack failed: ${e instanceof Error ? e.message : String(e)}`,
+          "err"
+        );
       }
     },
     [pushToast]
@@ -222,7 +349,7 @@ export default function App() {
     }
   }, [loadDashboard]);
 
-  // Initial bootstrap + auto-refresh every 5 minutes
+  // Initial bootstrap + auto-refresh every 5 minutes (paused during Off-Grid HF-RX mode)
   useEffect(() => {
     let cancelled = false;
     void runBootstrap(() => cancelled);
@@ -233,12 +360,12 @@ export default function App() {
 
   const activeLocId = activeLocation?.id ?? null;
   useEffect(() => {
-    if (!activeLocId) return;
+    if (!activeLocId || activeHfRxId !== null) return;
     const id = window.setInterval(() => {
       void loadDashboard(activeLocId);
     }, 300_000);
     return () => window.clearInterval(id);
-  }, [activeLocId, loadDashboard]);
+  }, [activeLocId, activeHfRxId, loadDashboard]);
 
   const handleSelectTheme = useCallback(
     async (themeId: string) => {
@@ -379,13 +506,14 @@ export default function App() {
     setShowPws(false);
     setShowThemeModal(false);
     setShowX6100(false);
+    setShowOffline(false);
     setInspect(null);
   }, []);
 
   const anyModalOpen =
-    showLocations || showPws || showThemeModal || showX6100 || Boolean(inspect);
+    showLocations || showPws || showThemeModal || showX6100 || showOffline || Boolean(inspect);
 
-  // Global keyboard shortcuts (paused whenever any modal is open except Escape)
+  // Global keyboard shortcuts (paused whenever any modal is open except Escape / O toggle)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -396,11 +524,22 @@ export default function App() {
         return;
       }
 
-      if (anyModalOpen) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
 
       const k = e.key.toLowerCase();
+      if (k === "o") {
+        const otherModalOpen =
+          showLocations || showPws || showThemeModal || showX6100 || Boolean(inspect);
+        if (!otherModalOpen) {
+          e.preventDefault();
+          setShowOffline((v) => !v);
+        }
+        return;
+      }
+
+      if (anyModalOpen) return;
+
       if (k === "1") {
         e.preventDefault();
         setMode("weather");
@@ -443,7 +582,12 @@ export default function App() {
     anyModalOpen,
     closeAllModals,
     handleSelectTheme,
+    inspect,
     loadDashboard,
+    showLocations,
+    showPws,
+    showThemeModal,
+    showX6100,
     themes,
   ]);
 
@@ -493,7 +637,127 @@ export default function App() {
         onUpdateCallsign={handleUpdateCallsign}
         rfChips={rfChips}
         onToggleRfChip={(chip) => setRfChips((c) => ({ ...c, [chip]: !c[chip] }))}
+        onOpenOffline={() => setShowOffline(true)}
+        onExitHfRx={handleExitHfRx}
       />
+
+      {dashboard?.hf_rx_meta?.active && (
+        <div
+          className="hfrx-banner"
+          role="status"
+          aria-live="polite"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "4px 10px",
+            padding: "4px 10px",
+            background:
+              "linear-gradient(90deg, var(--warn-bg) 0%, color-mix(in srgb, var(--warn-bg) 70%, var(--panel) 30%) 100%)",
+            borderBottom: "1px solid var(--warn)",
+            color: "var(--text-value)",
+            fontFamily: "var(--font-mono)",
+            fontSize: 10.5,
+            lineHeight: 1.35,
+            flexShrink: 0,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "4px 10px",
+              minWidth: 0,
+            }}
+          >
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                fontWeight: 700,
+                color: "var(--warn)",
+                letterSpacing: "0.06em",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  background: "var(--warn)",
+                  boxShadow: "0 0 7px var(--warn)",
+                  flexShrink: 0,
+                }}
+              />
+              OFF-GRID HF-RX
+            </span>
+            <span style={{ whiteSpace: "nowrap" }}>
+              FROM{" "}
+              <strong style={{ color: "var(--warn)" }}>
+                {dashboard.hf_rx_meta.from_callsign || "UNKNOWN"}
+              </strong>
+            </span>
+            <span style={{ color: "var(--text-soft)", whiteSpace: "nowrap" }}>
+              QTH{" "}
+              <strong style={{ color: "var(--text-value)" }}>
+                {dashboard.location.name}
+              </strong>{" "}
+              ({dashboard.location.grid})
+            </span>
+            <span style={{ color: "var(--text-soft)", whiteSpace: "nowrap" }}>
+              {dashboard.hf_rx_meta.wire_bytes} B · CRC{" "}
+              <strong style={{ color: "var(--accent)" }}>
+                {dashboard.hf_rx_meta.crc32_hex}
+              </strong>
+            </span>
+            <span style={{ color: "var(--text-dim)", whiteSpace: "nowrap" }}>
+              RX {formatUtcShort(dashboard.hf_rx_meta.received_at)}
+            </span>
+          </div>
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              flexShrink: 0,
+            }}
+          >
+            <button
+              type="button"
+              className="bracket-btn"
+              onClick={() => setShowOffline(true)}
+              style={{
+                fontSize: 9.5,
+                padding: "2px 7px",
+                borderColor: "var(--warn)",
+                color: "var(--warn)",
+                background: "transparent",
+              }}
+            >
+              [SWITCH PACKET]
+            </button>
+            <button
+              type="button"
+              className="bracket-btn"
+              onClick={handleExitHfRx}
+              style={{
+                fontSize: 9.5,
+                padding: "2px 7px",
+                borderColor: "var(--ok)",
+                color: "var(--ok)",
+                background: "var(--ok-bg)",
+              }}
+            >
+              [RETURN TO LIVE INTERNET]
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="error-banner" role="alert">
@@ -537,6 +801,9 @@ export default function App() {
             onOpenLocations={() => setShowLocations(true)}
             onOpenX6100Preview={() => setShowX6100(true)}
             onInspectPayload={(title, content) => setInspect({ title, content })}
+            onLoadHfRxPacket={handleLoadHfRxPacket}
+            onPackRouteWx={handlePackRouteWx}
+            onOpenOffline={() => setShowOffline(true)}
             bwHz={rfChips.bwHz}
           />
         )}
@@ -548,6 +815,7 @@ export default function App() {
             contacts={contacts}
             dashboard={dashboard}
             onInspectPayload={(title, content) => setInspect({ title, content })}
+            onLoadHfRxDashboard={handleLoadHfRxDashboard}
           />
         )}
 
@@ -562,8 +830,20 @@ export default function App() {
         <div style={{ display: "flex", gap: 14 }}>
           <span>
             STATUS:{" "}
-            <strong style={{ color: loading ? "var(--warn)" : "var(--ok)" }}>
-              {loading ? "SYNCING FEEDS" : "LIVE NOMINAL"}
+            <strong
+              style={{
+                color: loading
+                  ? "var(--warn)"
+                  : dashboard?.hf_rx_meta?.active
+                  ? "var(--warn)"
+                  : "var(--ok)",
+              }}
+            >
+              {loading
+                ? "SYNCING FEEDS"
+                : dashboard?.hf_rx_meta?.active
+                ? "OFF-GRID HF-RX"
+                : "LIVE NOMINAL"}
             </strong>
           </span>
           <span>
@@ -660,6 +940,16 @@ export default function App() {
           activeTheme={activeTheme}
           units={config.units}
           onClose={() => setShowX6100(false)}
+        />
+      )}
+
+      {showOffline && (
+        <OfflineFieldModal
+          dashboard={dashboard}
+          activeLocation={activeLocation}
+          onLoadHfRxDashboard={handleLoadHfRxDashboard}
+          onExitHfRx={handleExitHfRx}
+          onClose={() => setShowOffline(false)}
         />
       )}
 

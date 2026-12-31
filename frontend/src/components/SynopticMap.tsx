@@ -1,10 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
-import { Loader2, LocateFixed, Pause, Play, X, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  Anchor,
+  Loader2,
+  LocateFixed,
+  Navigation,
+  Package,
+  Pause,
+  Play,
+  Radio,
+  Route,
+  Trash2,
+  Waves,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import { api, fmtBaro, fmtTemp, fmtWind } from "../api";
 import type {
   DashboardPayload,
+  HfRxMapPin,
   MapLayerFlags,
+  MarineBuoy,
+  RoutePreset,
+  RouteWaypoint,
+  RouteWeatherPayload,
   SavedLocation,
   SynopticPayload,
   UnitSystem,
@@ -17,6 +37,8 @@ interface Props {
   onToggleLayer: (key: keyof MapLayerFlags) => void;
   units: UnitSystem;
   onForecastChange?: (fhr: number, synoptic: SynopticPayload | null) => void;
+  onLoadHfRxPacket?: (packetId: string) => void;
+  onPackRouteWx?: (bounds: { lat_min: number; lat_max: number; lon_min: number; lon_max: number }, label?: string) => void;
 }
 
 interface HoverInfo {
@@ -30,6 +52,26 @@ interface ProbeCoords {
   lat: number;
   lon: number;
 }
+
+type RectBox = { x0: number; y0: number; x1: number; y1: number };
+
+interface DrawnBuoy {
+  x: number;
+  y: number;
+  box: RectBox;
+  buoy: MarineBuoy;
+}
+
+interface DrawnHfRx {
+  x: number;
+  y: number;
+  box: RectBox;
+  pin: HfRxMapPin;
+}
+
+const ROUTE_SPEED_PRESETS = [6, 8, 12, 20] as const;
+const BUOY_CYAN = "#22d3ee";
+const HF_RX_MAGENTA = "#e879f9";
 
 const DEFAULT_NEXRAD_HD_URL =
   "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png";
@@ -284,6 +326,76 @@ function drawWindBarb(
   ctx.restore();
 }
 
+function traceDiamond(ctx: CanvasRenderingContext2D, x: number, y: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r);
+  ctx.lineTo(x + r, y);
+  ctx.lineTo(x, y + r);
+  ctx.lineTo(x - r, y);
+  ctx.closePath();
+}
+
+function traceHexagon(ctx: CanvasRenderingContext2D, x: number, y: number, r: number) {
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = (Math.PI / 3) * i - Math.PI / 6;
+    const px = x + Math.cos(a) * r;
+    const py = y + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+function hitRectBox(mx: number, my: number, b: RectBox, pad = 3): boolean {
+  return mx >= b.x0 - pad && mx <= b.x1 + pad && my >= b.y0 - pad && my <= b.y1 + pad;
+}
+
+function fmtBuoyWave(b: MarineBuoy, units: UnitSystem): string | null {
+  if (units === "metric") {
+    const m = b.wave_m ?? (b.wave_ft != null ? b.wave_ft * 0.3048 : null);
+    return m != null && Number.isFinite(m) ? `${m.toFixed(1)}m` : null;
+  }
+  const ft = b.wave_ft ?? (b.wave_m != null ? b.wave_m * 3.28084 : null);
+  return ft != null && Number.isFinite(ft) ? `${ft.toFixed(1)}ft` : null;
+}
+
+function fmtBuoyShortLabel(b: MarineBuoy, units: UnitSystem): string {
+  const wave = fmtBuoyWave(b, units);
+  if (wave) return `${b.station_id} ${wave}`;
+  if (b.wind_kt != null && Number.isFinite(b.wind_kt)) {
+    return `${b.station_id} ${Math.round(b.wind_kt)}kt`;
+  }
+  return b.station_id;
+}
+
+function fmtHfRxShortLabel(pin: HfRxMapPin, units: UnitSystem): string {
+  const temp =
+    units === "imperial"
+      ? pin.temp_f != null
+        ? `${Math.round(pin.temp_f)}°F`
+        : pin.temp_c != null
+        ? `${Math.round((pin.temp_c * 9) / 5 + 32)}°F`
+        : ""
+      : pin.temp_c != null
+      ? `${Math.round(pin.temp_c)}°C`
+      : pin.temp_f != null
+      ? `${Math.round(((pin.temp_f - 32) * 5) / 9)}°C`
+      : "";
+  return `◆ ${pin.callsign}${temp ? ` ${temp}` : ""}`;
+}
+
+function hazardToneColor(
+  level: "ok" | "warn" | "err" | undefined,
+  okColor: string,
+  warnColor: string,
+  errColor: string
+): string {
+  if (level === "err") return errColor;
+  if (level === "warn") return warnColor;
+  return okColor;
+}
+
 export const SynopticMap: React.FC<Props> = ({
   location,
   dashboard,
@@ -291,6 +403,8 @@ export const SynopticMap: React.FC<Props> = ({
   onToggleLayer,
   units,
   onForecastChange,
+  onLoadHfRxPacket,
+  onPackRouteWx,
 }) => {
   const mapDivRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -319,12 +433,20 @@ export const SynopticMap: React.FC<Props> = ({
   const lastVpKeyRef = useRef<string>("");
   const drawnBarbsRef = useRef<{ x: number; y: number; barb: SynopticPayload["wind_barbs"][number] }[]>([]);
   const drawnMetarsRef = useRef<{ x: number; y: number; metar: SynopticPayload["metar_pins"][number] }[]>([]);
+  const drawnBuoysRef = useRef<DrawnBuoy[]>([]);
+  const drawnHfRxRef = useRef<DrawnHfRx[]>([]);
+  const offlineGeoLoadedRef = useRef(false);
+  const lastFittedHfRxIdRef = useRef<string | null>(null);
+  const wasHfRxActiveRef = useRef(false);
 
   const [mapReady, setMapReady] = useState(false);
+  const [offlineLayersReady, setOfflineLayersReady] = useState(false);
   const [looping, setLooping] = useState(false);
   const [radarIdx, setRadarIdx] = useState(0);
   const [hover, setHover] = useState<HoverInfo | null>(null);
   const [probe, setProbe] = useState<ProbeCoords | null>(null);
+  const [selectedBuoy, setSelectedBuoy] = useState<MarineBuoy | null>(null);
+  const [selectedHfRx, setSelectedHfRx] = useState<HfRxMapPin | null>(null);
   const [zoomReadout, setZoomReadout] = useState(4.1);
   const [radarHdMode, setRadarHdMode] = useState(false);
   const [viewportSynoptic, setViewportSynoptic] = useState<SynopticPayload | null>(null);
@@ -334,8 +456,28 @@ export const SynopticMap: React.FC<Props> = ({
   const [legendOpen, setLegendOpen] = useState(false);
   const [topBarBottom, setTopBarBottom] = useState(42);
 
+  // Passage Route Weather Planner state
+  const [routeOpen, setRouteOpen] = useState(false);
+  const [routePresets, setRoutePresets] = useState<Record<string, RoutePreset>>({});
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [activeRouteLabel, setActiveRouteLabel] = useState<string>("");
+  const [routeWaypoints, setRouteWaypoints] = useState<RouteWaypoint[]>([]);
+  const [routeSpeedKt, setRouteSpeedKt] = useState<number>(8);
+  const [routeAddWpMode, setRouteAddWpMode] = useState(false);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  const [routeResult, setRouteResult] = useState<RouteWeatherPayload | null>(null);
+
+  const hfRxMeta = dashboard?.hf_rx_meta ?? null;
+  const isHfRxActive = Boolean(hfRxMeta?.active);
+  const hfRxPacketId = isHfRxActive ? (hfRxMeta?.packet_id ?? null) : null;
+  const showBuoys = layers.buoys !== false;
+  const showHfRx = layers.hf_rx !== false;
+  const offlineMapEnabled = Boolean(layers.offline_map);
+  const offlineModeActive = offlineMapEnabled || isHfRxActive;
+
   const dashboardSynoptic = dashboard?.synoptic ?? null;
-  const synoptic = viewportSynoptic ?? dashboardSynoptic;
+  const synoptic = isHfRxActive ? dashboardSynoptic : (viewportSynoptic ?? dashboardSynoptic);
   const availableFhrs = useMemo(
     () => (synoptic?.available_fhrs?.length ? synoptic.available_fhrs : DEFAULT_FHRS),
     [synoptic?.available_fhrs]
@@ -344,19 +486,19 @@ export const SynopticMap: React.FC<Props> = ({
   const radarFrames = synoptic?.rainviewer?.radar ?? [];
   const satFrames = synoptic?.rainviewer?.satellite ?? [];
   const nexradHdUrl = synoptic?.rainviewer?.nexrad_hd_tile_url || DEFAULT_NEXRAD_HD_URL;
-  const isMesoActive = viewportSynoptic !== null;
-  const isForecastMode = forecastHour > 0;
+  const isMesoActive = !isHfRxActive && viewportSynoptic !== null;
+  const isForecastMode = !isHfRxActive && forecastHour > 0;
   const isHrrrTier = synoptic?.model_tier === "HRRR 3km";
-  const isHrrrWarming = !isHrrrTier && Boolean(synoptic?.hrrr_warming);
+  const isHrrrWarming = !isHrrrTier && !isHfRxActive && Boolean(synoptic?.hrrr_warming);
 
-  // Hide live current radar/satellite when scrubbing future GFS forecast hours (fhr > 0)
-  const useNexradHd = !isForecastMode && layers.radar && !looping && radarHdMode;
+  // Hide live current radar/satellite when scrubbing future GFS forecast hours OR in off-grid HF-RX mode
+  const useNexradHd = !isForecastMode && !isHfRxActive && layers.radar && !looping && radarHdMode;
   const activeSatUrl =
-    !isForecastMode && layers.sat_ir && satFrames.length > 0
+    !isForecastMode && !isHfRxActive && layers.sat_ir && satFrames.length > 0
       ? satFrames[satFrames.length - 1].tile_url
       : null;
   const visibleRadarFrame =
-    !isForecastMode && layers.radar && radarFrames.length > 0
+    !isForecastMode && !isHfRxActive && layers.radar && radarFrames.length > 0
       ? radarFrames[Math.min(radarIdx, radarFrames.length - 1)]
       : null;
   const activeRadarUrl = visibleRadarFrame?.tile_url ?? null;
@@ -371,12 +513,20 @@ export const SynopticMap: React.FC<Props> = ({
   const availableFhrsRef = useRef<number[]>(availableFhrs);
   const onForecastChangeRef = useRef(onForecastChange);
   const triggerViewportFetchRef = useRef<(force?: boolean) => void>(() => {});
+  const isHfRxActiveRef = useRef<boolean>(isHfRxActive);
+  const routeAddWpModeRef = useRef<boolean>(routeAddWpMode);
+  const showBuoysRef = useRef<boolean>(showBuoys);
+  const showHfRxRef = useRef<boolean>(showHfRx);
   dashboardSynRef.current = dashboardSynoptic;
   vpSynRef.current = viewportSynoptic;
   fhrRef.current = forecastHour;
   locationRef.current = location;
   availableFhrsRef.current = availableFhrs;
   onForecastChangeRef.current = onForecastChange;
+  isHfRxActiveRef.current = isHfRxActive;
+  routeAddWpModeRef.current = routeAddWpMode;
+  showBuoysRef.current = showBuoys;
+  showHfRxRef.current = showHfRx;
 
   // Notify parent (e.g. WeatherView) whenever forecastHour or synoptic updates
   useEffect(() => {
@@ -397,21 +547,232 @@ export const SynopticMap: React.FC<Props> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Allow Escape to close the legend first, then dismiss the active map probe
+  // Allow Escape to dismiss popovers cleanly in priority order
   useEffect(() => {
-    if (!hasProbe && !legendOpen) return;
+    if (!hasProbe && !legendOpen && !selectedBuoy && !selectedHfRx && !routeAddWpMode && !routeOpen) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (legendOpen) {
+        if (selectedHfRx) {
+          setSelectedHfRx(null);
+        } else if (selectedBuoy) {
+          setSelectedBuoy(null);
+        } else if (routeAddWpMode) {
+          setRouteAddWpMode(false);
+        } else if (legendOpen) {
           setLegendOpen(false);
-        } else {
+        } else if (hasProbe) {
           setProbe(null);
+        } else if (routeOpen) {
+          setRouteOpen(false);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hasProbe, legendOpen]);
+  }, [hasProbe, legendOpen, selectedBuoy, selectedHfRx, routeAddWpMode, routeOpen]);
+
+  // Fetch offline vector coastlines + 15° graticule once on map load (silently tolerate errors)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || offlineGeoLoadedRef.current) return;
+    offlineGeoLoadedRef.current = true;
+    let disposed = false;
+
+    Promise.allSettled([api.offlineCoastlines(), api.offlineGraticule(15)]).then(
+      ([coastRes, gratRes]) => {
+        if (disposed || !mapRef.current || !mapRef.current.getStyle()) return;
+        const m = mapRef.current;
+        const beforeId = m.getLayer("esri-dark-base-layer") ? "esri-dark-base-layer" : undefined;
+
+        if (coastRes.status === "fulfilled" && coastRes.value) {
+          try {
+            if (!m.getSource("offline-coast-src")) {
+              m.addSource("offline-coast-src", {
+                type: "geojson",
+                data: coastRes.value as unknown as maplibregl.GeoJSONSourceSpecification["data"],
+              });
+            }
+            if (!m.getLayer("offline-coast-fill")) {
+              m.addLayer(
+                {
+                  id: "offline-coast-fill",
+                  type: "fill",
+                  source: "offline-coast-src",
+                  paint: {
+                    "fill-color": "#101a26",
+                    "fill-opacity": 0.55,
+                  },
+                },
+                beforeId
+              );
+            }
+            if (!m.getLayer("offline-coast-line")) {
+              m.addLayer(
+                {
+                  id: "offline-coast-line",
+                  type: "line",
+                  source: "offline-coast-src",
+                  paint: {
+                    "line-color": "#4f7d99",
+                    "line-width": 1.0,
+                    "line-opacity": 0.58,
+                  },
+                },
+                beforeId
+              );
+            }
+          } catch {
+            // Silently ignore malformed offline GeoJSON
+          }
+        }
+
+        if (gratRes.status === "fulfilled" && gratRes.value) {
+          try {
+            if (!m.getSource("offline-graticule-src")) {
+              m.addSource("offline-graticule-src", {
+                type: "geojson",
+                data: gratRes.value as unknown as maplibregl.GeoJSONSourceSpecification["data"],
+              });
+            }
+            if (!m.getLayer("offline-graticule-line")) {
+              m.addLayer(
+                {
+                  id: "offline-graticule-line",
+                  type: "line",
+                  source: "offline-graticule-src",
+                  paint: {
+                    "line-color": "#477896",
+                    "line-width": 0.7,
+                    "line-opacity": 0.22,
+                  },
+                },
+                beforeId
+              );
+            }
+          } catch {
+            // Silently ignore malformed graticule GeoJSON
+          }
+        }
+
+        setOfflineLayersReady(true);
+      }
+    );
+
+    return () => {
+      disposed = true;
+    };
+  }, [mapReady]);
+
+  // Toggle visibility/contrast of Offline Vector Coastlines + Graticule vs Esri raster tiles
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !map.getStyle()) return;
+
+    const vis = offlineModeActive ? "none" : "visible";
+    if (map.getLayer("esri-dark-base-layer")) {
+      map.setLayoutProperty("esri-dark-base-layer", "visibility", vis);
+    }
+    if (map.getLayer("esri-dark-ref-layer")) {
+      map.setLayoutProperty("esri-dark-ref-layer", "visibility", vis);
+    }
+    if (map.getLayer("bg")) {
+      map.setPaintProperty("bg", "background-color", offlineModeActive ? "#060d18" : "#080c12");
+    }
+
+    if (map.getLayer("offline-coast-fill")) {
+      map.setPaintProperty(
+        "offline-coast-fill",
+        "fill-color",
+        offlineModeActive ? "#0f1f30" : "#101a26"
+      );
+      map.setPaintProperty(
+        "offline-coast-fill",
+        "fill-opacity",
+        offlineModeActive ? 0.96 : 0.55
+      );
+    }
+    if (map.getLayer("offline-coast-line")) {
+      map.setPaintProperty(
+        "offline-coast-line",
+        "line-color",
+        offlineModeActive ? (isHfRxActive ? "#67e8f9" : "#38bdf8") : "#4f7d99"
+      );
+      map.setPaintProperty(
+        "offline-coast-line",
+        "line-width",
+        offlineModeActive ? 1.35 : 0.95
+      );
+      map.setPaintProperty(
+        "offline-coast-line",
+        "line-opacity",
+        offlineModeActive ? 0.88 : 0.58
+      );
+    }
+    if (map.getLayer("offline-graticule-line")) {
+      if (offlineModeActive) {
+        map.setPaintProperty("offline-graticule-line", "line-color", [
+          "case",
+          ["coalesce", ["get", "is_equator"], false],
+          "#f59e0b",
+          ["coalesce", ["get", "is_tropic"], false],
+          "#22d3ee",
+          ["coalesce", ["get", "major"], false],
+          "#60a5fa",
+          "#38bdf8",
+        ]);
+        map.setPaintProperty("offline-graticule-line", "line-width", [
+          "case",
+          ["coalesce", ["get", "is_equator"], false],
+          1.2,
+          ["coalesce", ["get", "major"], false],
+          0.95,
+          0.65,
+        ]);
+        map.setPaintProperty("offline-graticule-line", "line-opacity", [
+          "case",
+          ["coalesce", ["get", "is_equator"], false],
+          0.55,
+          ["coalesce", ["get", "is_tropic"], false],
+          0.38,
+          ["coalesce", ["get", "major"], false],
+          0.36,
+          0.2,
+        ]);
+      } else {
+        map.setPaintProperty("offline-graticule-line", "line-color", "#477896");
+        map.setPaintProperty("offline-graticule-line", "line-width", 0.7);
+        map.setPaintProperty("offline-graticule-line", "line-opacity", 0.22);
+      }
+    }
+  }, [mapReady, offlineLayersReady, offlineModeActive, isHfRxActive]);
+
+  // Lazily load passage route presets when Route Planner opens
+  useEffect(() => {
+    if (!routeOpen || Object.keys(routePresets).length > 0) return;
+    let cancelled = false;
+    api
+      .routePresets()
+      .then((res) => {
+        if (!cancelled && res?.presets) {
+          setRoutePresets(res.presets);
+        }
+      })
+      .catch(() => {
+        // Silently tolerate preset load failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [routeOpen, routePresets]);
+
+  // Sync map cursor for interactive pin selection & route waypoint placement
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.getCanvas().style.cursor = routeAddWpMode ? "crosshair" : "";
+  }, [routeAddWpMode, mapReady]);
 
   // Keyboard forecast scrubbing (ArrowLeft / ArrowRight / Space) when no input or modal is active
   useEffect(() => {
@@ -421,6 +782,7 @@ export const SynopticMap: React.FC<Props> = ({
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isHfRxActiveRef.current) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditable(e.target) || isEditable(document.activeElement)) return;
       if (document.querySelector(".modal-backdrop")) return;
@@ -594,6 +956,53 @@ export const SynopticMap: React.FC<Props> = ({
         );
         if (dist > DRAG_CLICK_THRESHOLD_PX) return;
       }
+
+      // Route Planner waypoint placement mode intercepts map clicks
+      if (routeAddWpModeRef.current) {
+        const lat = Number(e.lngLat.lat.toFixed(4));
+        const lon = Number(e.lngLat.lng.toFixed(4));
+        setRouteWaypoints((prev) => [
+          ...prev,
+          { name: `WP${prev.length + 1}`, lat, lon },
+        ]);
+        setRouteResult(null);
+        setRouteError(null);
+        setSelectedBuoy(null);
+        setSelectedHfRx(null);
+        setHover(null);
+        return;
+      }
+
+      // Check interactive HF-RX & NDBC Buoy pin hits before falling back to map probe
+      const mx = e.point.x;
+      const my = e.point.y;
+      if (showHfRxRef.current) {
+        for (let i = drawnHfRxRef.current.length - 1; i >= 0; i--) {
+          const entry = drawnHfRxRef.current[i];
+          if (Math.hypot(entry.x - mx, entry.y - my) < 15 || hitRectBox(mx, my, entry.box, 4)) {
+            setSelectedHfRx(entry.pin);
+            setSelectedBuoy(null);
+            setProbe(null);
+            setHover(null);
+            return;
+          }
+        }
+      }
+      if (showBuoysRef.current) {
+        for (let i = drawnBuoysRef.current.length - 1; i >= 0; i--) {
+          const entry = drawnBuoysRef.current[i];
+          if (Math.hypot(entry.x - mx, entry.y - my) < 14 || hitRectBox(mx, my, entry.box, 4)) {
+            setSelectedBuoy(entry.buoy);
+            setSelectedHfRx(null);
+            setProbe(null);
+            setHover(null);
+            return;
+          }
+        }
+      }
+
+      setSelectedBuoy(null);
+      setSelectedHfRx(null);
       setProbe({ lat: e.lngLat.lat, lon: e.lngLat.lng });
     };
 
@@ -638,13 +1047,15 @@ export const SynopticMap: React.FC<Props> = ({
       };
       map.remove();
       mapRef.current = null;
+      offlineGeoLoadedRef.current = false;
+      setOfflineLayersReady(false);
       setMapReady(false);
     };
   }, []);
 
   // Forecast Scrubber Play/Pause timer (steps through NOW -> +06h -> ... -> +72h)
   useEffect(() => {
-    if (!fhrPlaying) return;
+    if (!fhrPlaying || isHfRxActive) return;
     const id = window.setInterval(() => {
       if (mesoLoading) return;
       setForecastHour((prev) => {
@@ -653,11 +1064,11 @@ export const SynopticMap: React.FC<Props> = ({
       });
     }, 1600);
     return () => window.clearInterval(id);
-  }, [fhrPlaying, mesoLoading, availableFhrs]);
+  }, [fhrPlaying, isHfRxActive, mesoLoading, availableFhrs]);
 
-  // Immediately re-slice viewport whenever forecastHour changes
+  // Immediately re-slice viewport whenever forecastHour changes (locked off during HF-RX)
   useEffect(() => {
-    if (!mapReady) return;
+    if (!mapReady || isHfRxActiveRef.current) return;
     if (forecastHour > 0) setLooping(false);
     if (hrrrTimerRef.current !== null) {
       window.clearTimeout(hrrrTimerRef.current);
@@ -665,6 +1076,87 @@ export const SynopticMap: React.FC<Props> = ({
     }
     triggerViewportFetchRef.current(true);
   }, [forecastHour, mapReady]);
+
+  // Off-Grid HF-RX Mode Lock: stop viewport fetches, clear overrides, and fly to received packet bounds
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+
+    if (isHfRxActive) {
+      wasHfRxActiveRef.current = true;
+      if (vpTimerRef.current !== null) {
+        window.clearTimeout(vpTimerRef.current);
+        vpTimerRef.current = null;
+      }
+      if (hrrrTimerRef.current !== null) {
+        window.clearTimeout(hrrrTimerRef.current);
+        hrrrTimerRef.current = null;
+      }
+      abortRef.current?.abort();
+      abortRef.current = null;
+      lastVpKeyRef.current = "";
+      setMesoLoading(false);
+      setViewportSynoptic(null);
+      setForecastHour(0);
+      setFhrPlaying(false);
+      setLooping(false);
+      setSelectedBuoy(null);
+      setSelectedHfRx(null);
+      setProbe(null);
+
+      const fitKey = hfRxPacketId || "__active_hfrx__";
+      if (lastFittedHfRxIdRef.current !== fitKey && dashboardSynoptic) {
+        const b = dashboardSynoptic.bounds;
+        const c = dashboardSynoptic.center;
+        if (
+          b &&
+          Number.isFinite(b.lat_min) &&
+          Number.isFinite(b.lat_max) &&
+          Number.isFinite(b.lon_min) &&
+          Number.isFinite(b.lon_max) &&
+          b.lat_max > b.lat_min &&
+          b.lon_max > b.lon_min
+        ) {
+          lastFittedHfRxIdRef.current = fitKey;
+          const cw = map.getContainer()?.clientWidth || 0;
+          const ch = map.getContainer()?.clientHeight || 0;
+          const safePad = Math.max(8, Math.min(54, Math.floor(Math.min(cw, ch) * 0.14)));
+          const fallbackLon = (b.lon_min + b.lon_max) / 2;
+          const fallbackLat = (b.lat_min + b.lat_max) / 2;
+          if (cw >= 120 && ch >= 120) {
+            try {
+              map.fitBounds(
+                [
+                  [b.lon_min, b.lat_min],
+                  [b.lon_max, b.lat_max],
+                ],
+                { padding: safePad, maxZoom: 7.5, duration: 700 }
+              );
+            } catch {
+              map.easeTo({ center: [fallbackLon, fallbackLat], zoom: 5.0, duration: 600 });
+            }
+          } else {
+            map.easeTo({ center: [fallbackLon, fallbackLat], zoom: 5.0, duration: 600 });
+          }
+        } else if (c && Number.isFinite(c.lat) && Number.isFinite(c.lon)) {
+          lastFittedHfRxIdRef.current = fitKey;
+          map.easeTo({ center: [c.lon, c.lat], zoom: 5.5, duration: 700 });
+        }
+      }
+      return;
+    }
+
+    if (wasHfRxActiveRef.current) {
+      wasHfRxActiveRef.current = false;
+      lastFittedHfRxIdRef.current = null;
+      lastVpKeyRef.current = "";
+      map.easeTo({
+        center: [locationRef.current.lon, locationRef.current.lat],
+        zoom: 4.1,
+        duration: 600,
+      });
+    }
+  }, [mapReady, isHfRxActive, hfRxPacketId, dashboardSynoptic]);
 
   // Fly smoothly and reset viewport override when active QTH changes
   useEffect(() => {
@@ -687,6 +1179,9 @@ export const SynopticMap: React.FC<Props> = ({
     setForecastHour(0);
     setFhrPlaying(false);
     setProbe(null);
+    setSelectedBuoy(null);
+    setSelectedHfRx(null);
+    if (isHfRxActiveRef.current) return;
     map.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: 700 });
   }, [location.id, location.lat, location.lon, mapReady]);
 
@@ -708,11 +1203,27 @@ export const SynopticMap: React.FC<Props> = ({
 
       const zRounded = Math.round(zoom * 10) / 10;
       setZoomReadout((prev) => (prev === zRounded ? prev : zRounded));
-      setRadarHdMode(zoom >= 6.5 && boundsOverlapConus(latMax, latMin, lonMin, lonMax));
+      setRadarHdMode(
+        !isHfRxActiveRef.current &&
+          zoom >= 6.5 &&
+          boundsOverlapConus(latMax, latMin, lonMin, lonMax)
+      );
 
       if (vpTimerRef.current !== null) {
         window.clearTimeout(vpTimerRef.current);
         vpTimerRef.current = null;
+      }
+
+      // Off-Grid HF-RX Mode Lock: never overwrite received HF packet synoptic chart with internet fetches
+      if (isHfRxActiveRef.current) {
+        if (hrrrTimerRef.current !== null) {
+          window.clearTimeout(hrrrTimerRef.current);
+          hrrrTimerRef.current = null;
+        }
+        abortRef.current?.abort();
+        abortRef.current = null;
+        setMesoLoading(false);
+        return;
       }
 
       const baseSyn = dashboardSynRef.current;
@@ -1049,12 +1560,13 @@ export const SynopticMap: React.FC<Props> = ({
 
     const drawnBarbs: { x: number; y: number; barb: SynopticPayload["wind_barbs"][number] }[] = [];
     const drawnMetars: { x: number; y: number; metar: SynopticPayload["metar_pins"][number] }[] = [];
+    const drawnBuoys: DrawnBuoy[] = [];
+    const drawnHfRx: DrawnHfRx[] = [];
     const wrapThresholdX = rect.width * ANTIMERIDIAN_WRAP_RATIO;
-    const safeTop = 44;
+    const safeTop = Math.max(44, topBarBottom);
     const safeBottom = rect.height - 76; // clear both GFS scrubber bar and bottom telemetry strip
 
-    // Unified screen-space collision box registry (QTH > H/L > Isobar Pills > METARs > Barbs)
-    type RectBox = { x0: number; y0: number; x1: number; y1: number };
+    // Unified screen-space collision box registry (QTH > Route WPs > H/L > Isobar Pills > HF-RX > Buoys > METARs > Barbs)
     const placedBoxes: RectBox[] = [];
     const hitsPlaced = (b: RectBox, pad = 3) =>
       placedBoxes.some(
@@ -1074,6 +1586,17 @@ export const SynopticMap: React.FC<Props> = ({
     ctx.font = '700 10.5px "JetBrains Mono", monospace';
     const qTw = ctx.measureText(qTag).width + 10;
     reserveBox({ x0: q.x - 18, y0: q.y - 18, x1: q.x + 16 + qTw, y1: q.y + 18 });
+
+    // Pre-reserve numbered route waypoint circles so synoptic labels stay crisp around them
+    if (routeWaypoints.length > 0) {
+      for (const wp of routeWaypoints) {
+        if (!Number.isFinite(wp.lat) || !Number.isFinite(wp.lon)) continue;
+        const p = map.project([wp.lon, wp.lat]);
+        if (p.x >= -16 && p.x <= rect.width + 16 && p.y >= -16 && p.y <= rect.height + 16) {
+          reserveBox({ x0: p.x - 11, y0: p.y - 11, x1: p.x + 11, y1: p.y + 11 });
+        }
+      }
+    }
 
     if (synoptic) {
       // 1. Solar Grayline Terminator & Night Veil tiled seamlessly across world copies (-360, 0, +360)
@@ -1306,6 +1829,112 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.restore();
       }
 
+      // 5b. Amateur HF-RX Station Pins (glowing violet/magenta hex/diamond markers)
+      if (showHfRx && synoptic.hf_rx_pins?.length) {
+        ctx.save();
+        ctx.font = '700 9.5px "JetBrains Mono", monospace';
+        for (const pin of synoptic.hf_rx_pins) {
+          if (!Number.isFinite(pin.lat) || !Number.isFinite(pin.lon)) continue;
+          const p = map.project([pin.lon, pin.lat]);
+          if (p.x < 16 || p.x > rect.width - 28 || p.y < safeTop + 6 || p.y > safeBottom - 6)
+            continue;
+          const label = fmtHfRxShortLabel(pin, units);
+          const tw = ctx.measureText(label).width;
+          const box: RectBox = {
+            x0: p.x - 9,
+            y0: p.y - 9,
+            x1: p.x + 15 + tw,
+            y1: p.y + 9,
+          };
+          if (hitsPlaced(box, 3)) continue;
+          reserveBox(box);
+          drawnHfRx.push({ x: p.x, y: p.y, box, pin });
+
+          const isActivePin = isHfRxActive && hfRxPacketId === pin.packet_id;
+
+          ctx.save();
+          ctx.shadowColor = "rgba(232, 121, 249, 0.85)";
+          ctx.shadowBlur = isActivePin ? 14 : 9;
+          traceHexagon(ctx, p.x, p.y, isActivePin ? 9.5 : 7.5);
+          ctx.fillStyle = isActivePin ? "rgba(112, 26, 117, 0.96)" : "rgba(46, 16, 62, 0.94)";
+          ctx.fill();
+          ctx.strokeStyle = isActivePin ? "#f5d0fe" : HF_RX_MAGENTA;
+          ctx.lineWidth = isActivePin ? 2.0 : 1.5;
+          ctx.stroke();
+          ctx.restore();
+
+          traceDiamond(ctx, p.x, p.y, 3.3);
+          ctx.fillStyle = "#f5d0fe";
+          ctx.fill();
+
+          if (isActivePin) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 13, 0, Math.PI * 2);
+            ctx.strokeStyle = "rgba(232, 121, 249, 0.65)";
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash([3, 3]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          traceRoundedRect(ctx, p.x + 9, p.y - 7.5, tw + 8, 15, 3);
+          ctx.fillStyle = "rgba(26, 8, 36, 0.90)";
+          ctx.fill();
+          ctx.strokeStyle = isActivePin ? "#f5d0fe" : "rgba(232, 121, 249, 0.78)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = "#fae8ff";
+          ctx.fillText(label, p.x + 13, p.y + 3.2);
+        }
+        ctx.restore();
+      }
+
+      // 5c. Live NOAA NDBC Offshore Buoy Pins (cyan/teal diamonds, collision-checked)
+      if (!isForecastMode && showBuoys && synoptic.buoy_pins?.length) {
+        ctx.save();
+        ctx.font = '700 9.2px "JetBrains Mono", monospace';
+        for (const buoy of synoptic.buoy_pins) {
+          if (!Number.isFinite(buoy.lat) || !Number.isFinite(buoy.lon)) continue;
+          const p = map.project([buoy.lon, buoy.lat]);
+          if (p.x < 16 || p.x > rect.width - 28 || p.y < safeTop + 6 || p.y > safeBottom - 6)
+            continue;
+          const label = fmtBuoyShortLabel(buoy, units);
+          const tw = ctx.measureText(label).width;
+          const box: RectBox = {
+            x0: p.x - 8,
+            y0: p.y - 8,
+            x1: p.x + 13 + tw,
+            y1: p.y + 8,
+          };
+          if (hitsPlaced(box, 3)) continue;
+          reserveBox(box);
+          drawnBuoys.push({ x: p.x, y: p.y, box, buoy });
+
+          const isSelected = selectedBuoy?.station_id === buoy.station_id;
+
+          ctx.save();
+          ctx.shadowColor = "rgba(34, 211, 238, 0.7)";
+          ctx.shadowBlur = isSelected ? 11 : 6;
+          traceDiamond(ctx, p.x, p.y, isSelected ? 6.8 : 5.5);
+          ctx.fillStyle = isSelected ? "#0e7490" : "rgba(6, 42, 56, 0.94)";
+          ctx.fill();
+          ctx.strokeStyle = isSelected ? "#cffafe" : BUOY_CYAN;
+          ctx.lineWidth = isSelected ? 1.9 : 1.35;
+          ctx.stroke();
+          ctx.restore();
+
+          traceRoundedRect(ctx, p.x + 7, p.y - 7, tw + 7, 14, 3);
+          ctx.fillStyle = "rgba(4, 20, 28, 0.88)";
+          ctx.fill();
+          ctx.strokeStyle = isSelected ? "#cffafe" : "rgba(34, 211, 238, 0.65)";
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.fillStyle = "#cffafe";
+          ctx.fillText(label, p.x + 10.5, p.y + 3);
+        }
+        ctx.restore();
+      }
+
       // 6. Zoom-adaptive Screen-Space Decluttered WMO Wind Barbs (kept clear of QTH & H/L badges)
       if (layers.wind_barbs && synoptic.wind_barbs?.length) {
         const minDistSq = BARB_MIN_SPACING_PX * BARB_MIN_SPACING_PX;
@@ -1392,6 +2021,167 @@ export const SynopticMap: React.FC<Props> = ({
 
     drawnBarbsRef.current = drawnBarbs;
     drawnMetarsRef.current = drawnMetars;
+    drawnBuoysRef.current = drawnBuoys;
+    drawnHfRxRef.current = drawnHfRx;
+
+    // 7b. Passage Route Track (color-coded per leg by hazard level) + Numbered Waypoints + ETA/Wind Callouts
+    if (routeWaypoints.length > 0) {
+      ctx.save();
+
+      if (routeResult && routeResult.points.length >= 2) {
+        // Draw leg-by-leg using interpolated routeResult.points when aligned to waypoints, else straight leg
+        const wpPointIndices: number[] = [];
+        for (let i = 0; i < routeResult.points.length; i++) {
+          if (routeResult.points[i].is_waypoint) wpPointIndices.push(i);
+        }
+
+        const useInterpolated = wpPointIndices.length >= 2;
+        if (useInterpolated) {
+          for (let li = 0; li < wpPointIndices.length - 1; li++) {
+            const leg = routeResult.legs[li];
+            const color = hazardToneColor(leg?.hazard_level, okColor, warnColor, errColor);
+            const startIdx = wpPointIndices[li];
+            const endIdx = wpPointIndices[li + 1];
+            const segPts = routeResult.points
+              .slice(startIdx, endIdx + 1)
+              .map((pt) => map.project([pt.lon, pt.lat]));
+            if (segPts.length < 2) continue;
+
+            // Dark casing for sharp legibility over coastlines/radar
+            traceWrappedPolyline(ctx, segPts, wrapThresholdX);
+            ctx.strokeStyle = "rgba(4, 8, 14, 0.92)";
+            ctx.lineWidth = 5.6;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.stroke();
+
+            traceWrappedPolyline(ctx, segPts, wrapThresholdX);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2.8;
+            ctx.stroke();
+
+            // Mid-leg ETA / max wind callout (collision-checked)
+            const midPt = segPts[Math.floor((segPts.length - 1) / 2)];
+            if (
+              leg &&
+              midPt &&
+              midPt.x > 36 &&
+              midPt.x < rect.width - 36 &&
+              midPt.y > safeTop + 10 &&
+              midPt.y < safeBottom - 10
+            ) {
+              const callout = `${Math.round(leg.distance_nm)}nm · ${Math.round(leg.max_wind_kt)}kt`;
+              ctx.font = '700 9px "JetBrains Mono", monospace';
+              const ctw = ctx.measureText(callout).width + 8;
+              const cbox: RectBox = {
+                x0: midPt.x - ctw / 2,
+                y0: midPt.y - 19,
+                x1: midPt.x + ctw / 2,
+                y1: midPt.y - 5,
+              };
+              if (!hitsPlaced(cbox, 3)) {
+                reserveBox(cbox);
+                traceRoundedRect(ctx, cbox.x0, cbox.y0, ctw, 14, 3);
+                ctx.fillStyle = "rgba(6, 12, 20, 0.90)";
+                ctx.fill();
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 0.95;
+                ctx.stroke();
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillStyle = "#f0f6fc";
+                ctx.fillText(callout, midPt.x, cbox.y0 + 7.5);
+              }
+            }
+          }
+        } else if (routeWaypoints.length >= 2) {
+          for (let li = 0; li < routeWaypoints.length - 1; li++) {
+            const p0 = map.project([routeWaypoints[li].lon, routeWaypoints[li].lat]);
+            const p1 = map.project([routeWaypoints[li + 1].lon, routeWaypoints[li + 1].lat]);
+            if (Math.abs(p1.x - p0.x) > wrapThresholdX) continue;
+            const color = hazardToneColor(
+              routeResult.legs[li]?.hazard_level,
+              okColor,
+              warnColor,
+              errColor
+            );
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.strokeStyle = "rgba(4, 8, 14, 0.92)";
+            ctx.lineWidth = 5.4;
+            ctx.stroke();
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2.8;
+            ctx.stroke();
+          }
+        }
+      } else if (routeWaypoints.length >= 2) {
+        // Dashed preview track before passage weather is computed
+        const wpPts = routeWaypoints
+          .filter((wp) => Number.isFinite(wp.lat) && Number.isFinite(wp.lon))
+          .map((wp) => map.project([wp.lon, wp.lat]));
+        traceWrappedPolyline(ctx, wpPts, wrapThresholdX);
+        ctx.strokeStyle = "rgba(34, 211, 238, 0.85)";
+        ctx.lineWidth = 2.0;
+        ctx.setLineDash([6, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Numbered Waypoint Pins + compact ETA callout on computed waypoints
+      const wpLookup = routeResult?.points.filter((pt) => pt.is_waypoint) ?? [];
+      routeWaypoints.forEach((wp, idx) => {
+        if (!Number.isFinite(wp.lat) || !Number.isFinite(wp.lon)) return;
+        const p = map.project([wp.lon, wp.lat]);
+        if (p.x < -20 || p.x > rect.width + 20 || p.y < -20 || p.y > rect.height + 20) return;
+
+        const rPt = wpLookup[idx];
+        const pinColor = rPt
+          ? hazardToneColor(rPt.hazard_level, okColor, warnColor, errColor)
+          : BUOY_CYAN;
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(6, 12, 20, 0.95)";
+        ctx.fill();
+        ctx.strokeStyle = pinColor;
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        ctx.font = '800 9.5px "JetBrains Mono", monospace';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillText(String(idx + 1), p.x, p.y + 0.5);
+
+        if (rPt && p.x > 24 && p.x < rect.width - 70 && p.y > safeTop + 6 && p.y < safeBottom - 6) {
+          const wpTag = `+${rPt.eta_h.toFixed(1)}h · ${Math.round(rPt.wind_kt)}kt`;
+          ctx.font = '700 8.8px "JetBrains Mono", monospace';
+          const tw = ctx.measureText(wpTag).width + 7;
+          const tbox: RectBox = {
+            x0: p.x + 12,
+            y0: p.y - 7,
+            x1: p.x + 12 + tw,
+            y1: p.y + 7,
+          };
+          if (!hitsPlaced(tbox, 2)) {
+            reserveBox(tbox);
+            traceRoundedRect(ctx, tbox.x0, tbox.y0, tw, 14, 3);
+            ctx.fillStyle = "rgba(6, 12, 20, 0.88)";
+            ctx.fill();
+            ctx.strokeStyle = pinColor;
+            ctx.lineWidth = 0.85;
+            ctx.stroke();
+            ctx.textAlign = "left";
+            ctx.fillStyle = "#e2e8f0";
+            ctx.fillText(wpTag, tbox.x0 + 3.5, p.y + 0.5);
+          }
+        }
+      });
+
+      ctx.restore();
+    }
 
     // 8. Click Probe Reticle (if active)
     if (probe) {
@@ -1454,7 +2244,22 @@ export const SynopticMap: React.FC<Props> = ({
     ctx.fillStyle = okColor;
     ctx.fillText(qTag, q.x + 19, q.y + 3.5);
     ctx.restore();
-  }, [location, synoptic, layers, units, probe, isForecastMode]);
+  }, [
+    location,
+    synoptic,
+    layers,
+    units,
+    probe,
+    isForecastMode,
+    topBarBottom,
+    showBuoys,
+    showHfRx,
+    isHfRxActive,
+    hfRxPacketId,
+    selectedBuoy?.station_id,
+    routeWaypoints,
+    routeResult,
+  ]);
 
   renderOverlayRef.current = renderOverlay;
 
@@ -1499,14 +2304,93 @@ export const SynopticMap: React.FC<Props> = ({
     scheduleOverlay();
   }, [mapReady, renderOverlay, scheduleOverlay]);
 
-  // Interactive hover probe against drawn (decluttered) METAR pins & wind barbs
+  // Interactive hover probe against drawn HF-RX pins, NDBC Buoys, METAR pins & wind barbs
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!synoptic) return;
+    const mapCanvas = mapRef.current?.getCanvas();
+    if (!synoptic) {
+      if (mapCanvas && !routeAddWpModeRef.current) mapCanvas.style.cursor = "";
+      return;
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
 
-    if (layers.metar_pins) {
+    if (showHfRx) {
+      for (let i = drawnHfRxRef.current.length - 1; i >= 0; i--) {
+        const entry = drawnHfRxRef.current[i];
+        if (Math.hypot(entry.x - mx, entry.y - my) < 15 || hitRectBox(mx, my, entry.box, 3)) {
+          const pin = entry.pin;
+          if (mapCanvas && !routeAddWpModeRef.current) mapCanvas.style.cursor = "pointer";
+          setHover({
+            x: mx,
+            y: my,
+            title: `HF-RX · ${pin.callsign} (${pin.grid})`,
+            lines: [
+              `${pin.name} · CRC ${pin.crc32_hex}`,
+              `Temp: ${fmtTemp(pin.temp_f, pin.temp_c, units)} · Wind: ${fmtWind(
+                pin.wind_dir_card,
+                pin.wind_kt,
+                null,
+                pin.wind_kt != null ? pin.wind_kt * 1.852 : null,
+                null,
+                units
+              )}`,
+              `Baro: ${fmtBaro(
+                pin.baro_hpa,
+                pin.baro_hpa != null ? pin.baro_hpa * 0.02953 : null,
+                units
+              )} · Click to load packet`,
+            ],
+          });
+          return;
+        }
+      }
+    }
+
+    if (!isForecastMode && showBuoys) {
+      for (let i = drawnBuoysRef.current.length - 1; i >= 0; i--) {
+        const entry = drawnBuoysRef.current[i];
+        if (Math.hypot(entry.x - mx, entry.y - my) < 14 || hitRectBox(mx, my, entry.box, 3)) {
+          const b = entry.buoy;
+          if (mapCanvas && !routeAddWpModeRef.current) mapCanvas.style.cursor = "pointer";
+          const waveTxt = fmtBuoyWave(b, units) ?? "N/A";
+          const perTxt = b.dom_period_s != null ? ` @ ${b.dom_period_s.toFixed(0)}s` : "";
+          const sstTxt = fmtTemp(b.water_temp_f, b.water_temp_c, units);
+          const windTxt =
+            b.wind_kt != null
+              ? fmtWind(
+                  b.wind_dir_card || "",
+                  b.wind_kt,
+                  b.gust_kt,
+                  b.wind_kt * 1.852,
+                  b.gust_kt != null ? b.gust_kt * 1.852 : null,
+                  units
+                )
+              : "N/A";
+          const baroTxt = fmtBaro(
+            b.pressure_hpa,
+            b.pressure_hpa != null ? b.pressure_hpa * 0.02953 : null,
+            units
+          );
+          const distTxt = b.distance_nm != null ? ` · ${b.distance_nm.toFixed(0)} nm` : "";
+          setHover({
+            x: mx,
+            y: my,
+            title: `NDBC BUOY ${b.station_id}${distTxt}`,
+            lines: [
+              `Wave: ${waveTxt}${perTxt} · SST: ${sstTxt}`,
+              `Wind: ${windTxt} · Baro: ${baroTxt}`,
+              `Click pin for full buoy telemetry`,
+            ],
+          });
+          return;
+        }
+      }
+    }
+
+    if (mapCanvas && !routeAddWpModeRef.current) mapCanvas.style.cursor = "";
+
+    if (!isForecastMode && layers.metar_pins) {
       for (const entry of drawnMetarsRef.current) {
         if (Math.hypot(entry.x - mx, entry.y - my) < 12) {
           const m = entry.metar;
@@ -1542,6 +2426,98 @@ export const SynopticMap: React.FC<Props> = ({
       }
     }
     setHover(null);
+  };
+
+  // Route Planner actions
+  const computePassage = useCallback(
+    async (wps: RouteWaypoint[], speedKt: number, fitMap = true) => {
+      if (wps.length < 2) {
+        setRouteError("Add at least 2 waypoints to compute a passage.");
+        return;
+      }
+      const clampedSpeed = Math.max(1, Math.min(60, Number.isFinite(speedKt) ? speedKt : 8));
+      setRouteLoading(true);
+      setRouteError(null);
+      try {
+        const res = await api.routeWeather({ waypoints: wps, speed_kt: clampedSpeed });
+        setRouteResult(res);
+        if (fitMap && mapRef.current && res.summary?.bounds) {
+          const b = res.summary.bounds;
+          const padLat = Math.max(0.18, (b.lat_max - b.lat_min) * 0.16);
+          const padLon = Math.max(0.24, (b.lon_max - b.lon_min) * 0.16);
+          const mapW = mapRef.current.getContainer().clientWidth || 800;
+          const mapH = mapRef.current.getContainer().clientHeight || 500;
+          const padRight = mapW > 520 ? Math.min(348, Math.floor(mapW * 0.45)) : 28;
+          const padTop = Math.min(topBarBottom + 16, Math.floor(mapH * 0.25));
+          const padBottom = Math.min(88, Math.floor(mapH * 0.28));
+          const cw = mapRef.current.getContainer()?.clientWidth || 0;
+          const ch = mapRef.current.getContainer()?.clientHeight || 0;
+          const safeTop = Math.min(padTop, Math.max(8, Math.floor(ch * 0.2)));
+          const safeBot = Math.min(padBottom, Math.max(8, Math.floor(ch * 0.2)));
+          const safeRight = Math.min(padRight, Math.max(12, Math.floor(cw * 0.35)));
+          const safeLeft = Math.min(28, Math.max(8, Math.floor(cw * 0.1)));
+          if (cw >= 120 && ch >= 120) {
+            try {
+              mapRef.current.fitBounds(
+                [
+                  [b.lon_min - padLon, b.lat_min - padLat],
+                  [b.lon_max + padLon, b.lat_max + padLat],
+                ],
+                {
+                  padding: { top: safeTop, bottom: safeBot, left: safeLeft, right: safeRight },
+                  maxZoom: 9.5,
+                  duration: 650,
+                }
+              );
+            } catch {
+              mapRef.current.easeTo({
+                center: [(b.lon_min + b.lon_max) / 2, (b.lat_min + b.lat_max) / 2],
+                zoom: 6.0,
+                duration: 600,
+              });
+            }
+          }
+        }
+      } catch (err) {
+        setRouteError(err instanceof Error ? err.message : "Failed to compute passage weather.");
+      } finally {
+        setRouteLoading(false);
+      }
+    },
+    [topBarBottom]
+  );
+
+  const handleSelectRoutePreset = (presetId: string) => {
+    setSelectedPresetId(presetId);
+    if (!presetId) return;
+    const preset = routePresets[presetId];
+    if (!preset) return;
+    const nextWps = preset.waypoints.map((w) => ({ ...w }));
+    const nextSpeed = preset.default_speed_kt || 8;
+    setRouteWaypoints(nextWps);
+    setRouteSpeedKt(nextSpeed);
+    setActiveRouteLabel(preset.label);
+    setRouteAddWpMode(false);
+    setRouteError(null);
+    void computePassage(nextWps, nextSpeed, true);
+  };
+
+  const handleClearRoute = () => {
+    setSelectedPresetId("");
+    setActiveRouteLabel("");
+    setRouteWaypoints([]);
+    setRouteResult(null);
+    setRouteError(null);
+    setRouteAddWpMode(false);
+  };
+
+  const handlePackRoute = () => {
+    if (!routeResult?.summary?.bounds) return;
+    const fallbackLabel =
+      routeWaypoints.length >= 2
+        ? `${routeWaypoints[0].name || "WP1"} → ${routeWaypoints[routeWaypoints.length - 1].name || `WP${routeWaypoints.length}`}`
+        : "Passage Route";
+    onPackRouteWx?.(routeResult.summary.bounds, activeRouteLabel || fallbackLabel);
   };
 
   // Click-anywhere probe readout derived from active QTH + nearest synoptic grid point
@@ -1616,7 +2592,9 @@ export const SynopticMap: React.FC<Props> = ({
     ? new Date(synoptic.valid_time).toUTCString().slice(5, 22).toUpperCase() + "Z"
     : "";
 
-  const gridBadgeText = synoptic
+  const gridBadgeText = isHfRxActive
+    ? `HF-RX · ${hfRxMeta?.from_callsign || "OFF-GRID"}`
+    : synoptic
     ? mesoLoading
       ? forecastHour > 0
         ? `LOADING +${padFhr}h...`
@@ -1632,7 +2610,9 @@ export const SynopticMap: React.FC<Props> = ({
       : `HD ${synoptic.grid_points ?? 221}-PT · ${synoptic.isobar_step_hpa ?? 4} hPa`
     : "LOADING GRID...";
 
-  const activeModelLabel = isHrrrTier
+  const activeModelLabel = isHfRxActive
+    ? "WX-GRID V2 (HF-RX)"
+    : isHrrrTier
     ? "HRRR 3km"
     : synoptic?.model_tier ||
       (synoptic?.data_source === "gfs_0p25_global" ? "GFS 0.25°" : "Open-Meteo");
@@ -1703,7 +2683,9 @@ export const SynopticMap: React.FC<Props> = ({
               padding: "1px 6px",
               borderRadius: "var(--radius-btn)",
               border: `1px solid ${
-                mesoLoading
+                isHfRxActive
+                  ? HF_RX_MAGENTA
+                  : mesoLoading
                   ? "var(--warn)"
                   : isHrrrTier
                   ? "rgba(34, 211, 238, 0.65)"
@@ -1711,14 +2693,16 @@ export const SynopticMap: React.FC<Props> = ({
                   ? "var(--ok)"
                   : "var(--accent)"
               }`,
-              color: mesoLoading
+              color: isHfRxActive
+                ? "#f5d0fe"
+                : mesoLoading
                 ? "var(--warn)"
                 : isHrrrTier
                 ? "#a5f3fc"
                 : isMesoActive
                 ? "var(--ok)"
                 : "var(--accent)",
-              background: "rgba(11, 14, 20, 0.75)",
+              background: isHfRxActive ? "rgba(46, 16, 62, 0.85)" : "rgba(11, 14, 20, 0.75)",
               whiteSpace: "nowrap",
             }}
           >
@@ -1785,7 +2769,42 @@ export const SynopticMap: React.FC<Props> = ({
             >
               [METARs]
             </button>
-            {layers.radar && radarFrames.length > 1 && (
+            <button
+              className={`bracket-btn ${showBuoys ? "active" : ""}`}
+              onClick={() => onToggleLayer("buoys")}
+              title="Toggle live NOAA NDBC offshore buoy pins"
+              style={
+                showBuoys
+                  ? { borderColor: BUOY_CYAN, color: "#67e8f9" }
+                  : undefined
+              }
+            >
+              [Buoys]
+            </button>
+            <button
+              className={`bracket-btn ${showHfRx ? "active" : ""}`}
+              onClick={() => onToggleLayer("hf_rx")}
+              title="Toggle received amateur HF-RX weather station pins"
+              style={
+                showHfRx
+                  ? { borderColor: HF_RX_MAGENTA, color: "#f5d0fe" }
+                  : undefined
+              }
+            >
+              [HF-RX]
+            </button>
+            <button
+              className={`bracket-btn ${offlineModeActive ? "ok-active" : ""}`}
+              onClick={() => onToggleLayer("offline_map")}
+              title={
+                isHfRxActive
+                  ? "Offline vector coastlines & graticule forced active in Off-Grid HF-RX mode"
+                  : "Toggle zero-network offline vector coastlines & 15° lat/lon graticule"
+              }
+            >
+              [Offline]
+            </button>
+            {layers.radar && !isHfRxActive && radarFrames.length > 1 && (
               <button
                 className={`bracket-btn ${looping ? "ok-active" : ""}`}
                 onClick={() => setLooping((v) => !v)}
@@ -1858,8 +2877,37 @@ export const SynopticMap: React.FC<Props> = ({
               <LocateFixed size={11} />
             </button>
             <button
+              className={`bracket-btn ${routeOpen ? "ok-active" : ""}`}
+              onClick={() => {
+                setRouteOpen((v) => {
+                  const next = !v;
+                  if (next) setLegendOpen(false);
+                  else setRouteAddWpMode(false);
+                  return next;
+                });
+              }}
+              title="Toggle Time-Aware Passage Route Weather Planner"
+              aria-expanded={routeOpen}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 3,
+                borderColor: routeOpen ? BUOY_CYAN : undefined,
+                color: routeOpen ? "#67e8f9" : undefined,
+              }}
+            >
+              <Route size={10} />
+              [ROUTE]
+            </button>
+            <button
               className={`bracket-btn ${legendOpen ? "active" : ""}`}
-              onClick={() => setLegendOpen((v) => !v)}
+              onClick={() => {
+                setLegendOpen((v) => {
+                  const next = !v;
+                  if (next) setRouteOpen(false);
+                  return next;
+                });
+              }}
               title="Toggle map symbol & model legend (Esc to close)"
               aria-expanded={legendOpen}
             >
@@ -1867,6 +2915,79 @@ export const SynopticMap: React.FC<Props> = ({
             </button>
           </div>
         </div>
+
+        {/* Off-Grid HF-RX Mode Badge */}
+        {isHfRxActive && hfRxMeta && (
+          <div
+            style={{
+              position: "absolute",
+              top: topBarBottom,
+              left: 7,
+              zIndex: 11,
+              pointerEvents: "none",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              padding: "4px 10px",
+              borderRadius: "var(--radius-btn)",
+              background: "rgba(46, 16, 62, 0.90)",
+              border: `1px solid ${HF_RX_MAGENTA}`,
+              backdropFilter: "blur(6px)",
+              boxShadow: "0 0 14px rgba(232, 121, 249, 0.38), 0 4px 16px rgba(0, 0, 0, 0.55)",
+              color: "#fae8ff",
+              fontSize: 10,
+              fontWeight: 800,
+              letterSpacing: "0.06em",
+              textTransform: "uppercase",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: "50%",
+                background: HF_RX_MAGENTA,
+                boxShadow: `0 0 8px ${HF_RX_MAGENTA}`,
+                flexShrink: 0,
+              }}
+            />
+            <span>OFF-GRID HF-RX</span>
+            <span style={{ color: "rgba(245, 208, 254, 0.5)" }}>|</span>
+            <span style={{ color: "#f0abfc" }}>{hfRxMeta.from_callsign}</span>
+            <span style={{ color: "rgba(245, 208, 254, 0.5)" }}>|</span>
+            <span style={{ fontFamily: "var(--font-mono)", color: "#e879f9" }}>
+              CRC {hfRxMeta.crc32_hex}
+            </span>
+          </div>
+        )}
+
+        {/* Active Add-Waypoint Banner */}
+        {routeAddWpMode && (
+          <div
+            style={{
+              position: "absolute",
+              top: isHfRxActive || isForecastMode ? topBarBottom + 30 : topBarBottom,
+              left: 7,
+              zIndex: 11,
+              pointerEvents: "none",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "3px 9px",
+              borderRadius: "var(--radius-btn)",
+              background: "rgba(8, 47, 73, 0.90)",
+              border: `1px solid ${BUOY_CYAN}`,
+              color: "#a5f3fc",
+              fontSize: 10,
+              fontWeight: 700,
+              letterSpacing: "0.05em",
+            }}
+          >
+            <Navigation size={10} />
+            CLICK MAP TO APPEND WAYPOINT ({routeWaypoints.length} SET) · ESC TO EXIT
+          </div>
+        )}
 
         {/* On-Map Forecast Watermark */}
         {isForecastMode && (
@@ -1905,6 +3026,438 @@ export const SynopticMap: React.FC<Props> = ({
               }}
             />
             <span>{watermarkText}</span>
+          </div>
+        )}
+
+        {/* Collapsible Time-Aware Passage / Expedition Route Weather Planner Drawer */}
+        {routeOpen && (
+          <div
+            role="region"
+            aria-label="Passage route weather planner"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              top: topBarBottom,
+              right: 7,
+              zIndex: 18,
+              width: "min(334px, calc(100% - 14px))",
+              maxHeight: `calc(100% - ${topBarBottom + 78}px)`,
+              overflowY: "auto",
+              background: "color-mix(in srgb, var(--bg) 89%, transparent)",
+              backdropFilter: "blur(10px)",
+              border: `1px solid rgba(34, 211, 238, 0.55)`,
+              borderRadius: "var(--radius)",
+              boxShadow: "0 14px 36px rgba(0, 0, 0, 0.78)",
+              padding: "9px 10px",
+              fontSize: 10,
+              color: "var(--text)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 7,
+            }}
+          >
+            {/* Header */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                borderBottom: "1px solid var(--border)",
+                paddingBottom: 5,
+              }}
+            >
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontWeight: 800,
+                  letterSpacing: "0.06em",
+                  color: "#67e8f9",
+                  fontSize: 10,
+                }}
+              >
+                <Route size={12} />
+                PASSAGE ROUTE WX PLANNER
+              </span>
+              <button
+                onClick={() => {
+                  setRouteOpen(false);
+                  setRouteAddWpMode(false);
+                }}
+                title="Close route planner (Esc)"
+                aria-label="Close route planner"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "var(--text-dim)",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "inline-flex",
+                  alignItems: "center",
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+
+            {/* Preset Selector */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <label
+                htmlFor="passage-preset-select"
+                style={{ fontSize: 9, fontWeight: 700, color: "var(--text-dim)", letterSpacing: "0.05em" }}
+              >
+                PASSAGE PRESET
+              </label>
+              <select
+                id="passage-preset-select"
+                value={selectedPresetId}
+                onChange={(e) => handleSelectRoutePreset(e.target.value)}
+                style={{
+                  background: "rgba(9, 14, 22, 0.92)",
+                  color: "var(--text-value)",
+                  border: "1px solid var(--border-strong)",
+                  borderRadius: "var(--radius-btn)",
+                  padding: "4px 6px",
+                  fontSize: 10,
+                  fontFamily: "var(--font-mono)",
+                  outline: "none",
+                }}
+              >
+                <option value="">Select preset or click map…</option>
+                {Object.values(routePresets).map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label} ({preset.default_speed_kt} kt)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Vessel Speed Controls */}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <span style={{ fontSize: 9, fontWeight: 700, color: "var(--text-dim)", letterSpacing: "0.05em" }}>
+                SPEED
+              </span>
+              <div style={{ display: "flex", alignItems: "center", gap: 3, flexWrap: "wrap" }}>
+                {ROUTE_SPEED_PRESETS.map((spd) => (
+                  <button
+                    key={spd}
+                    className={`bracket-btn ${routeSpeedKt === spd ? "active" : ""}`}
+                    onClick={() => setRouteSpeedKt(spd)}
+                    style={{ padding: "1px 5px", fontSize: 9.5 }}
+                  >
+                    {spd}kt
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  step={0.5}
+                  value={routeSpeedKt}
+                  onChange={(e) => {
+                    const n = parseFloat(e.target.value);
+                    if (Number.isFinite(n)) setRouteSpeedKt(n);
+                  }}
+                  aria-label="Custom vessel speed in knots"
+                  style={{
+                    width: 44,
+                    background: "rgba(9, 14, 22, 0.92)",
+                    color: "var(--text-value)",
+                    border: "1px solid var(--border)",
+                    borderRadius: "var(--radius-btn)",
+                    padding: "1px 4px",
+                    fontSize: 9.5,
+                    fontFamily: "var(--font-mono)",
+                    textAlign: "right",
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Waypoint Actions */}
+            <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+              <button
+                className={`bracket-btn ${routeAddWpMode ? "ok-active" : ""}`}
+                onClick={() => setRouteAddWpMode((v) => !v)}
+                style={{
+                  fontSize: 9.5,
+                  padding: "2px 6px",
+                  borderColor: routeAddWpMode ? BUOY_CYAN : undefined,
+                  color: routeAddWpMode ? "#a5f3fc" : undefined,
+                }}
+              >
+                {routeAddWpMode ? "[✓ ADDING WPs ON MAP]" : "[+ CLICK MAP TO ADD WP]"}
+              </button>
+              <button
+                className="bracket-btn"
+                onClick={handleClearRoute}
+                disabled={routeWaypoints.length === 0 && !routeResult}
+                style={{
+                  fontSize: 9.5,
+                  padding: "2px 6px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 3,
+                  opacity: routeWaypoints.length === 0 && !routeResult ? 0.45 : 1,
+                }}
+              >
+                <Trash2 size={9} />
+                [CLEAR]
+              </button>
+            </div>
+
+            {/* Active Waypoint Chips */}
+            {routeWaypoints.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 3 }}>
+                {routeWaypoints.map((wp, idx) => (
+                  <span
+                    key={`${wp.lat}-${wp.lon}-${idx}`}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 3,
+                      padding: "1px 5px",
+                      borderRadius: "var(--radius-btn)",
+                      background: "rgba(15, 23, 42, 0.85)",
+                      border: "1px solid var(--border)",
+                      fontSize: 9,
+                      color: "var(--text-soft)",
+                    }}
+                    title={`${wp.lat.toFixed(3)}, ${wp.lon.toFixed(3)}`}
+                  >
+                    <strong style={{ color: "#67e8f9" }}>{idx + 1}</strong>
+                    <span>{wp.name || `WP${idx + 1}`}</span>
+                    <button
+                      onClick={() => {
+                        setRouteWaypoints((prev) => prev.filter((_, i) => i !== idx));
+                        setRouteResult(null);
+                      }}
+                      aria-label={`Remove waypoint ${idx + 1}`}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "var(--text-mute)",
+                        cursor: "pointer",
+                        padding: 0,
+                        display: "inline-flex",
+                      }}
+                    >
+                      <X size={8} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Compute Passage CTA */}
+            <button
+              className="bracket-btn active"
+              disabled={routeLoading || routeWaypoints.length < 2}
+              onClick={() => void computePassage(routeWaypoints, routeSpeedKt, true)}
+              style={{
+                width: "100%",
+                justifyContent: "center",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                padding: "4px 8px",
+                fontWeight: 800,
+                fontSize: 10,
+                borderColor: routeWaypoints.length >= 2 ? BUOY_CYAN : undefined,
+                color: routeWaypoints.length >= 2 ? "#cffafe" : undefined,
+                background:
+                  routeWaypoints.length >= 2
+                    ? "rgba(8, 51, 68, 0.72)"
+                    : "rgba(15, 23, 42, 0.45)",
+                opacity: routeLoading || routeWaypoints.length < 2 ? 0.55 : 1,
+                cursor: routeLoading || routeWaypoints.length < 2 ? "not-allowed" : "pointer",
+              }}
+            >
+              {routeLoading ? <Loader2 size={11} className="spin" /> : <Navigation size={11} />}
+              {routeLoading ? "COMPUTING PASSAGE…" : "[COMPUTE PASSAGE]"}
+            </button>
+
+            {/* Error Notice */}
+            {routeError && (
+              <div
+                style={{
+                  padding: "4px 7px",
+                  borderRadius: "var(--radius-btn)",
+                  background: "rgba(127, 29, 29, 0.42)",
+                  border: "1px solid var(--err)",
+                  color: "#fca5a5",
+                  fontSize: 9.5,
+                }}
+              >
+                {routeError}
+              </div>
+            )}
+
+            {/* Computed Summary + Leg/Point Rows */}
+            {routeResult && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div
+                  style={{
+                    padding: "6px 8px",
+                    borderRadius: "var(--radius-btn)",
+                    background: "rgba(8, 16, 26, 0.88)",
+                    border: `1px solid ${
+                      routeResult.summary.hazard_level === "err"
+                        ? "var(--err)"
+                        : routeResult.summary.hazard_level === "warn"
+                        ? "var(--warn)"
+                        : "var(--ok)"
+                    }`,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                    <span style={{ fontWeight: 800, color: "var(--text-value)", fontSize: 10 }}>
+                      {routeResult.summary.total_nm.toFixed(1)} nm · {routeResult.summary.total_hours.toFixed(1)}h
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 9,
+                        fontWeight: 800,
+                        padding: "0 5px",
+                        borderRadius: "var(--radius-btn)",
+                        color:
+                          routeResult.summary.hazard_level === "err"
+                            ? "var(--err)"
+                            : routeResult.summary.hazard_level === "warn"
+                            ? "var(--warn)"
+                            : "var(--ok)",
+                        border: "1px solid currentColor",
+                        textTransform: "uppercase",
+                      }}
+                    >
+                      {routeResult.summary.hazard_level === "err"
+                        ? "HAZARD"
+                        : routeResult.summary.hazard_level === "warn"
+                        ? "CAUTION"
+                        : "CLEAR"}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: 10, color: "var(--text-soft)", fontSize: 9.5, flexWrap: "wrap" }}>
+                    <span>
+                      MAX <strong style={{ color: "var(--text-value)" }}>{Math.round(routeResult.summary.max_wind_kt)} kt</strong>
+                    </span>
+                    <span>
+                      BF <strong style={{ color: "var(--text-value)" }}>{routeResult.summary.max_beaufort}</strong>
+                    </span>
+                    <span>
+                      AVG HD <strong style={{ color: "var(--text-value)" }}>{Math.round(routeResult.summary.avg_headwind_kt)} kt</strong>
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 9.2, color: "var(--text-soft)", lineHeight: 1.3 }}>
+                    {routeResult.summary.hazard_summary}
+                  </div>
+                  {routeResult.offline_fallback && (
+                    <div style={{ fontSize: 8.8, color: "var(--warn)", fontWeight: 700 }}>
+                      OFFLINE FALLBACK GRID{routeResult.cycle_label ? ` · ${routeResult.cycle_label}` : ""}
+                    </div>
+                  )}
+                </div>
+
+                {/* Scrollable Leg / Point Weather Table */}
+                <div
+                  style={{
+                    maxHeight: 185,
+                    overflowY: "auto",
+                    border: "1px solid var(--border)",
+                    borderRadius: "var(--radius-btn)",
+                    background: "rgba(6, 11, 18, 0.84)",
+                  }}
+                >
+                  {routeResult.points.map((pt) => {
+                    const rowColor =
+                      pt.hazard_level === "err"
+                        ? "var(--err)"
+                        : pt.hazard_level === "warn"
+                        ? "var(--warn)"
+                        : "var(--ok)";
+                    const hdTwLabel =
+                      pt.headwind_kt >= 0
+                        ? `HD ${Math.round(pt.headwind_kt)}kt`
+                        : `TW ${Math.round(-pt.headwind_kt)}kt`;
+                    return (
+                      <div
+                        key={pt.index}
+                        onClick={() =>
+                          mapRef.current?.easeTo({ center: [pt.lon, pt.lat], duration: 350 })
+                        }
+                        title="Click to center map on this point"
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "1fr auto",
+                          gap: "2px 6px",
+                          padding: "4px 7px",
+                          borderBottom: "1px solid rgba(148, 163, 184, 0.12)",
+                          borderLeft: `2.5px solid ${rowColor}`,
+                          background: pt.is_waypoint ? "rgba(30, 41, 59, 0.42)" : "transparent",
+                          cursor: "pointer",
+                          fontSize: 9.2,
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+                          <span
+                            style={{
+                              fontWeight: pt.is_waypoint ? 800 : 600,
+                              color: pt.is_waypoint ? "#cffafe" : "var(--text)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {pt.name}
+                          </span>
+                          <span style={{ color: "var(--text-mute)", fontSize: 8.5, whiteSpace: "nowrap" }}>
+                            F+{String(pt.fhr).padStart(2, "0")}
+                          </span>
+                        </div>
+                        <div style={{ fontWeight: 700, color: rowColor, whiteSpace: "nowrap" }}>
+                          {pt.wind_dir_card} {Math.round(pt.wind_kt)}kt · BF{pt.beaufort}
+                        </div>
+                        <div style={{ color: "var(--text-dim)", fontSize: 8.6, whiteSpace: "nowrap" }}>
+                          +{pt.eta_h.toFixed(1)}h · {formatValidShortUtc(pt.eta_utc)}
+                        </div>
+                        <div style={{ color: "var(--text-soft)", fontSize: 8.6, whiteSpace: "nowrap", textAlign: "right" }}>
+                          {pt.point_of_sail} · {hdTwLabel}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* 1-Click Pack Route WX_V2 */}
+                <button
+                  className="bracket-btn ok-active"
+                  onClick={handlePackRoute}
+                  title="Bundle this passage bounding box as a compact wx_grid_v2 HF packet"
+                  style={{
+                    width: "100%",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 5,
+                    padding: "4px 8px",
+                    fontWeight: 800,
+                    fontSize: 9.8,
+                    borderColor: HF_RX_MAGENTA,
+                    color: "#fae8ff",
+                    background: "rgba(88, 28, 135, 0.55)",
+                  }}
+                >
+                  <Package size={11} />
+                  [PACK ROUTE WX_V2]
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -2139,6 +3692,40 @@ export const SynopticMap: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Marine, Off-Grid & Route Stations */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>
+                MARINE &amp; OFF-GRID STATIONS
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ color: BUOY_CYAN, fontSize: 12, lineHeight: 1 }}>◆</span>
+                  <span>NDBC Buoys (wave / wind / SST)</span>
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <span
+                    style={{
+                      color: HF_RX_MAGENTA,
+                      fontSize: 12,
+                      lineHeight: 1,
+                      textShadow: `0 0 6px ${HF_RX_MAGENTA}`,
+                    }}
+                  >
+                    ◆
+                  </span>
+                  <span>HF-RX Stations (click to load)</span>
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 9.2, color: "var(--text-dim)" }}>
+                  <svg width="28" height="6" aria-hidden="true" style={{ flexShrink: 0 }}>
+                    <line x1="0" y1="3" x2="9" y2="3" stroke="var(--ok)" strokeWidth="2.4" />
+                    <line x1="9" y1="3" x2="19" y2="3" stroke="var(--warn)" strokeWidth="2.4" />
+                    <line x1="19" y1="3" x2="28" y2="3" stroke="var(--err)" strokeWidth="2.4" />
+                  </svg>
+                  <span>Passage Track (OK / Caution / Hazard)</span>
+                </span>
+              </div>
+            </div>
+
             {/* Wind Barb Scale */}
             <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
               <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>
@@ -2274,6 +3861,268 @@ export const SynopticMap: React.FC<Props> = ({
           </div>
         )}
 
+        {/* Floating HF-RX Station Card */}
+        {selectedHfRx && (
+          <div
+            role="dialog"
+            aria-label={`HF-RX station ${selectedHfRx.callsign}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              left: 7,
+              bottom: 74,
+              zIndex: 19,
+              pointerEvents: "auto",
+              minWidth: 256,
+              maxWidth: 320,
+              padding: "8px 10px",
+              borderRadius: "var(--radius)",
+              background: "rgba(28, 10, 38, 0.94)",
+              border: `1px solid ${HF_RX_MAGENTA}`,
+              backdropFilter: "blur(10px)",
+              boxShadow: "0 0 18px rgba(232, 121, 249, 0.28), 0 10px 28px rgba(0, 0, 0, 0.78)",
+              fontSize: 10,
+              color: "#fae8ff",
+              display: "flex",
+              flexDirection: "column",
+              gap: 5,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800, color: "#f0abfc", fontSize: 11 }}>
+                <Radio size={12} color={HF_RX_MAGENTA} />
+                {selectedHfRx.callsign}
+                <span style={{ fontSize: 9.5, color: "#d8b4fe", fontWeight: 700 }}>
+                  {selectedHfRx.grid}
+                </span>
+              </span>
+              <button
+                onClick={() => setSelectedHfRx(null)}
+                title="Close HF-RX card (Esc)"
+                aria-label="Close HF-RX card"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "#d8b4fe",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "inline-flex",
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <div style={{ fontSize: 10, color: "#f5d0fe", fontWeight: 600 }}>
+              {selectedHfRx.name}
+            </div>
+            <div style={{ fontSize: 9.2, color: "rgba(233, 213, 255, 0.76)" }}>
+              {fmtPreciseCoords(selectedHfRx.lat, selectedHfRx.lon)}
+              {selectedHfRx.condition ? ` · ${selectedHfRx.condition}` : ""}
+            </div>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr 1fr",
+                gap: 5,
+                padding: "5px 6px",
+                borderRadius: "var(--radius-btn)",
+                background: "rgba(15, 6, 22, 0.78)",
+                border: "1px solid rgba(232, 121, 249, 0.35)",
+                fontSize: 9.5,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 8.2, color: "#d8b4fe" }}>TEMP</div>
+                <strong style={{ color: "#ffffff" }}>
+                  {fmtTemp(selectedHfRx.temp_f, selectedHfRx.temp_c, units)}
+                </strong>
+              </div>
+              <div>
+                <div style={{ fontSize: 8.2, color: "#d8b4fe" }}>WIND</div>
+                <strong style={{ color: "#ffffff" }}>
+                  {selectedHfRx.wind_kt != null
+                    ? fmtWind(
+                        selectedHfRx.wind_dir_card,
+                        selectedHfRx.wind_kt,
+                        null,
+                        selectedHfRx.wind_kt * 1.852,
+                        null,
+                        units
+                      )
+                    : "—"}
+                </strong>
+              </div>
+              <div>
+                <div style={{ fontSize: 8.2, color: "#d8b4fe" }}>BARO</div>
+                <strong style={{ color: "#ffffff" }}>
+                  {fmtBaro(
+                    selectedHfRx.baro_hpa,
+                    selectedHfRx.baro_hpa != null ? selectedHfRx.baro_hpa * 0.02953 : null,
+                    units
+                  )}
+                </strong>
+              </div>
+            </div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                gap: 8,
+                fontSize: 9,
+                color: "#d8b4fe",
+                fontFamily: "var(--font-mono)",
+              }}
+            >
+              <span>CRC-32: <strong style={{ color: "#f0abfc" }}>{selectedHfRx.crc32_hex}</strong></span>
+              <span>RX: {formatValidShortUtc(selectedHfRx.received_at) || selectedHfRx.received_at}</span>
+            </div>
+            <button
+              className="bracket-btn active"
+              onClick={() => {
+                onLoadHfRxPacket?.(selectedHfRx.packet_id);
+                setSelectedHfRx(null);
+              }}
+              style={{
+                width: "100%",
+                padding: "5px 8px",
+                fontSize: 9.8,
+                fontWeight: 800,
+                letterSpacing: "0.04em",
+                borderColor: HF_RX_MAGENTA,
+                background: "rgba(134, 25, 143, 0.72)",
+                color: "#ffffff",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 5,
+              }}
+            >
+              <Radio size={11} />
+              {isHfRxActive && hfRxPacketId === selectedHfRx.packet_id
+                ? "[RELOAD ACTIVE HF-RX PACKET]"
+                : "[LOAD INTO WEATHER STATION]"}
+            </button>
+          </div>
+        )}
+
+        {/* Floating NDBC Offshore Buoy Telemetry Card */}
+        {selectedBuoy && (
+          <div
+            role="dialog"
+            aria-label={`NDBC buoy ${selectedBuoy.station_id}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              left: 7,
+              bottom: 74,
+              zIndex: 19,
+              pointerEvents: "auto",
+              minWidth: 252,
+              maxWidth: 320,
+              padding: "8px 10px",
+              borderRadius: "var(--radius)",
+              background: "rgba(5, 22, 32, 0.94)",
+              border: `1px solid ${BUOY_CYAN}`,
+              backdropFilter: "blur(10px)",
+              boxShadow: "0 0 16px rgba(34, 211, 238, 0.24), 0 10px 28px rgba(0, 0, 0, 0.78)",
+              fontSize: 10,
+              color: "#ecfeff",
+              display: "flex",
+              flexDirection: "column",
+              gap: 5,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 800, color: "#67e8f9", fontSize: 11 }}>
+                <Anchor size={12} color={BUOY_CYAN} />
+                NDBC {selectedBuoy.station_id}
+                {selectedBuoy.distance_nm != null && (
+                  <span style={{ fontSize: 9.2, color: "#a5f3fc", fontWeight: 600 }}>
+                    · {selectedBuoy.distance_nm.toFixed(1)} nm
+                  </span>
+                )}
+              </span>
+              <button
+                onClick={() => setSelectedBuoy(null)}
+                title="Close buoy card (Esc)"
+                aria-label="Close buoy card"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "#a5f3fc",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "inline-flex",
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <div style={{ fontSize: 9.2, color: "rgba(165, 243, 252, 0.75)" }}>
+              {fmtPreciseCoords(selectedBuoy.lat, selectedBuoy.lon)}
+              {selectedBuoy.obs_time ? ` · ${formatValidShortUtc(selectedBuoy.obs_time) || selectedBuoy.obs_time}` : ""}
+            </div>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: "5px 8px",
+                padding: "5px 7px",
+                borderRadius: "var(--radius-btn)",
+                background: "rgba(4, 14, 22, 0.80)",
+                border: "1px solid rgba(34, 211, 238, 0.30)",
+                fontSize: 9.5,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 8.2, color: "#67e8f9", display: "inline-flex", alignItems: "center", gap: 3 }}>
+                  <Waves size={9} /> SIG WAVE
+                </div>
+                <div style={{ fontWeight: 700, color: "#ffffff" }}>
+                  {fmtBuoyWave(selectedBuoy, units) ?? "—"}
+                  {selectedBuoy.dom_period_s != null ? ` @ ${selectedBuoy.dom_period_s.toFixed(1)}s` : ""}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 8.2, color: "#67e8f9" }}>SST / AIR</div>
+                <div style={{ fontWeight: 700, color: "#ffffff" }}>
+                  {fmtTemp(selectedBuoy.water_temp_f, selectedBuoy.water_temp_c, units)}
+                  {selectedBuoy.air_temp_f != null || selectedBuoy.air_temp_c != null
+                    ? ` / ${fmtTemp(selectedBuoy.air_temp_f, selectedBuoy.air_temp_c, units)}`
+                    : ""}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 8.2, color: "#67e8f9" }}>WIND / GUST</div>
+                <div style={{ fontWeight: 700, color: "#ffffff" }}>
+                  {selectedBuoy.wind_kt != null
+                    ? fmtWind(
+                        selectedBuoy.wind_dir_card || "",
+                        selectedBuoy.wind_kt,
+                        selectedBuoy.gust_kt,
+                        selectedBuoy.wind_kt * 1.852,
+                        selectedBuoy.gust_kt != null ? selectedBuoy.gust_kt * 1.852 : null,
+                        units
+                      )
+                    : "—"}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 8.2, color: "#67e8f9" }}>PRESSURE</div>
+                <div style={{ fontWeight: 700, color: "#ffffff" }}>
+                  {fmtBaro(
+                    selectedBuoy.pressure_hpa,
+                    selectedBuoy.pressure_hpa != null ? selectedBuoy.pressure_hpa * 0.02953 : null,
+                    units
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* GFS Global Forecast Time Scrubber Bar */}
         <div
           style={{
@@ -2288,7 +4137,9 @@ export const SynopticMap: React.FC<Props> = ({
             gap: 8,
             padding: "3px 8px",
             background: "color-mix(in srgb, var(--bg) 88%, transparent)",
-            border: `1px solid ${isForecastMode ? "var(--warn)" : "var(--border)"}`,
+            border: `1px solid ${
+              isHfRxActive ? HF_RX_MAGENTA : isForecastMode ? "var(--warn)" : "var(--border)"
+            }`,
             borderRadius: "var(--radius-btn)",
             backdropFilter: "blur(6px)",
             fontSize: 10,
@@ -2298,18 +4149,25 @@ export const SynopticMap: React.FC<Props> = ({
           <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
             <button
               className={`bracket-btn ${fhrPlaying ? "ok-active" : ""}`}
+              disabled={isHfRxActive}
               onClick={() => setFhrPlaying((p) => !p)}
-              title="Animate forecast (Space) · Step backward/forward with ← / →"
+              title={
+                isHfRxActive
+                  ? "Scrubber locked while displaying an off-grid HF-RX packet"
+                  : "Animate forecast (Space) · Step backward/forward with ← / →"
+              }
               style={{
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 3,
                 padding: "1px 6px",
                 fontSize: 10,
+                opacity: isHfRxActive ? 0.45 : 1,
+                cursor: isHfRxActive ? "not-allowed" : "pointer",
               }}
             >
               {fhrPlaying ? <Pause size={9} /> : <Play size={9} />}
-              {isHrrrTier ? "HRRR FCST" : "GFS FCST"}
+              {isHfRxActive ? "HF-RX LOCK" : isHrrrTier ? "HRRR FCST" : "GFS FCST"}
             </button>
             {availableFhrs.map((h) => {
               const active = forecastHour === h;
@@ -2317,13 +4175,16 @@ export const SynopticMap: React.FC<Props> = ({
               return (
                 <button
                   key={h}
+                  disabled={isHfRxActive}
                   className={`bracket-btn ${active ? (h === 0 ? "ok-active" : "active") : ""}`}
                   onClick={() => {
                     setFhrPlaying(false);
                     setForecastHour(h);
                   }}
                   title={
-                    h === 0
+                    isHfRxActive
+                      ? "Locked to received HF-RX packet"
+                      : h === 0
                       ? "Current GFS 0.25° Analysis + Live Radar & METARs"
                       : `Scrub to GFS +${h}h global forecast${isCached ? " (cached locally)" : " (downloads ~3.5 MB once)"}`
                   }
@@ -2335,6 +4196,8 @@ export const SynopticMap: React.FC<Props> = ({
                     gap: 3,
                     borderColor: active && h > 0 ? "var(--warn)" : undefined,
                     color: active && h > 0 ? "var(--warn)" : undefined,
+                    opacity: isHfRxActive ? 0.4 : 1,
+                    cursor: isHfRxActive ? "not-allowed" : "pointer",
                   }}
                 >
                   {h === 0 ? "NOW" : `+${String(h).padStart(2, "0")}h`}
@@ -2355,6 +4218,11 @@ export const SynopticMap: React.FC<Props> = ({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--text-soft)" }}>
+            {isHfRxActive && (
+              <span style={{ color: "#f0abfc", fontWeight: 700 }}>
+                OFF-GRID PACKET LOCKED
+              </span>
+            )}
             {isForecastMode && (
               <span style={{ color: "var(--warn)", fontWeight: 700 }}>
                 FCST MODE · LIVE RADAR/METAR PAUSED

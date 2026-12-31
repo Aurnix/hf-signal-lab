@@ -25,18 +25,41 @@ from .providers.config_store import (
 )
 from .providers.geocoding import find_nearest_metar_station, search_locations
 from .providers.gfs_global import ensure_global_gfs, get_gfs_status
+from .providers.hf_rx_store import (
+    build_dashboard_from_rx_packet,
+    clear_rx_packets,
+    delete_rx_packet,
+    get_rx_map_pins,
+    get_rx_packet,
+    ingest_wx_packet,
+    list_rx_packets,
+)
 from .providers.hrrr_conus import ensure_hrrr_conus, get_hrrr_status
+from .providers.marine import get_marine_conditions, get_ndbc_buoys_in_bounds
+from .providers.offline_geo import (
+    get_graticule_geojson,
+    get_offline_coastlines_geojson,
+    get_offline_readiness,
+    prestage_for_offgrid,
+)
 from .providers.pws import (
     clear_latest_pws,
     get_latest_pws,
     ingest_ecowitt_payload,
     poll_pws,
 )
+from .providers.route_weather import ROUTE_PRESETS, compute_route_weather
 from .providers.space_weather import get_space_weather
 from .providers.stations import COMMS_CONTACTS, HF_WEATHER_STATIONS
 from .providers.synoptic import get_synoptic_map, get_synoptic_viewport
 from .providers.themes import get_theme, list_themes, save_user_theme
 from .providers.weather import get_station_weather
+from .providers.winlink_catalog import (
+    build_saildocs_query,
+    fetch_winlink_product,
+    fulfill_grib_request,
+    list_winlink_catalog,
+)
 from .providers.wx_bundle import build_wx_bundle, decode_wx_grid_v2, generate_wx_bulletins
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -115,6 +138,65 @@ class WxBundleDecodeRequest(BaseModel):
     wire_b64: str = Field(..., min_length=8)
 
 
+class WxBundleIngestRequest(BaseModel):
+    wire_b64: str = Field(..., min_length=8)
+    from_callsign: str = Field(default="HF-PEER", max_length=24)
+    freq_hz: int = Field(default=7074000, ge=100_000, le=500_000_000)
+    mode: str = Field(default="FIREBALL MCS 6", max_length=40)
+    snr_db: float = Field(default=11.5, ge=-30.0, le=60.0)
+    station_name: str | None = None
+
+
+class SimulatePeerRequest(BaseModel):
+    preset: str = Field(default="boston")  # boston | monterey | seattle | honolulu | anchorage | custom
+    from_callsign: str | None = None
+    station_name: str | None = None
+    lat: float | None = Field(default=None, ge=-85.0, le=85.0)
+    lon: float | None = Field(default=None, ge=-180.0, le=180.0)
+    fhr: int = Field(default=0, ge=0, le=72)
+
+
+class SaildocsQueryRequest(BaseModel):
+    lat_min: float = Field(..., ge=-85.0, le=85.0)
+    lat_max: float = Field(..., ge=-85.0, le=85.0)
+    lon_min: float = Field(..., ge=-180.0, le=360.0)
+    lon_max: float = Field(..., ge=-180.0, le=360.0)
+    res_deg: float = Field(default=0.5, ge=0.25, le=2.0)
+    hours: list[int] = Field(default_factory=lambda: [0, 12, 24, 48])
+    fields: list[str] = Field(default_factory=lambda: ["PRMSL", "WIND", "TMP"])
+    fhr: int = Field(default=0, ge=0, le=72)
+    from_callsign: str = Field(default="W1AW-10", max_length=24)
+    station_name: str | None = None
+    ingest: bool = True
+
+
+class RouteWaypointIn(BaseModel):
+    name: str | None = None
+    lat: float = Field(..., ge=-85.0, le=85.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+
+
+class RouteWeatherRequest(BaseModel):
+    waypoints: list[RouteWaypointIn] = Field(..., min_length=2, max_length=16)
+    speed_kt: float = Field(default=8.0, ge=1.0, le=80.0)
+    departure_utc: str | None = None
+
+
+class PrestageRequest(BaseModel):
+    lat: float | None = Field(default=None, ge=-85.0, le=85.0)
+    lon: float | None = Field(default=None, ge=-180.0, le=180.0)
+    fhrs: list[int] = Field(default_factory=lambda: [0, 6, 12, 18, 24, 36, 48, 72])
+
+
+_SIM_PEER_PRESETS: dict[str, dict[str, Any]] = {
+    "boston": {"call": "W1AW-10", "name": "Boston / NMF Offshore", "lat": 42.36, "lon": -71.06},
+    "monterey": {"call": "NMC-WX", "name": "Pt. Reyes / Monterey Bay", "lat": 36.62, "lon": -121.92},
+    "seattle": {"call": "K7SEA-10", "name": "Puget Sound / Strait of Juan de Fuca", "lat": 47.61, "lon": -122.33},
+    "honolulu": {"call": "KH6WX-10", "name": "Honolulu / Mid-Pacific", "lat": 21.31, "lon": -157.86},
+    "anchorage": {"call": "KL7WX-10", "name": "Gulf of Alaska / Kodiak", "lat": 57.79, "lon": -152.41},
+}
+
+
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
     return {
@@ -188,9 +270,29 @@ async def dashboard(
     request: Request,
     location_id: str | None = Query(default=None),
     include_synoptic: bool = Query(default=True),
+    hf_rx_id: str | None = Query(default=None),
 ) -> dict[str, Any]:
-    """Fetch complete live Weather + Space Weather + Synoptic Map + WX Bundle in parallel."""
+    """Fetch complete live Weather + Marine + Space Weather + Synoptic Map + WX Bundle (or Off-Grid HF-RX)."""
     t0 = time.perf_counter()
+
+    # Explicit Off-Grid HF-RX packet mode
+    if hf_rx_id:
+        pkt = get_rx_packet(hf_rx_id)
+        if pkt is None:
+            raise HTTPException(status_code=404, detail="HF-RX packet not found")
+        out = build_dashboard_from_rx_packet(pkt)
+        if out.get("synoptic") is not None:
+            out["synoptic"]["hf_rx_pins"] = get_rx_map_pins()
+            out["synoptic"].setdefault("buoy_pins", [])
+        out["hf_rx_packets"] = list_rx_packets()
+        out["offline_readiness"] = get_offline_readiness()
+        out["system"] = {
+            "cpu_pct": round(psutil.cpu_percent(interval=None), 1),
+            "mem_mb": round(PROC.memory_info().rss / (1024 * 1024), 1),
+            "latency_ms": int(round((time.perf_counter() - t0) * 1000)),
+        }
+        return out
+
     cfg = load_config()
     if location_id:
         loc = next((x for x in cfg.get("locations", []) if x["id"] == location_id), None)
@@ -202,6 +304,8 @@ async def dashboard(
     pws_cfg = cfg.get("pws") or {}
     prefer_pws = bool(pws_cfg.get("prefer_local_surface", True))
     model = cfg.get("forecast_model") or "best_match"
+    lat_f = float(loc["lat"])
+    lon_f = float(loc["lon"])
 
     async with _use_http_client(request) as client:
         pws_reading = await poll_pws(pws_cfg, client=client)
@@ -213,19 +317,65 @@ async def dashboard(
                 prefer_pws=prefer_pws,
                 client=client,
             ),
-            get_space_weather(lat=float(loc["lat"]), lon=float(loc["lon"]), client=client),
+            get_space_weather(lat=lat_f, lon=lon_f, client=client),
+            get_marine_conditions(lat=lat_f, lon=lon_f, client=client),
         ]
         if include_synoptic:
-            tasks.append(
-                get_synoptic_map(lat=float(loc["lat"]), lon=float(loc["lon"]), client=client)
-            )
-        results = await asyncio.gather(*tasks)
+            tasks.append(get_synoptic_map(lat=lat_f, lon=lon_f, client=client))
+        results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    weather = results[0]
-    space_wx = results[1]
-    synoptic = results[2] if include_synoptic else None
+        # Auto-offline fallback to latest received HF packet if live weather completely failed
+        if isinstance(results[0], Exception):
+            rx_all = list_rx_packets()
+            if rx_all:
+                out = build_dashboard_from_rx_packet(rx_all[0])
+                out["hf_rx_packets"] = rx_all
+                out["offline_readiness"] = get_offline_readiness()
+                return out
+            raise results[0]
 
-    wx_bundle = build_wx_bundle(weather, space_wx, synoptic)
+        weather = results[0]
+        space_wx = results[1] if not isinstance(results[1], Exception) else {}
+        marine = results[2] if not isinstance(results[2], Exception) else {"available": False}
+        synoptic = results[3] if (include_synoptic and len(results) > 3 and not isinstance(results[3], Exception)) else None
+
+        # Refine marine safety using live wind & NWS alerts once weather arrives
+        try:
+            cur = weather.get("current") or {}
+            if marine and marine.get("available"):
+                from .providers.marine import beaufort_scale, compute_marine_safety
+
+                w_kt = float(cur.get("wind_kt") or 0.0)
+                g_kt = cur.get("gust_kt")
+                m_cur = marine.get("current") or {}
+                m_cur["beaufort"] = beaufort_scale(w_kt)
+                marine["safety"] = compute_marine_safety(
+                    m_cur.get("wave_m"),
+                    m_cur.get("swell_period_s") or m_cur.get("wave_period_s"),
+                    w_kt,
+                    g_kt,
+                    m_cur.get("sst_c"),
+                    alerts=weather.get("alerts"),
+                )
+        except Exception:
+            pass
+
+        if synoptic is not None:
+            b = synoptic.get("bounds") or {}
+            try:
+                synoptic["buoy_pins"] = await get_ndbc_buoys_in_bounds(
+                    float(b.get("lat_min", lat_f - 12)),
+                    float(b.get("lat_max", lat_f + 12)),
+                    float(b.get("lon_min", lon_f - 18)),
+                    float(b.get("lon_max", lon_f + 18)),
+                    limit=20,
+                    client=client,
+                )
+            except Exception:
+                synoptic["buoy_pins"] = []
+            synoptic["hf_rx_pins"] = get_rx_map_pins()
+
+    wx_bundle = build_wx_bundle(weather, space_wx, synoptic, marine=marine)
     bulletins = generate_wx_bulletins(weather, space_wx)
 
     rss_mb = round(PROC.memory_info().rss / (1024 * 1024), 1)
@@ -237,8 +387,12 @@ async def dashboard(
         "weather": weather,
         "space_weather": space_wx,
         "synoptic": synoptic,
+        "marine": marine,
         "wx_bundle": wx_bundle,
         "bulletins": bulletins,
+        "hf_rx_meta": None,
+        "hf_rx_packets": list_rx_packets(),
+        "offline_readiness": get_offline_readiness(),
         "system": {
             "cpu_pct": cpu_pct,
             "mem_mb": rss_mb,
@@ -261,7 +415,7 @@ async def synoptic_viewport(
 ) -> dict[str, Any]:
     """Slice global GFS 0.25° / CONUS HRRR 3km (at forecast hour fhr) or Open-Meteo grid for the current map viewport."""
     async with _use_http_client(request) as client:
-        return await get_synoptic_viewport(
+        out = await get_synoptic_viewport(
             lat_min=lat_min,
             lat_max=lat_max,
             lon_min=lon_min,
@@ -272,6 +426,14 @@ async def synoptic_viewport(
             qth_lon=qth_lon,
             client=client,
         )
+        try:
+            out["buoy_pins"] = await get_ndbc_buoys_in_bounds(
+                lat_min, lat_max, lon_min, lon_max, limit=24, client=client
+            )
+        except Exception:
+            out["buoy_pins"] = []
+        out["hf_rx_pins"] = get_rx_map_pins()
+        return out
 
 
 @app.get("/api/locations/search")
@@ -442,6 +604,237 @@ async def pws_clear() -> dict[str, Any]:
     cfg.setdefault("pws", {})["enabled"] = False
     save_config(cfg)
     return {"status": "ok", "config": cfg}
+
+
+# ---------------------------------------------------------------------------
+# Off-Grid HF Received Weather Store (wx_grid_v2 -> Weather Station)
+# ---------------------------------------------------------------------------
+@app.get("/api/hf-rx")
+async def hf_rx_list() -> dict[str, Any]:
+    return {"packets": list_rx_packets(), "pins": get_rx_map_pins()}
+
+
+@app.post("/api/wx-bundle/ingest")
+async def wx_bundle_ingest(body: WxBundleIngestRequest) -> dict[str, Any]:
+    """Decode, CRC-32 verify, persist an incoming `wx_grid_v2` HF packet, and build its off-grid dashboard."""
+    try:
+        res = ingest_wx_packet(
+            wire_b64=body.wire_b64,
+            from_callsign=body.from_callsign,
+            freq_hz=body.freq_hz,
+            mode=body.mode,
+            snr_db=body.snr_db,
+            station_name=body.station_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    dash = build_dashboard_from_rx_packet(res["packet"])
+    if dash.get("synoptic") is not None:
+        dash["synoptic"]["hf_rx_pins"] = get_rx_map_pins()
+    dash["hf_rx_packets"] = list_rx_packets()
+    dash["offline_readiness"] = get_offline_readiness()
+    return {"packet": res["packet"], "decoded": res["decoded"], "dashboard": dash}
+
+
+@app.get("/api/hf-rx/{packet_id}/dashboard")
+async def hf_rx_packet_dashboard(packet_id: str) -> dict[str, Any]:
+    pkt = get_rx_packet(packet_id)
+    if pkt is None:
+        raise HTTPException(status_code=404, detail="HF-RX packet not found")
+    dash = build_dashboard_from_rx_packet(pkt)
+    if dash.get("synoptic") is not None:
+        dash["synoptic"]["hf_rx_pins"] = get_rx_map_pins()
+    dash["hf_rx_packets"] = list_rx_packets()
+    dash["offline_readiness"] = get_offline_readiness()
+    return dash
+
+
+@app.delete("/api/hf-rx/{packet_id}")
+async def hf_rx_delete(packet_id: str) -> dict[str, Any]:
+    delete_rx_packet(packet_id)
+    return {"packets": list_rx_packets(), "pins": get_rx_map_pins()}
+
+
+@app.post("/api/hf-rx/simulate-peer")
+async def hf_rx_simulate_peer(request: Request, body: SimulatePeerRequest) -> dict[str, Any]:
+    """Generate a real local-GFS `wx_grid_v2` broadcast from a remote HF station and ingest it."""
+    preset = _SIM_PEER_PRESETS.get(body.preset.lower(), _SIM_PEER_PRESETS["boston"])
+    lat = body.lat if body.lat is not None else float(preset["lat"])
+    lon = body.lon if body.lon is not None else float(preset["lon"])
+    call = (body.from_callsign or preset["call"]).strip().upper()
+    name = (body.station_name or preset["name"]).strip()
+    async with _use_http_client(request) as client:
+        grib = await fulfill_grib_request(
+            lat_min=max(-80.0, lat - 8.0),
+            lat_max=min(80.0, lat + 8.0),
+            lon_min=lon - 12.0,
+            lon_max=lon + 12.0,
+            fhr=body.fhr,
+            from_callsign=call,
+            station_name=name,
+            client=client,
+        )
+    v2 = grib.get("v2_binary") or {}
+    wire_b64 = v2.get("wire_b64")
+    if not wire_b64:
+        raise HTTPException(status_code=503, detail="Unable to encode GFS packet for remote station")
+    res = ingest_wx_packet(
+        wire_b64=wire_b64,
+        from_callsign=call,
+        freq_hz=7074000,
+        mode="FIREBALL MCS 6",
+        snr_db=11.8,
+        station_name=name,
+    )
+    dash = build_dashboard_from_rx_packet(res["packet"])
+    if dash.get("synoptic") is not None:
+        dash["synoptic"]["hf_rx_pins"] = get_rx_map_pins()
+    dash["hf_rx_packets"] = list_rx_packets()
+    dash["offline_readiness"] = get_offline_readiness()
+    return {"packet": res["packet"], "decoded": res["decoded"], "dashboard": dash}
+
+
+# ---------------------------------------------------------------------------
+# Winlink / Saildocs HF Weather Catalog & GRIB Responder
+# ---------------------------------------------------------------------------
+@app.get("/api/winlink/catalog")
+async def winlink_catalog() -> dict[str, Any]:
+    return {"products": list_winlink_catalog()}
+
+
+@app.get("/api/winlink/product/{product_id}")
+async def winlink_product(
+    request: Request,
+    product_id: str,
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    async with _use_http_client(request) as client:
+        res = await fetch_winlink_product(product_id, client=client, force_refresh=refresh)
+    if not res.get("ok") and "Unknown" in str(res.get("error", "")):
+        raise HTTPException(status_code=404, detail=res.get("error"))
+    return res
+
+
+@app.post("/api/winlink/saildocs-estimate")
+async def winlink_saildocs_estimate(body: SaildocsQueryRequest) -> dict[str, Any]:
+    return build_saildocs_query(
+        lat_min=body.lat_min,
+        lat_max=body.lat_max,
+        lon_min=body.lon_min,
+        lon_max=body.lon_max,
+        res_deg=body.res_deg,
+        hours=tuple(body.hours),
+        fields=tuple(body.fields),
+    )
+
+
+@app.post("/api/winlink/grib-request")
+async def winlink_grib_request(request: Request, body: SaildocsQueryRequest) -> dict[str, Any]:
+    async with _use_http_client(request) as client:
+        res = await fulfill_grib_request(
+            lat_min=body.lat_min,
+            lat_max=body.lat_max,
+            lon_min=body.lon_min,
+            lon_max=body.lon_max,
+            fhr=body.fhr,
+            from_callsign=body.from_callsign,
+            station_name=body.station_name,
+            client=client,
+        )
+    if body.ingest and res.get("v2_binary", {}).get("wire_b64"):
+        ing = ingest_wx_packet(
+            wire_b64=res["v2_binary"]["wire_b64"],
+            from_callsign=body.from_callsign,
+            freq_hz=7074000,
+            mode="SAILDOCS / WX_V2",
+            snr_db=12.4,
+            station_name=body.station_name or f"Box {body.lat_min:.0f}..{body.lat_max:.0f}",
+        )
+        dash = build_dashboard_from_rx_packet(ing["packet"])
+        if dash.get("synoptic") is not None:
+            dash["synoptic"]["hf_rx_pins"] = get_rx_map_pins()
+        dash["hf_rx_packets"] = list_rx_packets()
+        dash["offline_readiness"] = get_offline_readiness()
+        res["packet"] = ing["packet"]
+        res["dashboard"] = dash
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Marine, Offshore Buoys & Time-Aware Passage Routing
+# ---------------------------------------------------------------------------
+@app.get("/api/marine")
+async def marine_point(
+    request: Request,
+    lat: float = Query(..., ge=-85.0, le=85.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
+) -> dict[str, Any]:
+    async with _use_http_client(request) as client:
+        return await get_marine_conditions(lat, lon, client=client)
+
+
+@app.get("/api/marine/buoys")
+async def marine_buoys(
+    request: Request,
+    lat_min: float = Query(..., ge=-85.0, le=85.0),
+    lat_max: float = Query(..., ge=-85.0, le=85.0),
+    lon_min: float = Query(..., ge=-360.0, le=360.0),
+    lon_max: float = Query(..., ge=-360.0, le=360.0),
+) -> dict[str, Any]:
+    async with _use_http_client(request) as client:
+        buoys = await get_ndbc_buoys_in_bounds(lat_min, lat_max, lon_min, lon_max, limit=30, client=client)
+    return {"buoys": buoys}
+
+
+@app.get("/api/route/presets")
+async def route_presets() -> dict[str, Any]:
+    return {"presets": ROUTE_PRESETS}
+
+
+@app.post("/api/route/weather")
+async def route_weather(request: Request, body: RouteWeatherRequest) -> dict[str, Any]:
+    waypoints = [{"name": wp.name or f"WP{i + 1}", "lat": wp.lat, "lon": wp.lon} for i, wp in enumerate(body.waypoints)]
+    async with _use_http_client(request) as client:
+        try:
+            return await compute_route_weather(
+                waypoints=waypoints,
+                speed_kt=body.speed_kt,
+                departure_utc=body.departure_utc,
+                client=client,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Offline Vector Coastlines, Graticule & Off-Grid Pre-Stage Cache Manager
+# ---------------------------------------------------------------------------
+@app.get("/api/geo/coastlines")
+async def geo_coastlines() -> dict[str, Any]:
+    return get_offline_coastlines_geojson()
+
+
+@app.get("/api/geo/graticule")
+async def geo_graticule(step: int = Query(default=15, ge=5, le=45)) -> dict[str, Any]:
+    return get_graticule_geojson(step_deg=step)
+
+
+@app.get("/api/offline/readiness")
+async def offline_readiness() -> dict[str, Any]:
+    return get_offline_readiness()
+
+
+@app.post("/api/offline/prestage")
+async def offline_prestage(request: Request, body: PrestageRequest | None = None) -> dict[str, Any]:
+    cfg = load_config()
+    loc = get_active_location(cfg)
+    lat = body.lat if (body and body.lat is not None) else float(loc["lat"])
+    lon = body.lon if (body and body.lon is not None) else float(loc["lon"])
+    fhrs = tuple(body.fhrs) if (body and body.fhrs) else (0, 6, 12, 18, 24, 36, 48, 72)
+    async with _use_http_client(request) as client:
+        return await prestage_for_offgrid(lat=lat, lon=lon, fhrs=fhrs, client=client)
 
 
 # Serve production React build when present
