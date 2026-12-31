@@ -101,9 +101,12 @@ def test_packet_validation_and_offline_invocation(monkeypatch):
         assert args[1:6] == ["-I", "-B", "-m", "hf_ai_modem.cli", "loopback"]
         assert opts["timeout"] == 150
         assert args[args.index("--burst") + 1] == "3"
+        if "--json" in args:
+            return SimpleNamespace(returncode=2, stderr=b"error: unrecognized arguments: --json")
         files.append(Path(args[-1]))
         assert files[-1].read_bytes() == raw
-        return SimpleNamespace(returncode=0, stdout=PASS.replace("190 B", f"{len(raw)} B").encode())
+        sample = PASS.replace("190 B", f"{len(raw)} B").replace("146.0", f"{8*len(raw)/10.41:.1f}")
+        return SimpleNamespace(returncode=0, stdout=sample.encode())
     monkeypatch.setattr(fb.subprocess, "run", runner)
     api = client()
     endpoint = "/api/fireball/loopback"
@@ -113,4 +116,85 @@ def test_packet_validation_and_offline_invocation(monkeypatch):
     assert api.post(endpoint, json={"wire_b64":payload, "burst": 6}).status_code == 422
     assert not files
     assert api.post(endpoint, json={"wire_b64":payload, "burst":3}).json()["burst"] == 3
+    assert api.post(endpoint, json={"wire_b64":payload, "burst":3, "fast_control":True}).status_code == 422
     assert len(files) == 1 and not files[0].exists()
+
+
+def report(size):
+    return {"pass": True, "channel": "awgn", "snr_db": 20.0, "bw_hz": 2400,
+            "burst": 2, "use_l4": False, "fast_control": True, "app_bytes": size, "wire_bytes": size,
+            "seconds": 6.25, "mcs": [9], "bursts": 1, "controls": 2, "raw_bps": size*8/6.25,
+            "effective_bps": size*8/6.25, "data_s": 2, "control_s": 2.6, "turnaround_s": 1.65,
+            "fast_controls": 4, "rx_controls": 3}
+
+
+def test_json_invocation_for_fast_raw_trial(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    monkeypatch.setenv("HF_FIREBALL_PYTHON", sys.executable)
+    wire = encode_wx_grid_v2({}, {})["wire_b64"]
+    raw = base64.b64decode(wire)
+    calls = []
+
+    def runner(args, **opts):
+        assert args[5] == "loopback"
+        assert "--json" in args and "--no-l4" in args and "--fast-control" in args
+        assert Path(args[-1]).read_bytes() == raw
+        calls.append(args)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(report(len(raw))).encode())
+
+    monkeypatch.setattr(fb.subprocess, "run", runner)
+    api = client()
+    params = dict(wire_b64=wire, snr_db=20, burst=2, fast_control=True, use_l4=False)
+    for bad in ({"fast_control":"yes"}, {"use_l4":1}, {"device":"live"}):
+        assert api.post("/api/fireball/loopback", json={**params, **bad}).status_code == 422
+    data = api.post("/api/fireball/loopback", json=params).json()
+    assert len(calls) == 1
+    assert data["fast_controls"] == 4 and data["data_s"] == 2
+    assert data["fast_control"] is True and data["requested_l4"] is False
+    assert "wire_b64" not in data
+
+
+def test_timing_report_rejects_mismatched_settings_and_counters():
+    trial = fb.Trial(wire_b64="A"*32, snr_db=20, burst=2, fast_control=True, use_l4=False)
+    for bad in ({"pass": False}, {"channel":"good"}, {"snr_db":10}, {"bw_hz":2700}, {"burst":1},
+                {"app_bytes":941}, {"wire_bytes":940}, {"fast_control":False}, {"use_l4":True},
+                {"fast_controls":6}, {"data_s":3}, {"raw_bps":999}, {"turnaround_s":float("nan")},
+                {"effective_bps":float("inf")}, {"mcs":[True]}):
+        with pytest.raises(ValueError):
+            fb.parse_json_trial(json.dumps({**report(938), **bad}), 938, trial)
+    # A successful negotiation may retain the slow format.
+    data = fb.parse_json_trial(json.dumps({**report(938), "fast_controls":0}), 938, trial)
+    assert data["fast_controls"] == 0
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_fixed_mcs_only_at_twenty_dB_and_verified_on_both_clis(monkeypatch, legacy):
+    import sys
+    from types import SimpleNamespace
+    monkeypatch.setenv("HF_FIREBALL_PYTHON", sys.executable)
+    wire = encode_wx_grid_v2({}, {})["wire_b64"]
+    size = len(base64.b64decode(wire))
+    endpoint = "/api/fireball/loopback"
+    params = dict(wire_b64=wire, snr_db=20, burst=2, fixed_mcs=10)
+    mcs = 10
+
+    def runner(args, **opts):
+        assert args[args.index("--fixed-mcs") + 1] == "10"
+        if legacy:
+            if "--json" in args:
+                return SimpleNamespace(returncode=2, stderr=b"error: unrecognized arguments: --json")
+            text = PASS.replace("190 B", f"{size} B").replace("146.0", f"{8*size/10.41:.1f}")
+            text = text.replace("+10.0", "+20.0").replace("[5]", f"[{mcs}]")
+        else:
+            text = json.dumps({**report(size), "fast_control":False, "fast_controls":0, "mcs":[mcs]})
+        return SimpleNamespace(returncode=0, stdout=text.encode())
+
+    monkeypatch.setattr(fb.subprocess, "run", runner)
+    api = client()
+    for bad in ({"snr_db":15}, {"fixed_mcs":9}):
+        assert api.post(endpoint, json={**params, **bad}).status_code == 422
+    data = api.post(endpoint, json=params).json()
+    assert data["fixed_mcs"] == 10 and data["mcs"] == [10]
+    mcs = 9
+    assert api.post(endpoint, json=params).status_code == 502

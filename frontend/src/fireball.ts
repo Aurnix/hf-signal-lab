@@ -20,8 +20,10 @@ export interface Trial {
   app_bytes: number;
   wire_bytes: number;
   seconds: number;
+  elapsed_s?: number;
   snr_db: number;
   burst?: number;
+  fixed_mcs?: 10 | null;
   bursts: number;
   controls: number;
   mcs: number[];
@@ -29,6 +31,16 @@ export interface Trial {
   effective_bps: number;
   crc: string;
   source: string;
+  fast_control?: boolean;
+  fast_controls?: number;
+  rx_controls?: number;
+  requested_l4?: boolean;
+  use_l4?: boolean | null;
+  data_s?: number;
+  control_s?: number;
+  turnaround_s?: number;
+  packet?: string; // Exact bytes for matching, never exported.
+  at?: string;
 }
 
 export function labelFrame(encoded: string) {
@@ -42,7 +54,8 @@ export function labelFrame(encoded: string) {
 export function toSample(t: Trial) {
   if (!Number.isSafeInteger(t.app_bytes) || t.app_bytes <= 0 || !Number.isFinite(t.seconds) || t.seconds <= 0) return null;
   return { bytes: String(t.app_bytes), elapsed: String(t.seconds), active: true,
-    source: (t.crc ? "WX2 loopback · " + t.crc : "Imported loopback · " + t.source) + " · " + t.snr_db + " dB" + (t.burst ? " · burst " + t.burst : "") };
+    source: (t.crc ? "WX2 loopback · " + t.crc : "Imported loopback · " + t.source) + " · " + t.snr_db + " dB" +
+      (t.burst ? " · burst " + t.burst + " · " + controlLabel(t) + " · " + codecLabel(t) + " · " + mcsLabel(t) : "") };
 }
 
 export async function fireballRequest<T>(action: "status" | "loopback", body: object, signal: AbortSignal): Promise<T> {
@@ -89,6 +102,10 @@ export function importTrial(text: string): Trial {
 // 19 x 50 ms blocks per subframe. A partial retry can use fewer slots,
 // so only show the estimate for a matching, single-round timeline.
 export function burstTiming(t: Trial) {
+  if (t.data_s != null && t.control_s != null && t.turnaround_s != null) {
+    return {data: t.data_s, controls: t.control_s, turns: t.turnaround_s};
+  }
+  if (t.fast_control) return null;
   if (!t.crc || !t.burst || t.burst < 1 || t.burst > 5 || t.bursts < 1 ||
       t.controls !== 2 || t.mcs.some(m => m < 2 || m > 10) || t.mcs.length !== t.bursts) return null;
   const data = t.bursts * (13/120 + .95 * t.burst);
@@ -96,4 +113,51 @@ export function burstTiming(t: Trial) {
   const turns = (2 + t.bursts) * .55;
   if (Math.abs(data + controls + turns - t.seconds) > .011) return null;
   return {data, controls, turns};
+}
+
+export function controlLabel(t: Trial) {
+  if (!t.fast_control) return "Standard";
+  return t.fast_controls ? "Fast" : "Fallback";
+}
+
+export function mcsLabel(t: Trial) {
+  return t.fixed_mcs === 10 ? "Fixed MCS 10" : "Adaptive";
+}
+
+export function codecLabel(t: Trial) {
+  if (t.use_l4 == null) return "L4 unconfirmed";
+  return t.use_l4 ? "L4" : t.requested_l4 ? "Raw fallback" : "Raw";
+}
+
+// Approximate v0.2 payload room at MCS 4/5/7/9, after CRC and data header.
+// Use conservative starting modes. Adaptation, retries and L4 can change the fit.
+export function suggestedBurst(bytes: number, snr: number, l4: boolean, fast: boolean, fixedMcs: 10 | null = null) {
+  const slot = snr === 20 && fixedMcs === 10 ? 987 : snr >= 20 ? 851 : snr >= 15 ? 532 : snr >= 10 ? 319 : 229;
+  const slots = Math.ceil((bytes + (l4 ? 6 : 0)) / slot);
+  const cost = (n: number) => Math.ceil(slots/n) * (13/120 + .95*n + (fast ? .30 : 1.645) + .55);
+  return [1,2,3,4,5].reduce((best, n) => cost(n) < cost(best) ? n : best, 1);
+}
+
+export function sameFrame(a: Trial, b: Trial) {
+  return !!a.packet && a.packet === b.packet && a.snr_db === b.snr_db;
+}
+
+export function standardFor(fast: Trial, runs: Trial[]) {
+  if (!fast.fast_control || !fast.fast_controls) return undefined;
+  return runs.find(t => sameFrame(fast,t) && !t.fast_control && t.burst === fast.burst &&
+    t.fixed_mcs === fast.fixed_mcs &&
+    t.data_s != null && t.use_l4 === fast.use_l4 && t.wire_bytes === fast.wire_bytes);
+}
+
+export function trialsCsv(runs: Trial[]) {
+  const heading = "utc,crc32,snr_db,burst,control_requested,fast_controls,codec,app_bytes,wire_bytes,session_s,session_app_bps,session_wire_bps,timing_source,data_s,control_s,turnaround_s,data_only_wire_bps,tx_data_bursts,tx_controls,rx_controls,local_elapsed_s,mcs_path,mcs_setting";
+  // Only fixed labels and validated numeric/hex fields. Omit packet contents and filenames.
+  return [heading, ...runs.filter(t => t.packet).map(t => {
+    const timing = burstTiming(t);
+    return [t.at, t.crc, t.snr_db, t.burst, t.fast_control ? "fast" : "standard", t.fast_controls,
+      codecLabel(t), t.app_bytes, t.wire_bytes, t.seconds, t.effective_bps, t.raw_bps,
+      t.data_s != null ? "modem" : timing ? "estimated" : "unknown",
+      timing?.data, timing?.controls, timing?.turns, timing ? 8*t.wire_bytes/timing.data : undefined,
+      t.bursts, t.controls, t.rx_controls, t.elapsed_s?.toFixed(3), t.mcs.join(" "), mcsLabel(t)].join(",");
+  })].join("\r\n") + "\r\n";
 }

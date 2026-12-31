@@ -30,7 +30,11 @@ For the native WebView2 window run `.\launch.bat`. For a local server use `.\lau
 
 ## Fireball session timing
 
-Select one to five subframes per burst in Comms or Dispatch. Reuse a packet CRC and SNR for comparable runs. A longer burst reduces acknowledgement traffic but padding can cost more on short messages. Skywave shows a timing estimate only when the Fireball v0.2 2.4 kHz burst counts and session duration match the expected exchange. Rates use the entire simulated session. A planner sample recomputed from rounded seconds may differ by a fraction of a bit per second. No rate is inferred from live TNC counters.
+Open **Dispatch → Fireball** to pin a WX2 packet and test it on a simulated 2.4 kHz channel. **Auto** estimates a burst size from the packet length and SNR. A longer burst reduces acknowledgement traffic but padding can cost more on short messages. Choose **Raw bytes** for previously compressed files. At +20 dB you can try **Fixed MCS 10** to compare against Fireball’s physical-layer benchmark. Adaptive remains the default.
+
+**Compare controls** runs Standard and Fast on the same pinned bytes with the same settings. Fast requires a Fireball build that supports `loopback --fast-control --json`. Stock v0.2 supports the Standard run and may show an estimated breakdown when the older timing model matches. For setup see [CODEX_HANDOFF.md](CODEX_HANDOFF.md). The trial history exports the last 20 local passes as CSV without packet contents.
+
+The data-only rate counts wire bits over data bursts, including padding and retries. The planner uses application bits over the entire simulated session, including setup, replies, disconnect and turnaround. Live TNC counters never set the planner rate.
 
 ## Highlights
 

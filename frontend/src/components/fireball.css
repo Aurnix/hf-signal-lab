@@ -1,5 +1,5 @@
 dialog.fb-panel {
-  width: min(630px,96vw); max-height: 92dvh; font-size: 13px;
+  width: min(785px,96vw); max-height: 92dvh; font-size: 13px;
   text-transform: none; white-space: normal; letter-spacing: normal; line-height: 1.45; font-weight: 400;
 }
 .fb-panel header { gap: 8px; }
@@ -27,4 +27,30 @@ dialog.fb-panel {
 .fb-result .chrome-btn { margin-right: 7px; }
 
 .fb-timing { display:flex; gap:2px; height:8px; border-radius:4px; overflow:hidden; margin-top:12px; }
-.fb-comparison { padding:10px; margin-top:10px; border-radius:5px; background:var(--bg); font:12px/1.6 var(--font-mono); }
+
+
+.fb-panel .fb-options { display:grid; grid-template-columns:1fr 1.45fr 1.35fr 1.2fr; gap:10px; margin:12px 0; }
+.fb-panel .fb-mcs { display:flex; align-items:center; gap:12px; margin-block:8px; flex-wrap:wrap; }
+.fb-panel .fb-mcs p { flex:1 1 240px; margin:0; }
+.fb-options label, .fb-mcs label { display:grid; min-width:0; gap:4px; color:var(--text-soft); font-size:11px; }
+.fb-options .chrome-select { min-width:0; width:100%; font-size:12px; }
+.fb-panel .fb-source { border-block:1px solid var(--border); padding-block:8px; }
+.fb-source span { margin-right:auto; }
+.fb-panel :is(.fb-buttons,.fb-breakdown) { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-start; }
+.fb-panel .fb-buttons .btn-primary { color:var(--bg); background:var(--accent); padding-inline:16px; border-radius:5px; }
+.fb-panel :is(button,select):disabled { opacity:.5; cursor:default; }
+.fb-panel .fb-breakdown { margin-top:6px; color:var(--text-soft); font-size:12px; gap:6px 14px; }
+.fb-breakdown span:last-child { margin-left:auto; }
+.fb-panel .fb-delta { color:var(--text-value); background:var(--sel-bg); padding:7px; border-left:2px solid var(--accent); }
+.fb-panel .fb-note { color:var(--warn); }
+.fb-panel details { padding:9px; margin-top:8px; border:1px solid var(--border); border-radius:6px; }
+.fb-panel details summary { color:var(--accent); font-weight:600; cursor:pointer; }
+.fb-table { max-height:200px; overflow:auto; margin-top:8px; }
+.fb-table table { border-collapse:collapse; white-space:nowrap; width:100%; font:11px var(--font-mono); }
+.fb-table :is(th,td) { padding:4px; border-bottom:1px solid var(--border); text-align:left; }
+.fb-table th { position:sticky; top:0; background:var(--panel); }
+.fb-table tr[data-selected=true] { background:var(--sel-bg); }
+@media(max-width:680px) {
+  .fb-panel .fb-options { grid-template-columns:1fr 1fr; }
+  .fb-panel header { flex-wrap:wrap; }
+}

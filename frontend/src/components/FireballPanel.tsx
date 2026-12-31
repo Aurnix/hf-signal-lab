@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Activity, X } from "lucide-react";
-import { burstTiming, fireballRequest, importTrial, labelFrame, toSample, type ModemStatus, type Trial } from "../fireball";
+import { Activity, Download, Pin, X } from "lucide-react";
+import { burstTiming, codecLabel, controlLabel, fireballRequest, importTrial, labelFrame, mcsLabel, standardFor,
+  suggestedBurst, toSample, trialsCsv, type ModemStatus, type Trial } from "../fireball";
 import { useWorkspaceState } from "../workspace";
 import { showTopic } from "../manual";
 import "./fireball.css";
@@ -33,6 +34,59 @@ function Status({ data }: { data: ModemStatus }) {
   </>;
 }
 
+const rate = (n: number) => n.toLocaleString(undefined, {maximumFractionDigits: 1}) + " bps";
+const secs = (n: number) => (Math.round(n*100) / 100).toFixed(2) + " s";
+
+function exportRuns(trials: Trial[]) {
+  const blob = new Blob([trialsCsv(trials)], {type: "text/csv;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "skywave-fireball-trials.csv";
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function Result({ trial: t, trials }: {trial: Trial; trials: Trial[]}) {
+  const timing = burstTiming(t);
+  const baseline = standardFor(t, trials);
+  const saved = baseline ? baseline.seconds - t.seconds : 0;
+  return <>
+    <strong>{t.crc ? t.source + " · " + t.crc + " · " + controlLabel(t) + " · " + codecLabel(t)
+      : "Imported CLI report · No file ID · " + t.source} · {t.snr_db} dB{t.burst && " · burst " + t.burst + " · " + mcsLabel(t)}</strong>
+    <dl>
+      <div><dt>App → wire</dt><dd>{t.app_bytes} → {t.wire_bytes} B</dd></div>
+      <div><dt>Session air</dt><dd>{secs(t.seconds)}</dd></div>
+      <div><dt>Session · app</dt><dd>{rate(t.effective_bps)}</dd></div>
+      <div><dt>Data only · wire</dt><dd>{timing ? (t.data_s == null ? "≈ " : "") + rate(t.wire_bytes * 8 / timing.data) : "—"}</dd></div>
+    </dl>
+    {baseline && <p className="fb-delta">
+      Standard → fast · {secs(baseline.seconds)} → {secs(t.seconds)} · {secs(Math.abs(saved))} {saved >= 0 ? "saved" : "longer"}
+      {" · "}{saved >= 0 ? "+" : ""}{(100 * (baseline.seconds / t.seconds - 1)).toFixed(1)}% session rate
+    </p>}
+    {timing && <>
+      <div className="fb-timing" aria-hidden="true">
+        <span style={{flex: timing.data, background:"var(--accent)"}} />
+        <span style={{flex: timing.controls, background:"var(--warn)"}} />
+        <span style={{flex: timing.turns, background:"var(--text-soft)"}} />
+      </div>
+      <div className="fb-breakdown">
+        <b style={{color:"var(--accent)"}}>Data {secs(timing.data)}</b>
+        <b style={{color:"var(--warn)"}}>Control {secs(timing.controls)}</b>
+        <span>Turns {secs(timing.turns)}</span>
+        <span>{t.data_s == null ? "Estimated · " : ""}{Math.round((timing.controls + timing.turns) / t.seconds * 100)}% overhead</span>
+      </div>
+    </>}
+    <p>Session wire {rate(t.raw_bps)} · MCS {t.mcs.join(" → ")} · {t.bursts} data {t.bursts === 1 ? "burst" : "bursts"} · {t.controls} TX controls
+      {t.rx_controls != null && " · " + t.rx_controls + " RX controls · " + t.fast_controls + " fast in total"}</p>
+    {t.fast_control && !t.fast_controls && <p className="fb-note">Fast control requested. The modem used only standard control frames.</p>}
+    {t.requested_l4 && !t.use_l4 && <p className="fb-note">{t.use_l4 === false
+      ? "L4 unavailable. Fireball used raw bytes." : "The older CLI cannot confirm whether L4 weights were loaded."}</p>}
+    {t.elapsed_s != null && <p>Local run {secs(t.elapsed_s)} including modem startup, coding and simulation. The planner uses simulated airtime.</p>}
+    <p>Data-only rate includes padding and retries. Session rate includes connection and disconnect.</p>
+  </>;
+}
+
 export function FireballPanel({ frame, source, apply, hasSample }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
@@ -41,23 +95,26 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
   const [statusError, setStatusError] = useState("");
   const [benchError, setBenchError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [burst, setBurst] = useState(1);
+  const [burst, setBurst] = useWorkspaceState("fireball.burst", 0);
+  const [fast, setFast] = useWorkspaceState("fireball.fast", false);
+  const [l4, setL4] = useWorkspaceState("fireball.l4", false);
+  const [progress, setProgress] = useState("");
   const [trials, setTrials] = useWorkspaceState<Trial[]>("fireball.runs", []);
-  const [snr, setSnr] = useState(10);
+  const [snr, setSnr] = useWorkspaceState("fireball.snr", 10);
+  const [fixed, setFixed] = useWorkspaceState("fireball.fixed", false);
+  const fixedMcs = snr === 20 && fixed ? 10 : null;
   const [log, setLog] = useState("");
-  const [custom, setCustom] = useState("");
+  const [pinned, setPinned] = useWorkspaceState<{wire:string; source:string} | null>("fireball.packet", null);
   const [result, setResult] = useWorkspaceState<Trial | null>("fireball.trial", null);
   const statusRequest = useRef<AbortController | null>(null);
   const benchRequest = useRef<AbortController | null>(null);
   const file = useRef<HTMLInputElement>(null);
-  const chosen = custom || frame;
-  const origin = custom ? "Selected file" : source;
+  const chosen = pinned?.wire ?? frame;
+  const origin = pinned?.source ?? source;
   let info: ReturnType<typeof labelFrame> | null = null;
   try { if (chosen) info = labelFrame(chosen); } catch { /* unsupported frame */ }
   const sample = result && toSample(result);
-  const timing = result && burstTiming(result);
-  const comparisons = result?.crc ? trials.filter(t => t.crc === result.crc && t.app_bytes === result.app_bytes &&
-    t.snr_db === result.snr_db && t.burst !== result.burst) : [];
+  const auto = info ? suggestedBurst(info.bytes, snr, l4, fast, fixedMcs) : 1;
   useEffect(() => () => {
     statusRequest.current?.abort();
     benchRequest.current?.abort();
@@ -79,25 +136,34 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
     }
   }
 
-  async function run() {
-    if (!chosen || !info || busy) return;
+  async function run(compare: boolean) {
+    if (!chosen || !info || busy || reading) return;
+    const size = burst || auto;
+    setPinned({wire:chosen, source:origin});
     const request = new AbortController();
     benchRequest.current = request;
     setBusy(true);
     setResult(null);
     setBenchError("");
     try {
-      const data = await fireballRequest<Trial>("loopback", { wire_b64: chosen, snr_db: snr, burst }, request.signal);
-      if (data.app_bytes !== info.bytes || data.snr_db !== snr || !toSample(data)) throw Error("Unexpected trial response.");
-      if (data.burst !== burst) throw Error("Restart Skywave to enable burst selection.");
-      if (!request.signal.aborted) {
-        const trial = { ...data, crc: info.crc, source: origin };
+      for (const mode of compare ? [false, true] : [fast]) {
+        setProgress((compare ? mode ? "2/2 · " : "1/2 · " : "") + (mode ? "Fast" : "Standard") + " · burst " + size);
+        const started = performance.now();
+        const data = await fireballRequest<Trial>("loopback", {
+          wire_b64: chosen, snr_db: snr, burst: size, fast_control: mode, use_l4: l4, fixed_mcs: fixedMcs
+        }, request.signal);
+        if (request.signal.aborted) return;
+        if (data.app_bytes !== info.bytes || data.snr_db !== snr || !toSample(data)) throw Error("Unexpected trial response.");
+        if (data.burst !== size || data.fast_control !== mode || data.requested_l4 !== l4 || data.fixed_mcs !== fixedMcs)
+          throw Error("Trial options do not match. Restart the updated Skywave backend.");
+        const trial = { ...data, elapsed_s: (performance.now() - started) / 1000,
+          crc: info.crc, source: origin, packet: chosen, at:new Date().toISOString() };
         setResult(trial);
-        setTrials(old => [trial, ...old.filter(t => t.crc !== trial.crc || t.snr_db !== snr || t.burst !== burst)].slice(0, 20));
+        setTrials(old => [trial, ...old].slice(0, 20));
       }
     } catch (e) {
       if (!request.signal.aborted) setBenchError((e as Error).message);
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setProgress(""); }
   }
 
   async function load(input: HTMLInputElement) {
@@ -109,12 +175,11 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
       if (f.size > 4096) throw Error("Select a WX2 file up to 4 KiB.");
       const encoded = btoa(String.fromCharCode(...new Uint8Array(await f.arrayBuffer())));
       labelFrame(encoded);
-      setCustom(encoded);
+      setPinned({wire:encoded, source:"Selected file"});
+      setResult(null);
     } catch (e) {
-      setCustom("");
-      input.value = "";
       setBenchError((e as Error).message);
-    } finally { setBusy(false); }
+    } finally { input.value = ""; setBusy(false); }
   }
 
   return <>
@@ -123,42 +188,81 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
       <Activity size={13}/> Fireball{busy ? "…" : ""}
     </button>
     <dialog className="display-dialog fb-panel" aria-labelledby={title} ref={dialog} data-help="fireball">
-      <header><h2 id={title}>Fireball · v0.2</h2>
+      <header><h2 id={title}>Fireball · Loopback lab</h2>
         <button className="chrome-btn" onClick={() => showTopic("fireball")}>Setup &amp; help</button>
         <button className="chrome-btn" aria-label="Close Fireball" onClick={() => dialog.current?.close()}><X size={15}/></button>
       </header>
       <section>
-        <div className="fb-line"><h3>Local TNC · Read only</h3>
-          <button className="chrome-btn" disabled={reading} onClick={read}>{reading ? "Reading…" : "Read status"}</button>
-        </div>
-        <p>One STATUS snapshot from 127.0.0.1:8300. No data port, connection request or radio control.</p>
-        {statusError && <p role="alert">{statusError}</p>}
-        {status && <Status data={status}/>}
-      </section>
-      <section>
-        <div className="fb-line"><h3>WX2 loopback</h3><strong>Simulated channel · No RF</strong></div>
-        <p>Two Fireball stations exchange this packet in memory. The local modem package runs the codec and checks every received byte. No daemon required.</p>
-        <div className="fb-line">
-          <strong>{info ? origin + " · " + info.bytes + " B · CRC " + info.crc : "Open a saved WX2 packet or choose a binary file"}</strong>
-          <button type="button" className="chrome-btn" disabled={busy} onClick={() => file.current?.click()}>Choose WX2</button>
+        <div className="fb-line"><h3>WX2 · 2.4 kHz AWGN</h3><strong>Simulated channel · No RF</strong></div>
+        <div className="fb-line fb-source">
+          <span>{pinned && <Pin size={13}/>} {info ? (pinned ? "Pinned · " : "") + origin + " · " + info.bytes + " B · CRC " + info.crc
+            : "Open a saved packet or choose a WX2 file"}</span>
           <input type="file" hidden ref={file} accept=".wx2,.wx2z,.bin" onChange={e => void load(e.currentTarget)} />
-          {custom && <button type="button" className="chrome-btn" disabled={busy} onClick={() => {
-            setCustom(""); setBenchError(""); if (file.current) file.current.value = "";
-          }}>Remove file</button>}
+          <button type="button" className="chrome-btn" disabled={busy} onClick={() => file.current?.click()}>Choose WX2</button>
+          {pinned && <button type="button" className="chrome-btn" disabled={busy} onClick={() => {
+            setPinned(null); setBenchError(""); setResult(null);
+          }}>{frame ? "Use latest" : "Release packet"}</button>}
         </div>
-        <div className="fb-line">
-          <label>AWGN · SNR <select className="chrome-select" value={snr} disabled={busy} onChange={e => setSnr(Number(e.target.value))}>
+        {pinned && frame !== pinned.wire && <p className="fb-note">This trial uses the pinned bytes. Changes to the dashboard or selection stay separate.</p>}
+        <div className="fb-options">
+          <label>SNR<select className="chrome-select" value={snr} disabled={busy}
+            onChange={e => { setSnr(Number(e.target.value)); setFixed(false); }}>
             {[5,10,15,20].map(v => <option key={v} value={v}>+{v} dB</option>)}
           </select></label>
-          <label>Subframes per burst <select className="chrome-select" value={burst} disabled={busy}
+          <label>Subframes per burst<select className="chrome-select" value={burst} disabled={busy}
             onChange={e => setBurst(Number(e.target.value))}>
+            <option value={0}>Auto{info ? " · " + auto : ""}</option>
             {[1,2,3,4,5].map(n => <option key={n} value={n}>{n}</option>)}
           </select></label>
-          <button type="button" className="btn-primary" disabled={!info || busy || reading} onClick={run}>{busy ? "Working…" : "Run loopback"}</button>
+          <label>Codec<select className="chrome-select" value={l4 ? "l4" : "raw"} disabled={busy}
+            onChange={e => setL4(e.target.value === "l4")}>
+            <option value="l4">L4 if installed</option><option value="raw">Raw bytes</option>
+          </select></label>
+          <label>Control frames<select className="chrome-select" value={fast ? "fast" : "standard"} disabled={busy}
+            onChange={e => setFast(e.target.value === "fast")}>
+            <option value="standard">Standard</option><option value="fast">Fast</option>
+          </select></label>
         </div>
-        <p>2.4 kHz · Longer bursts need fewer acknowledgements, but unused slots take airtime. Try another burst size on the same packet to compare.</p>
-        {busy && <p role="status">Keep this workspace open. Trials can take up to 150 seconds.</p>}
+        {snr === 20 && <div className="fb-mcs">
+          <label>Modulation<select className="chrome-select" value={fixed ? "fixed" : "adaptive"} disabled={busy}
+            onChange={e => setFixed(e.target.value === "fixed")}>
+            <option value="adaptive">Adaptive</option><option value="fixed">Fixed MCS 10</option>
+          </select></label>
+          <p>Fireball’s 7.21 kbps benchmark uses fixed MCS 10 with 991 B per full subframe. Framing leaves 987 B for wire data. Session time also includes setup, ACKs and disconnect.</p>
+        </div>}
+        {burst === 0 && <p>Auto estimates a burst size from bytes and SNR. Padding uses airtime. Retries and rate adaptation can change the best choice.</p>}
+        <div className="fb-line fb-buttons">
+          <button type="button" className="btn-primary" disabled={!info || busy || reading} onClick={() => void run(false)}>Run loopback</button>
+          <button type="button" className="chrome-btn" disabled={!info || busy || reading} onClick={() => void run(true)}>Compare controls</button>
+        </div>
+        <p>WX2 is already compressed. Raw skips a second compression pass. Compare checks the same packet with Standard then Fast. Fast requires the updated CLI.</p>
+        {busy && <p role="status">{progress} · Keep this workspace open. Allow up to 150 seconds per trial.</p>}
         {benchError && <p role="alert">{benchError}</p>}
+        {result && sample && <div className="fb-result" role="status">
+          <Result trial={result} trials={trials} />
+          {result.packet && result.packet !== chosen && <p className="fb-note">This result is for a different packet.</p>}
+          {apply ? <button className="chrome-btn" disabled={busy} onClick={() => { apply(sample); dialog.current?.close(); }}>
+            {hasSample ? "Replace planner sample" : "Use trial in planner"}</button> :
+            <p>Use Dispatch → Fireball to apply this sample to your airtime plan.</p>}
+          <button type="button" className="chrome-btn" disabled={busy} onClick={() => setResult(null)}>Dismiss result</button>
+        </div>}
+      </section>
+      {trials.length > 0 && <details className="fb-history">
+        <summary>Trial history · {trials.length} this session</summary>
+        <div className="fb-line">
+          <span>Last 20 local passes · Select a result to inspect it</span>
+          <button className="chrome-btn" onClick={() => exportRuns(trials)}><Download size={13}/> Export CSV</button>
+        </div>
+        <div className="fb-table">
+          <table><thead><tr><th>CRC</th><th>SNR</th><th>Burst</th><th>Mode</th><th>Codec</th><th>Control</th><th>Air</th><th>App rate</th></tr></thead>
+            <tbody>{trials.map(t => <tr key={t.at} data-selected={result === t}>
+              <td><button disabled={busy} className="chrome-btn" title={t.at} onClick={() => setResult(t)}>{t.crc}</button></td>
+              <td>{t.snr_db} dB</td><td>{t.burst}</td><td>{mcsLabel(t)}</td><td>{codecLabel(t)}</td><td>{controlLabel(t)}</td>
+              <td>{secs(t.seconds)}</td><td>{rate(t.effective_bps)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      </details>}
         <details className="fb-import">
           <summary>Import a Fireball CLI result</summary>
           <p>Paste the four lines beginning with Loopback PASS. The CLI does not identify your file. Check that its payload resembles the one you plan to send.</p>
@@ -169,33 +273,15 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
             catch (e) { setBenchError((e as Error).message); }
           }}>Import result</button>
         </details>
-        {result && sample && <div className="fb-result" role="status">
-          <strong>{result.crc ? "Last verified trial · " + result.crc : "Imported CLI report · No file ID"} · {result.source} · {result.snr_db} dB{result.burst && " · burst " + result.burst}</strong>
-          <dl>
-            <div><dt>App payload</dt><dd>{result.app_bytes} B</dd></div>
-            <div><dt>Fireball wire</dt><dd>{result.wire_bytes} B</dd></div>
-            <div><dt>Session air</dt><dd>{result.seconds} s</dd></div>
-            <div><dt>Effective</dt><dd>{result.effective_bps} bps</dd></div>
-          </dl>
-          <p>Wire {result.raw_bps} bps · MCS {result.mcs.join(" → ")} · {result.bursts} data / {result.controls} control bursts</p>
-          {timing && <>
-            <div className="fb-timing" aria-hidden="true">
-              <span style={{flex: timing.data, background:"var(--accent)"}} />
-              <span style={{flex: timing.controls, background:"var(--warn)"}} />
-              <span style={{flex: timing.turns, background:"var(--text-soft)"}} />
-            </div>
-            <p>Estimated split · <b style={{color:"var(--accent)"}}>Data {(Math.round(timing.data * 100) / 100).toFixed(2)} s</b> · <b style={{color:"var(--warn)"}}>Control {timing.controls.toFixed(2)} s</b> · Turns {timing.turns.toFixed(2)} s</p>
-          </>}
-          <p>Session rates include connection, ACKs, turnaround and disconnect. Already compressed WX2 often gains little from L4. Larger transfers can spread out setup time.</p>
-          {comparisons.length > 0 && <div className="fb-comparison">Same packet and SNR · previous trials
-            {comparisons.map(t => <div key={t.burst}>Burst {t.burst} · {t.seconds} s · {t.effective_bps} bps</div>)}
-          </div>}
-          {apply ? <button className="chrome-btn" onClick={() => { apply(sample); dialog.current?.close(); }}>
-            {hasSample ? "Replace planner sample" : "Use trial in planner"}</button> :
-            <p>Use Dispatch → Fireball to apply this sample to your airtime plan.</p>}
-          <button type="button" className="chrome-btn" onClick={() => setResult(null)}>Dismiss result</button>
-        </div>}
-      </section>
+      <details className="fb-tnc">
+        <summary>Local TNC · Read only</summary>
+        <div className="fb-line"><span>Fireball v0.2</span>
+          <button className="chrome-btn" disabled={reading || busy} onClick={read}>{reading ? "Reading…" : "Read status"}</button>
+        </div>
+        <p>One STATUS snapshot from 127.0.0.1:8300. No data port, connection request or radio control.</p>
+        {statusError && <p role="alert">{statusError}</p>}
+        {status && <Status data={status}/>}
+      </details>
     </dialog>
   </>;
 }

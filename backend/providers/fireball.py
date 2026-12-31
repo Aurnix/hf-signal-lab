@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from .wx_bundle import decode_wx_grid_v2
 
@@ -97,9 +97,13 @@ async def modem_status() -> dict:
 
 
 class Trial(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     wire_b64: str = Field(min_length=16, max_length=5500)
     burst: Literal[1, 2, 3, 4, 5] = 1
     snr_db: Literal[5, 10, 15, 20] = 10
+    fixed_mcs: Literal[10] | None = None
+    fast_control: StrictBool = False
+    use_l4: StrictBool = True
 
 
 def validated_frame(encoded: str) -> bytes:
@@ -121,30 +125,99 @@ def parse_pass(text: str, payload_size: int, snr: int) -> dict:
     path = [int(m) for m in size[3].split(",") if m.strip()]
     wire, seconds = int(size[2]), float(time[1])
     raw_bps, effective_bps = (float(n.replace(",", "")) for n in rates.groups())
-    if (not path or any(m < -2 or m > 11 for m in path) or not 0 < wire <= 8192
+    if (not path or any(m < 0 or m > 10 for m in path) or not 0 < wire <= 8192
+            or not 0 < int(size[4]) <= 16384 or not 0 < int(size[5]) <= 16384
             or not 0 < seconds <= 86400 or not 0 < raw_bps <= 1e6 or not 0 < effective_bps <= 1e6):
         raise ValueError("invalid loopback counters")
+    for n, rate in ((wire, raw_bps), (payload_size, effective_bps)):
+        if abs(8 * n - rate * seconds) > .0051 * rate + .051 * seconds:
+            raise ValueError("inconsistent text rate")
     return dict(app_bytes=payload_size, wire_bytes=wire, seconds=seconds, snr_db=snr, mcs=path,
                 bursts=int(size[4]), controls=int(size[5]), raw_bps=raw_bps, effective_bps=effective_bps)
 
 
-def run_trial(python: Path, frame: bytes, snr: int, burst: int) -> dict:
+def parse_json_trial(text: str, payload_size: int, trial: Trial) -> dict:
+    """Only forward verified counters from a matching, complete simulated run."""
+    data = json.loads(text)
+    if (not isinstance(data, dict) or data.get("pass") is not True or data.get("channel") != "awgn"
+            or data.get("fast_control") is not trial.fast_control or type(data.get("use_l4")) is not bool
+            or (not trial.use_l4 and data["use_l4"])):
+        raise ValueError("trial mode mismatch")
+    if (_number(data, "app_bytes", 1, 4096) != payload_size or _number(data, "bw_hz", 1, 2800) != 2400
+            or _number(data, "snr_db", 0, 20, False) != trial.snr_db
+            or _number(data, "burst", 1, 5) != trial.burst):
+        raise ValueError("trial input mismatch")
+    path = data.get("mcs")
+    if not isinstance(path, list) or not 1 <= len(path) <= 4096 or any(type(m) is not int or not 0 <= m <= 10 for m in path):
+        raise ValueError("unexpected MCS")
+    wire = _number(data, "wire_bytes", 1, 8192)
+    if not data["use_l4"] and wire != payload_size:
+        raise ValueError("raw length mismatch")
+    out = {name: _number(data, name, 1, 16384) for name in ("bursts", "controls", "rx_controls")}
+    out["fast_controls"] = _number(data, "fast_controls", 0, out["controls"] + out["rx_controls"])
+    if not trial.fast_control and out["fast_controls"]:
+        raise ValueError("unexpected fast control")
+    for k in ("seconds", "data_s", "control_s", "turnaround_s"):
+        out[k] = _number(data, k, 0, 86400, False)
+    if (not out["data_s"] or not out["control_s"]
+            or not math.isclose(out["seconds"], out["data_s"] + out["control_s"] + out["turnaround_s"], abs_tol=1e-5)):
+        raise ValueError("airtime mismatch")
+    for key, size in (("raw_bps", wire), ("effective_bps", payload_size)):
+        out[key] = _number(data, key, 0, 1e6, False)
+        if not math.isclose(out[key] * out["seconds"], size * 8, rel_tol=1e-6):
+            raise ValueError("rate mismatch")
+    return dict(out, app_bytes=payload_size, wire_bytes=wire, mcs=path, snr_db=trial.snr_db, use_l4=data["use_l4"])
+
+
+def run_trial(python: Path, frame: bytes, trial: Trial) -> dict:
     with tempfile.TemporaryDirectory(prefix="signal-lab-wx2-") as folder:
         payload = Path(folder) / "packet.wx2"
         payload.write_bytes(frame)
-        result = subprocess.run(
-            [str(python), "-I", "-B", "-m", "hf_ai_modem.cli", "loopback",
-             "--snr", str(snr), "--burst", str(burst), "--bw", "2400", "--payload-file", str(payload)],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=150, cwd=folder,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        args = [str(python), "-I", "-B", "-m", "hf_ai_modem.cli", "loopback",
+                "--snr", str(trial.snr_db), "--burst", str(trial.burst), "--bw", "2400"]
+        if not trial.use_l4:
+            args.append("--no-l4")
+        if trial.fast_control:
+            args.append("--fast-control")
+        if trial.fixed_mcs is not None:
+            args.extend(["--fixed-mcs", str(trial.fixed_mcs)])
+
+        def invoke(*flags: str):
+            return subprocess.run(
+                [*args, *flags, "--payload-file", str(payload)],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=150, cwd=folder,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+
+        result = invoke("--json")
+        # v0.2 reports an argument error before starting the trial. Never
+        # repeat a timed-out, malformed or unsuccessful round trip.
+        argument_error = result.returncode == 2 and b"unrecognized arguments:" in result.stderr
+        if argument_error and trial.fast_control:
+            raise HTTPException(422, "Fast control needs a Fireball CLI with --fast-control and --json. Choose Standard for v0.2.")
+        legacy = argument_error and b"--json" in result.stderr
+        if legacy:
+            result = invoke()
     if result.returncode != 0:
         raise ValueError("trial failed")
-    return parse_pass(result.stdout.decode("utf-8", errors="replace"), len(frame), snr)
+    text = result.stdout.decode("utf-8", errors="replace")
+    if legacy:
+        data = parse_pass(text, len(frame), trial.snr_db)
+        if not trial.use_l4 and data["wire_bytes"] != len(frame):
+            raise ValueError("raw length mismatch")
+        # Legacy text gives no confirmation that L4 model weights were present.
+        data["use_l4"] = None if trial.use_l4 else False
+    else:
+        data = parse_json_trial(text, len(frame), trial)
+    if trial.fixed_mcs is not None and any(m != trial.fixed_mcs for m in data["mcs"]):
+        raise HTTPException(502, "The recorded MCS path differs from the fixed setting. Try adaptive mode.")
+    return dict(data, fixed_mcs=trial.fixed_mcs)
 
 
 @router.post("/loopback")
 def loopback(trial: Trial) -> dict:
+    if trial.fixed_mcs is not None and trial.snr_db != 20:
+        raise HTTPException(422, "Fixed MCS 10 requires +20 dB in the loopback lab.")
     python = Path(os.getenv("HF_FIREBALL_PYTHON", ""))
     if not python.is_absolute() or not python.is_file():
         raise HTTPException(503, "Set HF_FIREBALL_PYTHON to the Fireball environment’s Python executable and restart Skywave.")
@@ -155,10 +228,11 @@ def loopback(trial: Trial) -> dict:
     if not _busy.acquire(blocking=False):
         raise HTTPException(409, "A loopback is still running. Try again after it finishes.")
     try:
-        return {**run_trial(python, frame, trial.snr_db, trial.burst), "burst": trial.burst}
+        return {**run_trial(python, frame, trial), "burst": trial.burst,
+                "fast_control": trial.fast_control, "requested_l4": trial.use_l4}
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, "The trial exceeded 150 seconds. Try a higher SNR.") from exc
-    except (OSError, ValueError) as exc:
-        raise HTTPException(502, "No verified round trip. Check Fireball v0.2 installation or try a higher SNR.") from exc
+    except (OSError, ValueError, RecursionError) as exc:
+        raise HTTPException(502, "No verified round trip. Check the Fireball installation or try a higher SNR.") from exc
     finally:
         _busy.release()

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { importTrial, labelFrame, toSample } from "../src/fireball.ts";
+import { burstTiming, codecLabel, controlLabel, importTrial, labelFrame, standardFor,
+  suggestedBurst, toSample, trialsCsv } from "../src/fireball.ts";
 import { airtimeBudget } from "../src/airtime.ts";
 
 test("loopback sample uses the report payload, not the larger L4 wire frame", () => {
@@ -17,6 +18,57 @@ test("WX2 file label uses wrapper length and trailing big-endian CRC", () => {
   assert.deepEqual(labelFrame(packet), {bytes:14,crc:"16008F37"});
   assert.throws(() => labelFrame(btoa("wrong")));
   assert.throws(() => labelFrame(btoa(atob(packet)+"x")));
+});
+
+const fast = {
+  at:"2026-12-31T09:00:00Z", packet:"PRIVATE", source:"local file", crc:"A5B5903E", snr_db:20,
+  burst:2, fast_control:true, fast_controls:4, requested_l4:false, use_l4:false, app_bytes:938,
+  wire_bytes:938, seconds:6.25, data_s:2, control_s:2.6, turnaround_s:1.65, raw_bps:1200.64,
+  effective_bps:1200.64, mcs:[9], bursts:1, controls:2, rx_controls:3
+};
+
+test("auto avoids excess padding on short packets and responds to SNR", () => {
+  assert.equal(suggestedBurst(938,10,true,false), 3);
+  assert.equal(suggestedBurst(938,20,false,false), 2);
+  assert.equal(suggestedBurst(987,20,false,false,10), 1);
+  assert.equal(suggestedBurst(988,20,false,false,10), 2);
+  assert.equal(suggestedBurst(987,20,true,false,10), 2);
+  assert.equal(suggestedBurst(938,10,true,false,10), 3);
+  assert.equal(suggestedBurst(190,10,true,false), 1);
+  assert.ok(suggestedBurst(4096,5,false,true) <= 5);
+});
+
+test("modem counters supersede estimates and the planner keeps full session time", () => {
+  assert.deepEqual(burstTiming(fast), {data:2,controls:2.6,turns:1.65});
+  assert.equal(burstTiming({...fast,data_s:undefined}), null);
+  assert.equal(toSample(fast).elapsed, "6.25");
+  assert.match(toSample(fast).source, /burst 2 · Fast · Raw/);
+  assert.equal(controlLabel({...fast,fast_controls:0}), "Fallback");
+  assert.equal(codecLabel({...fast,requested_l4:true}), "Raw fallback");
+  assert.equal(codecLabel({...fast,requested_l4:true,use_l4:null}), "L4 unconfirmed");
+});
+
+test("control comparisons require identical bytes and matching trial settings", () => {
+  const standard = {...fast,fast_control:false,fast_controls:0};
+  assert.equal(standardFor(fast,[standard]), standard);
+  assert.equal(standardFor({...fast,fast_controls:0},[standard]), undefined);
+  for (const change of [{packet:"other"}, {snr_db:5}, {burst:1}, {wire_bytes:944},
+    {use_l4:true}, {data_s:undefined}, {fast_control:true}, {fixed_mcs:10}]) {
+    assert.equal(standardFor(fast,[{...standard,...change}]), undefined);
+  }
+});
+
+test("CSV distinguishes data and session rates without exporting files or imported logs", () => {
+  const csv = trialsCsv([fast, {...fast,packet:undefined}]);
+  const [head,line] = csv.trim().split("\r\n");
+  assert.equal(csv.trim().split("\r\n").length,2);
+  assert.equal(head.split(",").length,line.split(",").length);
+  assert.match(line, /A5B5903E,20,2,fast,4,Raw,938,938,6.25,1200.64,1200.64,modem,2,2.6,1.65,3752,/);
+  assert.doesNotMatch(csv,/PRIVATE|local file/);
+  const fixed = {...fast, fixed_mcs:10, mcs:[10]};
+  assert.match(trialsCsv([fixed]), /,10,Fixed MCS 10\r\n$/);
+  assert.match(trialsCsv([{...fixed, elapsed_s: 2.4312}]), /,2\.431,10,Fixed MCS 10\r\n$/);
+  assert.match(toSample(fixed).source, /Fixed MCS 10/);
 });
 
 test("import accepts a consistent CLI pass without claiming it matches the current file", () => {

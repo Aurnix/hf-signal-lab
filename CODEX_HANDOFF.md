@@ -2,6 +2,8 @@
 
 ## Resume work
 
+The Fireball loopback lab now defaults to automatic burst sizing. Select **Dispatch → Fireball → Compare controls** with an updated Fireball CLI that accepts `--json` and `--fast-control`. The modem is a separate project. Set `HF_FIREBALL_PYTHON` to its environment before launch. A stock v0.2 installation can still run Standard. At +20 dB, compare adaptive operation and a fixed MCS 10 using the same pinned WX2 file. The 7.21 kbps PHY reference applies to full subframes with a 7% timing allowance. Older v0.2 session reports undercount received control frames by 175 ms each. Use the same modem build for both sides of a timing comparison.
+
 Use `Aurnix/hf-signal-lab` on `astra/improvements`. Check the branch and the working tree before editing. The historical `HANDOFF.md` describes the older baseline. The longer development log is in [improvements from astra.md](improvements%20from%20astra.md).
 
 A prompt for a new Codex session follows.
