@@ -23,6 +23,17 @@ export function simulatedPws(d: DashboardPayload | null) {
     && Object.values(d.weather.current.sources).some(source => source?.startsWith("PWS:"));
 }
 
+// Older backends can still supply the model value alongside local observations.
+export function localComfortInputs(current: DashboardPayload["weather"]["current"] | undefined) {
+  return ["temp", "wind", "humidity", "dewp"].some(k => current?.sources?.[k]?.startsWith("PWS:"));
+}
+
+export type ReturnIssue = "simulation" | "unavailable" | null;
+
+export function afterStationUpdate(issue: ReturnIssue, enabled: boolean, preferred: boolean) {
+  return issue === "simulation" && (!enabled || !preferred) ? null : issue;
+}
+
 export function feedSummary(d: DashboardPayload | null, failed = false, now = Date.now()) {
   if (d?.hf_rx_meta?.active) return packetLabel(d.hf_rx_meta);
   if (failed) return "SYNC FAILED";

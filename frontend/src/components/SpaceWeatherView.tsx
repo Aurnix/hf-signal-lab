@@ -1,3 +1,5 @@
+import { GraylineComparison } from "./GraylineComparison";
+import { computeSubsolar, estSolarElevDeg } from "../grayline";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -341,40 +343,6 @@ function maidenheadToLatLon(raw: string): { lat: number; lon: number; grid: stri
     lat += 0.5;
   }
   return { lat, lon, grid: norm };
-}
-
-function computeSubsolar(now = new Date()): { lat: number; lon: number } {
-  let y = now.getUTCFullYear();
-  let m = now.getUTCMonth() + 1;
-  const d = now.getUTCDate();
-  const utHours = now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
-  if (m <= 2) {
-    y -= 1;
-    m += 12;
-  }
-  const a = Math.floor(y / 100);
-  const b = 2 - a + Math.floor(a / 4);
-  const jd =
-    Math.floor(365.25 * (y + 4716)) + Math.floor(30.6001 * (m + 1)) + d + b - 1524.5 + utHours / 24;
-  const n = jd - 2451545.0;
-  const L = ((280.46 + 0.9856474 * n) % 360 + 360) % 360;
-  const g = (((357.528 + 0.9856003 * n) % 360) + 360) % 360 * DEG;
-  const lam = (L + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * DEG;
-  const eps = (23.439 - 0.0000004 * n) * DEG;
-  const dec = Math.asin(Math.sin(eps) * Math.sin(lam));
-  const ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam));
-  const gmstDeg = ((280.46061837 + 360.98564736629 * n) % 360 + 360) % 360;
-  const subLon = ((((ra * RAD - gmstDeg + 180) % 360) + 360) % 360) - 180;
-  return { lat: dec * RAD, lon: subLon };
-}
-
-function estSolarElevDeg(lat: number, lon: number, now = new Date()): number {
-  const sub = computeSubsolar(now);
-  const p1 = lat * DEG;
-  const p2 = sub.lat * DEG;
-  const dl = (lon - sub.lon) * DEG;
-  const sinEl = Math.sin(p1) * Math.sin(p2) + Math.cos(p1) * Math.cos(p2) * Math.cos(dl);
-  return Math.asin(clamp(sinEl, -1, 1)) * RAD;
 }
 
 function computeGraylineFallback(now = new Date()): GraylineData {
@@ -2088,6 +2056,11 @@ export const SpaceWeatherView: React.FC<Props> = ({ location, dashboard, units }
               <Globe2 size={12} color="var(--accent)" />
               WORLD GRAYLINE &amp; DX PATH
             </span>
+            {validPath && <GraylineComparison
+              station={location}
+              target={{ lat: validPath.targetLat, lon: validPath.targetLon, grid: validPath.targetGrid, name: validPath.targetLabel }}
+              nowMs={nowMs}
+            />}
             <span style={{ fontSize: 9.5, color: "var(--text-soft)", whiteSpace: "nowrap", flexShrink: 0 }}>
               {hoverMapCoord
                 ? `${Math.abs(hoverMapCoord.lat).toFixed(1)}°${hoverMapCoord.lat >= 0 ? "N" : "S"} ${Math.abs(hoverMapCoord.lon).toFixed(1)}°${hoverMapCoord.lon >= 0 ? "E" : "W"} · ${hoverMapCoord.grid}`

@@ -1,11 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { feedSummary, marineSafety, simulatedPws } from "../src/feeds.ts";
+import { afterStationUpdate, feedSummary, localComfortInputs, marineSafety, simulatedPws } from "../src/feeds.ts";
 import { homeBeacon, stationView } from "../src/station.ts";
 
 const home = Object.freeze({ id: "a", name: "Base", grid: "FN10bs", lat: 40.79, lon: -77.86 });
 const remote = { id: "b", name: "Coast", grid: "CM96bo", lat: 36.617, lon: -121.917 };
 const packet = { active: true, packet_id: "a", origin: "simulation" };
+
+test("station inputs hide stale model feels-like readings even with an older backend", () => {
+  for (const field of ["temp", "wind", "humidity", "dewp"]) {
+    assert.equal(localComfortInputs({ sources: { [field]: "PWS:Desk" }, feels_c: 12 }), true);
+  }
+  assert.equal(localComfortInputs({ sources: { temp: "MODEL", baro: "PWS:Desk" } }), false);
+  assert.equal(localComfortInputs(undefined), false);
+});
+
+test("clearing or disabling local fusion removes only the simulation blocker", () => {
+  assert.equal(afterStationUpdate("simulation", false, true), null);
+  assert.equal(afterStationUpdate("simulation", true, false), null);
+  assert.equal(afterStationUpdate("simulation", true, true), "simulation");
+  assert.equal(afterStationUpdate("unavailable", false, true), "unavailable");
+  assert.equal(afterStationUpdate(null, false, false), null);
+});
 
 test("beacons retain Home coordinates when a remote packet is viewed", () => {
   const view = stationView(home, remote, packet);

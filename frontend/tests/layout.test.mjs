@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { geometry, presets, restoreLayout, standard } from "../src/layout.ts";
+import { geometry, presets, restoreLayout, standard, weatherLayout } from "../src/layout.ts";
+
+test("Easy mode and temporary dividers leave the full layout and waterfall intact", () => {
+  const saved = Object.freeze({ ...presets.Radio, split: 67, left: 325 });
+  const sizes = { right: 355, split: 44 };
+  assert.deepEqual(weatherLayout(saved, true, {}), presets.Forecast);
+  const easy = weatherLayout(saved, true, sizes);
+  assert.equal(easy.dock, "hidden");
+  assert.equal(easy.split, 44);
+  for (const width of [1180, 1280, 1560]) {
+    const desk = geometry(easy, width, false);
+    assert.equal(desk.directory, false);
+    assert.equal(desk.conditions, true);
+    assert.equal(desk.right, 355);
+    assert.equal(geometry(easy, width, true).right, 0);
+  }
+  assert.equal(weatherLayout(saved, false, sizes), saved);
+  assert.equal(saved.dock, "expanded");
+});
 
 test("bad geometry is contained and the previous waterfall preference is honored", () => {
   assert.equal(restoreLayout("broken", "0").dock, "expanded");

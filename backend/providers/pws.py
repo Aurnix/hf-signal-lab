@@ -14,6 +14,7 @@ from .weather import c_to_f, hpa_to_inhg
 _LATEST_PWS: dict[str, Any] | None = None
 _LAST_POLL_TS: float = 0.0
 _LAST_POLL_KEY: tuple[str, str] | None = None
+_LOCAL_REVISION = 0
 
 
 def _f_to_c(f: float | None) -> float | None:
@@ -62,11 +63,18 @@ def _first_flt(payload: dict[str, Any], *keys: str) -> float | None:
 def ingest_ecowitt_payload(
     payload: dict[str, Any], station_name: str = "Local WS-2902", *, simulated: bool = False,
 ) -> dict[str, Any]:
-    """Parse standard Ecowitt / Ambient WS-2902 Customized Server POST/GET form payload."""
-    global _LATEST_PWS
-    temp_f = _first_flt(payload, "tempf", "tempinf")
+    """Publish a local push. A real push replaces any simulator reading."""
+    global _LATEST_PWS, _LOCAL_REVISION
+    _LATEST_PWS = _parse_ecowitt(payload, station_name, "simulation" if simulated else "ecowitt_push")
+    _LOCAL_REVISION += 1
+    return _LATEST_PWS
+
+
+def _parse_ecowitt(payload: dict[str, Any], station_name: str, source: str) -> dict[str, Any]:
+    # The console's indoor sensors must never fill missing outdoor fields.
+    temp_f = _flt(payload.get("tempf"))
     temp_c = _f_to_c(temp_f) if temp_f is not None else _flt(payload.get("tempc"))
-    rh = _first_flt(payload, "humidity", "humidityin")
+    rh = _flt(payload.get("humidity"))
     baro_inhg = _first_flt(payload, "baromrelin", "baromabsin")
     baro_hpa = _inhg_to_hpa(baro_inhg) if baro_inhg is not None else _flt(payload.get("baromrelhpa"))
     wind_mph = _flt(payload.get("windspeedmph"))
@@ -80,8 +88,8 @@ def ingest_ecowitt_payload(
     st_raw = payload.get("stationtype")
     resolved_name = str(st_raw) if isinstance(st_raw, str) and st_raw.strip() else station_name
 
-    reading = {
-        "source": "simulation" if simulated else "ecowitt_push",
+    return {
+        "source": source,
         "station_name": resolved_name,
         "received_at": datetime.now(timezone.utc).isoformat(),
         "temp_c": temp_c,
@@ -101,8 +109,6 @@ def ingest_ecowitt_payload(
         "indoor_temp_f": _flt(payload.get("tempinf")),
         "indoor_humidity": _flt(payload.get("humidityin")),
     }
-    _LATEST_PWS = reading
-    return reading
 
 
 async def poll_pws(
@@ -110,7 +116,6 @@ async def poll_pws(
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any] | None:
     """Return latest PWS reading (either pushed via Ecowitt or polled from Ambient/WU/Custom)."""
-    global _LATEST_PWS, _LAST_POLL_TS, _LAST_POLL_KEY
     if not pws_cfg.get("enabled"):
         return None
 
@@ -118,7 +123,9 @@ async def poll_pws(
     name = str(pws_cfg.get("station_name") or "Local PWS")
 
     if mode == "ecowitt_push":
-        return _LATEST_PWS
+        if _LATEST_PWS and _LATEST_PWS.get("source") in ("ecowitt_push", "simulation"):
+            return _LATEST_PWS
+        return None
 
     # Respect configured poll interval when polling cloud/custom endpoints
     target = ""
@@ -128,16 +135,32 @@ async def poll_pws(
         target = (pws_cfg.get("wu_station_id") or "").strip().upper()
     elif mode == "custom_json":
         target = (pws_cfg.get("custom_url") or "").strip()
+    else:
+        return None
 
     poll_key = (mode, target)
+    revision = _LOCAL_REVISION
+
+    # Both the fast path and error fallback must belong to this exact station.
+    def cached() -> dict[str, Any] | None:
+        if _LAST_POLL_KEY == poll_key and _LATEST_PWS and _LATEST_PWS.get("source") == mode:
+            return _LATEST_PWS
+        return None
+
+    def publish(reading: dict[str, Any]) -> dict[str, Any] | None:
+        global _LATEST_PWS, _LAST_POLL_TS, _LAST_POLL_KEY
+        # A delayed poll must not undo a local push, simulation or clear.
+        if revision != _LOCAL_REVISION:
+            return None
+        _LATEST_PWS = reading
+        _LAST_POLL_TS = time.monotonic()
+        _LAST_POLL_KEY = poll_key
+        return reading
+
     poll_interval_s = max(5.0, float(_flt(pws_cfg.get("poll_interval_s")) or 60.0))
-    if (
-        _LATEST_PWS is not None
-        and _LAST_POLL_KEY == poll_key
-        and _LATEST_PWS.get("source") == mode
-        and (time.monotonic() - _LAST_POLL_TS) < poll_interval_s
-    ):
-        return _LATEST_PWS
+    previous = cached()
+    if previous is not None and (time.monotonic() - _LAST_POLL_TS) < poll_interval_s:
+        return previous
 
     close_client = client is None
     if client is None:
@@ -147,7 +170,7 @@ async def poll_pws(
             api_key = (pws_cfg.get("ambient_api_key") or "").strip()
             app_key = (pws_cfg.get("ambient_app_key") or "").strip()
             if not api_key or not app_key:
-                return _LATEST_PWS
+                return cached()
             r = await client.get(
                 "https://rt.ambientweather.net/v1/devices",
                 params={"apiKey": api_key, "applicationKey": app_key},
@@ -160,24 +183,21 @@ async def poll_pws(
                         (
                             d
                             for d in devs
-                            if isinstance(d, dict) and target and str(d.get("macAddress", "")).upper() == target
+                            if isinstance(d, dict) and (
+                                not target or str(d.get("macAddress", "")).strip().upper() == target
+                            )
                         ),
-                        devs[0],
+                        None,
                     )
-                    if isinstance(chosen, dict):
-                        ld = chosen.get("lastData") if isinstance(chosen.get("lastData"), dict) else {}
+                    if chosen and isinstance(chosen.get("lastData"), dict):
                         info = chosen.get("info") if isinstance(chosen.get("info"), dict) else {}
-                        reading = ingest_ecowitt_payload(ld, station_name=info.get("name") or name)
-                        reading["source"] = "ambient_cloud"
-                        _LAST_POLL_TS = time.monotonic()
-                        _LAST_POLL_KEY = poll_key
-                        return reading
+                        return publish(_parse_ecowitt(chosen["lastData"], info.get("name") or name, mode))
 
         elif mode == "wu_pws":
             sid = (pws_cfg.get("wu_station_id") or "").strip()
             akey = (pws_cfg.get("wu_api_key") or "").strip()
             if not sid or not akey:
-                return _LATEST_PWS
+                return cached()
             r = await client.get(
                 "https://api.weather.com/v2/pws/observations/current",
                 params={"stationId": sid, "format": "json", "units": "m", "apiKey": akey},
@@ -187,14 +207,14 @@ async def poll_pws(
                 data = r.json()
                 obs_list = data.get("observations") if isinstance(data, dict) else None
                 obs = obs_list[0] if isinstance(obs_list, list) and obs_list and isinstance(obs_list[0], dict) else None
-                if obs:
+                if obs and str(obs.get("stationID", sid)).strip().upper() == target:
                     m = obs.get("metric") if isinstance(obs.get("metric"), dict) else {}
                     temp_c = _flt(m.get("temp"))
                     dewp_c = _flt(m.get("dewpt"))
                     baro_hpa = _flt(m.get("pressure"))
                     wkmh = _flt(m.get("windSpeed"))
                     gkmh = _flt(m.get("windGust"))
-                    _LATEST_PWS = {
+                    return publish({
                         "source": "wu_pws",
                         "station_name": sid,
                         "received_at": datetime.now(timezone.utc).isoformat(),
@@ -210,15 +230,12 @@ async def poll_pws(
                         "wind_dir_deg": _flt(obs.get("winddir")),
                         "solar_wm2": _flt(obs.get("solarRadiation")),
                         "uv": _flt(obs.get("uv")),
-                    }
-                    _LAST_POLL_TS = time.monotonic()
-                    _LAST_POLL_KEY = poll_key
-                    return _LATEST_PWS
+                    })
 
         elif mode == "custom_json":
             url = (pws_cfg.get("custom_url") or "").strip()
             if not url:
-                return _LATEST_PWS
+                return None
             raw_headers = pws_cfg.get("custom_headers")
             req_headers = (
                 {str(k): str(v) for k, v in raw_headers.items()}
@@ -229,18 +246,14 @@ async def poll_pws(
             if r.status_code == 200:
                 d = r.json()
                 if isinstance(d, dict):
-                    reading = ingest_ecowitt_payload(d, station_name=name)
-                    reading["source"] = "custom_json"
-                    _LAST_POLL_TS = time.monotonic()
-                    _LAST_POLL_KEY = poll_key
-                    return reading
+                    return publish(_parse_ecowitt(d, name, mode))
     except Exception:
-        return _LATEST_PWS
+        return cached()
     finally:
         if close_client:
             await client.aclose()
 
-    return _LATEST_PWS
+    return cached()
 
 
 def get_latest_pws() -> dict[str, Any] | None:
@@ -248,7 +261,8 @@ def get_latest_pws() -> dict[str, Any] | None:
 
 
 def clear_latest_pws() -> None:
-    global _LATEST_PWS, _LAST_POLL_TS, _LAST_POLL_KEY
+    global _LATEST_PWS, _LAST_POLL_TS, _LAST_POLL_KEY, _LOCAL_REVISION
+    _LOCAL_REVISION += 1
     _LATEST_PWS = None
     _LAST_POLL_TS = 0.0
     _LAST_POLL_KEY = None

@@ -1,5 +1,5 @@
 import { display, fmtSpeed, fmtDistance, fmtDepth, fmtCeiling } from "../units";
-import { alertStatus } from "../feeds";
+import { alertStatus, localComfortInputs } from "../feeds";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -25,6 +25,7 @@ import type {
   DashboardPayload,
   HourlyPoint,
   PwsConfig,
+  PwsReading,
   SavedLocation,
   SearchCandidate,
   ThemePack,
@@ -900,11 +901,12 @@ export const LocationModal: React.FC<{
 /* 2. Dynamic Local Personal Weather Station (PWS / WS-2902) Modal */
 export const PwsModal: React.FC<{
   config: AppConfig;
-  dashboard: DashboardPayload | null;
+  homeReading: PwsReading | null;
+  viewingPacket: boolean;
   onClose: () => void;
   onSavePws: (pws: Partial<PwsConfig>) => Promise<void>;
-  onSimulated: () => Promise<void>;
-}> = ({ config, dashboard, onClose, onSavePws, onSimulated }) => {
+  onReading: (pws: PwsConfig, reading: PwsReading | null) => Promise<void>;
+}> = ({ config, homeReading: pwsLive, viewingPacket, onClose, onSavePws, onReading }) => {
   const [form, setForm] = useState<PwsConfig>({ ...config.pws });
   const [busyAction, setBusyAction] = useState<"save" | "sim" | "clear" | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -913,7 +915,6 @@ export const PwsModal: React.FC<{
 
   useEscapeClose(onClose);
 
-  const pwsLive = dashboard?.weather.pws;
   const busy = busyAction != null;
 
   useEffect(() => {
@@ -968,10 +969,8 @@ export const PwsModal: React.FC<{
     setErr(null);
     try {
       const res = await api.simulatePws();
-      if (res.config?.pws) {
-        setForm({ ...res.config.pws });
-      }
-      await onSimulated();
+      setForm({ ...res.config.pws });
+      await onReading(res.config.pws, res.reading);
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -984,12 +983,8 @@ export const PwsModal: React.FC<{
     setErr(null);
     try {
       const res = await api.clearPws();
-      if (res.config?.pws) {
-        setForm({ ...res.config.pws });
-      } else {
-        setForm((prev) => ({ ...prev, enabled: false }));
-      }
-      await onSimulated();
+      setForm({ ...res.config.pws });
+      await onReading(res.config.pws, null);
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -1182,6 +1177,11 @@ export const PwsModal: React.FC<{
             />
           )}
 
+          {viewingPacket && (
+            <div style={{ color: "var(--text-soft)", fontSize: 11 }}>
+              These controls affect Home. Your WX2 packet stays open until you choose Return to live.
+            </div>
+          )}
           {pwsLive && (
             <div
               style={{
@@ -2194,7 +2194,10 @@ export const X6100PreviewModal: React.FC<{
               >
                 <span>
                   <span style={{ color: "var(--text-dim)" }}>FEELS </span>
-                  <strong style={{ color: "var(--text-value)" }}>{fmtTemp(cur.feels_f, cur.feels_c, units)}</strong>
+                  <strong style={{ color: "var(--text-value)" }}
+                    title={localComfortInputs(cur) ? "No apparent temperature for these station readings" : "Model apparent temperature"}>
+                    {localComfortInputs(cur) ? "—" : fmtTemp(cur.feels_f, cur.feels_c, units)}
+                  </strong>
                 </span>
                 <span>
                   <span style={{ color: "var(--text-dim)" }}>DP </span>

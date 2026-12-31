@@ -4,9 +4,9 @@ import { PacketInbox } from "./PacketInbox";
 import { chartTime, matchesPoint, modelRun, frameHours } from "../mapForecast";
 import { Divider, WeatherLayout, type Desk } from "./WeatherLayout";
 import { useWorkspaceState } from "../workspace";
-import { alertStatus, feedSummary, marineSafety, packetLabel, simulatedPws } from "../feeds";
+import { alertStatus, feedSummary, localComfortInputs, marineSafety, packetLabel, simulatedPws } from "../feeds";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Compass, FileText, Plus, Radio, Search, Tv, Waves, X } from "lucide-react";
+import { AlertTriangle, CalendarDays, Compass, FileText, Home, Plus, Radio, Search, Thermometer, Tv, Waves, X } from "lucide-react";
 import { fmtBaro, fmtFreqMHz, fmtTemp, fmtVis, fmtWind } from "../api";
 import type {
   AppConfig,
@@ -372,6 +372,9 @@ export const WeatherView: React.FC<Props> = ({
   const [showListFade, setShowListFade] = useState(false);
 
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const currentRef = useRef<HTMLDivElement>(null);
+  const alertsRef = useRef<HTMLDivElement>(null);
+  const outlookRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setActiveSynoptic(null);
@@ -402,6 +405,7 @@ export const WeatherView: React.FC<Props> = ({
   }, []);
 
   const cur = dashboard?.weather.current;
+  const stationInputs = localComfortInputs(cur);
   const metar = dashboard?.weather.metar;
   const aqi = dashboard?.weather.aqi;
   const alertInfo = alertStatus(dashboard, nowMs);
@@ -606,8 +610,43 @@ export const WeatherView: React.FC<Props> = ({
     );
   }, [viewed, marine, onInspectPayload, units]);
 
+  const openPanel = (target: React.RefObject<HTMLElement>, select = false) => {
+    desk.setFocus(false);
+    // Let the focused map give its panels back before moving keyboard focus.
+    requestAnimationFrame(() => {
+      const el = target.current;
+      if (!el) return;
+      if (select) el.click();
+      el.focus({ preventScroll: true });
+      el.scrollIntoView({ block: "nearest" });
+    });
+  };
+  const hasOutlook = !activeHfRxPacketId && Boolean(dashboard?.weather.daily?.length);
+  const easyActions = <>
+    <button type="button" className="chrome-btn" onClick={onOpenLocations}
+      title="Home sets the location for weather, position beacons and Dispatch">
+      <Home size={13} /> Choose Home
+    </button>
+    <button type="button" className="chrome-btn" onClick={() => openPanel(currentRef)}>
+      <Thermometer size={13} /> {activeHfRxPacketId ? "Packet readings" : "Conditions"}
+    </button>
+    <button type="button" className="chrome-btn" onClick={() => openPanel(outlookRef, true)}
+      disabled={!hasOutlook} title={hasOutlook ? "Select a day for gusts, precipitation and daylight"
+        : activeHfRxPacketId ? "Saved packets do not include a seven-day forecast" : "Seven-day forecast unavailable"}>
+      <CalendarDays size={13} /> 7-day forecast
+    </button>
+    <button type="button" className="chrome-btn easy-alerts" onClick={() => openPanel(alertsRef)}
+      data-tone={alerts.length ? "err" : alertInfo.clear ? "ok" : "warn"}
+      title={alerts.length ? "Review weather alerts" : alertInfo.text}>
+      <AlertTriangle size={13} /> Alerts · {activeHfRxPacketId ? "Not included" : alertInfo.label}
+    </button>
+    <span className="easy-hint">{activeHfRxPacketId ? "Saved weather · Return to live for Home updates"
+      : simulatedPws(dashboard) ? "Simulated station readings · Clear in PWS"
+      : "Map hours start at the model run. Check the valid time."}</span>
+  </>;
+
   return (
-    <WeatherLayout desk={desk}>
+    <WeatherLayout desk={desk} easyActions={easyActions}>
       {/* LEFT RAIL: Locations / HF Stations / HF-RX + RF Controls + Decode Queue */}
       <div className="col-stack directory-rail">
         {/* Saved Locations / HF Station / HF-RX Selector */}
@@ -1127,6 +1166,9 @@ export const WeatherView: React.FC<Props> = ({
         />
         <Divider desk={desk} side="split" />
         <MeteogramPanel
+          key={desk.easy ? "easy" : "full"}
+          easy={desk.easy}
+          outlookRef={outlookRef}
           dashboard={dashboard}
           units={units}
           forecastModel={config.forecast_model}
@@ -1145,6 +1187,7 @@ export const WeatherView: React.FC<Props> = ({
       >
         {/* METAR & Surface Telemetry */}
         <div
+          ref={currentRef} tabIndex={-1} role="region" aria-label="Surface conditions"
           className="panel"
           style={marine?.available ? { flex: "0 0 auto" } : { flex: 1.12, minHeight: 0 }}
         >
@@ -1263,10 +1306,15 @@ export const WeatherView: React.FC<Props> = ({
                     </span>
                   </span>
                 </div>
-                <div className="kv-row">
+                <div className="kv-row" title={stationInputs
+                  ? "No apparent temperature for these local readings. The model uses different conditions."
+                  : "Apparent temperature from the forecast model and relative humidity"}>
                   <span className="kv-label">Feels Like / RH</span>
                   <span className="kv-val">
-                    {fmtTemp(cur.feels_f, cur.feels_c, units)} · {cur.humidity ?? "—"}%
+                    {stationInputs ? "—" : fmtTemp(cur.feels_f, cur.feels_c, units)} · {cur.humidity != null ? cur.humidity + "%" : "—"}
+                    {cur.sources?.humidity && stationInputs && (
+                      <span className={`src-tag ${srcBadge(cur.sources.humidity).cls}`}>{srcBadge(cur.sources.humidity).label}</span>
+                    )}
                   </span>
                 </div>
                 <div className="kv-row">
@@ -1305,7 +1353,7 @@ export const WeatherView: React.FC<Props> = ({
                       {cur.baro_trend_3h != null
                         ? `${cur.baro_trend_3h > 0 ? "+" : ""}${fmtBaro(cur.baro_trend_3h, null, units).split(" ")[0]}`
                         : "—"}
-                      /3h {cur.baro_trend_arrow})
+                      /3h {cur.baro_trend_arrow}{cur.baro_trend_3h != null && cur.sources?.baro?.startsWith("PWS:") ? " model" : ""})
                     </span>
                     {isSevereBaroDrop && (
                       <span
@@ -1632,6 +1680,7 @@ export const WeatherView: React.FC<Props> = ({
 
         {/* NWS Alerts & X6100 Companion Bundle */}
         <div
+          ref={alertsRef} tabIndex={-1} role="region" aria-label="Weather alerts"
           className="panel"
           style={marine?.available ? { flex: "1 0 110px", minHeight: 110 } : { flex: 0.94, minHeight: 0 }}
         >

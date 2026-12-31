@@ -1,0 +1,28 @@
+.gray-open.bracket-btn { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 2px 6px; font-size: 10px; white-space: nowrap; }
+.gray-dialog {
+  width: min(768px, 95vw); max-height: 92dvh; margin: auto; padding: 0;
+  border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--panel, var(--bg)); color: var(--text-value);
+  font: 12px/1.45 var(--font-mono); letter-spacing: normal; text-transform: none;
+  text-align: left; white-space: normal; box-shadow: 0 16px 60px #0009;
+}
+.gray-dialog::backdrop { background: #020813b0; }
+.gray-dialog header, .gray-time, .gray-jumps, .gray-shared { display: flex; gap: 8px; align-items: center; }
+.gray-dialog header { padding: 9px 14px; background: var(--bg); color: var(--accent); }
+.gray-dialog h2 { font-size: 14px; color: var(--text-value); margin: 0 auto 0 0; }
+.gray-dialog .chrome-btn { min-height: 26px; }
+.gray-body { padding: 12px 14px; }
+.gray-time { flex-wrap: wrap; color: var(--text-soft); }
+.gray-time strong { margin-right: auto; color: var(--accent); font-size: 16px; }
+.gray-ends { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 8px; margin: 10px 0; }
+.gray-ends section { min-width: 0; padding: 8px 10px; color: #e9f3ff; background: #101f31; }
+.gray-ends section > span { display: block; color: #b5c7dc; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.gray-ends strong { font-size: 15px; }
+.gray-jumps, .gray-shared { flex-wrap: wrap; margin-top: 6px; gap: 5px; }
+.gray-jumps .chrome-btn { font-size: 10px; }
+.gray-body svg { display: block; width: 100%; background: #081323; border-radius: 3px; }
+.gray-body text { fill: #bdd1e8; font: 12px var(--font-mono); }
+.gray-body input[type=range] { width: 89.2%; margin: 6px 5.4%; accent-color: var(--accent); cursor: ew-resize; }
+.gray-shared { padding: 9px 12px; gap: 10px; color: #d7e1f0; background: #101f31; border-left: 3px solid #ffd86b; }
+.gray-shared b { color: #ffd86b; }
+.gray-body p { margin: 10px 0 0; font-size: 11px; color: var(--text-soft); }

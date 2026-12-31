@@ -1,11 +1,11 @@
 import { UnitPicker } from "./UnitPicker";
 import { fmtBaro } from "../units";
 import { FeedStatus } from "./FeedStatus";
+import { OperatorHelp } from "./OperatorHelp";
 import { stationView } from "../station";
-import { feedSummary } from "../feeds";
-import React, { useEffect, useRef, useState } from "react";
+import { feedSummary, simulatedPws } from "../feeds";
+import React, { useEffect, useState } from "react";
 import {
-  HelpCircle,
   HardDrive,
   MapPin,
   Palette,
@@ -52,23 +52,6 @@ export interface Props {
   onExitHfRx?: () => void;
 }
 
-const HOTKEY_HINTS: { key: string; desc: string }[] = [
-  { key: "1", desc: "Weather Station" },
-  { key: "2", desc: "Comms Terminal" },
-  { key: "3", desc: "Space & Prop" },
-  { key: "4", desc: "WX Dispatch (GRIB & Bulletins)" },
-  { key: "← / →", desc: "Scrub GFS Forecast Hour" },
-  { key: "Space", desc: "Play / Pause GFS Loop" },
-  { key: "M", desc: "Focus map / restore panels" },
-  { key: "R", desc: "Refresh feeds / open packet inbox" },
-  { key: "L", desc: "QTH Locations Modal" },
-  { key: "P", desc: "Local PWS Config" },
-  { key: "O", desc: "Off-Grid / HF-RX Manager" },
-  { key: "X", desc: "X6100 800×480 Sim" },
-  { key: "T", desc: "Cycle X6100 Theme" },
-  { key: "Esc", desc: "Close Open Modal" },
-];
-
 function formatModelLabel(model: string): string {
   switch (model) {
     case "best_match":
@@ -110,10 +93,6 @@ export const HeaderBar: React.FC<Props> = ({
   const [now, setNow] = useState(() => new Date());
   const [editingCall, setEditingCall] = useState(false);
   const [callDraft, setCallDraft] = useState(config.callsign);
-  const [hoverHotkeys, setHoverHotkeys] = useState(false);
-  const [pinnedHotkeys, setPinnedHotkeys] = useState(false);
-  const hotkeyRef = useRef<HTMLDivElement | null>(null);
-  const showHotkeys = hoverHotkeys || pinnedHotkeys;
 
   useEffect(() => {
     setCallDraft(config.callsign);
@@ -133,28 +112,6 @@ export const HeaderBar: React.FC<Props> = ({
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
-
-  useEffect(() => {
-    if (!showHotkeys) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (hotkeyRef.current && !hotkeyRef.current.contains(e.target as Node)) {
-        setHoverHotkeys(false);
-        setPinnedHotkeys(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setHoverHotkeys(false);
-        setPinnedHotkeys(false);
-      }
-    };
-    window.addEventListener("mousedown", onDocDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDocDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [showHotkeys]);
 
   const utcStr = now.toISOString().slice(11, 19) + " UTC";
   let localStr = now.toTimeString().slice(0, 8);
@@ -342,42 +299,9 @@ export const HeaderBar: React.FC<Props> = ({
             <span>{loading ? "SYNC..." : hfRxMeta ? "INBOX" : "SYNC"}</span>
           </button>
 
-          <div
-            ref={hotkeyRef}
-            className="hotkey-wrap"
-            onMouseEnter={() => setHoverHotkeys(true)}
-            onMouseLeave={() => setHoverHotkeys(false)}
-          >
-            <button
-              className={`chrome-btn hotkey-btn ${showHotkeys ? "accent" : ""}`}
-              onClick={() => {
-                setPinnedHotkeys((prev) => {
-                  const next = !prev;
-                  if (!next) setHoverHotkeys(false);
-                  return next;
-                });
-              }}
-              title="Keyboard Shortcuts: 1/2/3/4 Views · ←/→ Forecast · Space Play/Pause · R Sync · L QTH · P PWS · O Off-Grid · X X6100 · T Theme · Esc Close"
-              aria-label="Keyboard Shortcuts"
-              aria-expanded={showHotkeys}
-            >
-              <HelpCircle size={12} />
-              <span>?</span>
-            </button>
-            {showHotkeys && (
-              <div className="hotkey-popover" role="tooltip">
-                <div className="hotkey-pop-title">KEYBOARD SHORTCUTS</div>
-                <div className="hotkey-pop-list">
-                  {HOTKEY_HINTS.map((h) => (
-                    <div key={h.key} className="hotkey-pop-row">
-                      <kbd className="kbd-key">{h.key}</kbd>
-                      <span>{h.desc}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
+          <OperatorHelp mode={mode} summary={summary} packet={!!hfRxMeta}
+            testStation={simulatedPws(dashboard)} home={homeLocation.grid} viewed={activeLocation.grid}
+            onLocations={onOpenLocations} onPws={onOpenPws} onOffline={onOpenOffline} />
         </div>
       </div>
 

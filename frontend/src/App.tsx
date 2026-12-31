@@ -3,7 +3,7 @@ import { createInbox, formatUtc, packetTime } from "./inbox";
 import { InboxContext } from "./inboxContext";
 import { useWeatherLayout } from "./components/WeatherLayout";
 import { WorkspaceProvider } from "./workspace";
-import { effectiveState, feedRows, feedSummary, packetLabel, simulatedPws } from "./feeds";
+import { afterStationUpdate, effectiveState, feedRows, feedSummary, packetLabel, simulatedPws, type ReturnIssue } from "./feeds";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { CommsView } from "./components/CommsView";
@@ -29,6 +29,7 @@ import type {
   HFStation,
   MapLayerFlags,
   PwsConfig,
+  PwsReading,
   SavedLocation,
   ThemePack,
   UnitSystem,
@@ -84,7 +85,10 @@ export default function App() {
   const activeHfRxId = dashboard?.hf_rx_meta?.packet_id ?? null;
   const [inbox] = useState(() => createInbox(api));
   const inboxState = React.useSyncExternalStore(inbox.subscribe, inbox.getSnapshot, inbox.getSnapshot);
-  const [returnFailed, setReturnFailed] = useState("");
+  const [returnIssue, setReturnIssue] = useState<ReturnIssue>(null);
+  const [homeReading, setHomeReading] = useState<PwsReading | null>(null);
+  const viewingPacket = useRef(false);
+  viewingPacket.current = !!activeHfRxId;
   useEffect(() => {
     const refresh = () => { void inbox.refresh(); };
     refresh();
@@ -203,15 +207,15 @@ export default function App() {
         const data = (await resp.json()) as DashboardPayload;
         if (reqId !== dashboardReqIdRef.current) return;
         const label = feedSummary(data);
+        if (!data.hf_rx_meta?.active) setHomeReading(data.weather.pws);
         if (opts?.requireLive && (data.hf_rx_meta?.active || simulatedPws(data) ||
             effectiveState(data.weather.health?.surface) !== "fresh")) {
-          const reason = simulatedPws(data) ? "Clear the simulation in PWS to resume live weather" : "Home data unavailable";
-          setReturnFailed(reason);
-          pushToast(`${reason}. Keeping the selected packet.`, "warn");
+          // Keep the actionable warning in one place so a stale toast cannot outlive a clear.
+          setReturnIssue(simulatedPws(data) ? "simulation" : "unavailable");
           return;
         }
         setSyncFailed(false);
-        setReturnFailed("");
+        setReturnIssue(null);
         setDashboard(data);
         setError(null);
         if (opts?.notify) {
@@ -220,7 +224,7 @@ export default function App() {
         }
       } catch (e) {
         if (reqId !== dashboardReqIdRef.current || isAbortError(e)) return;
-        if (opts?.requireLive) setReturnFailed("Home data unavailable");
+        if (opts?.requireLive) setReturnIssue("unavailable");
         setSyncFailed(true);
         setError(String(e));
         if (opts?.notify) {
@@ -240,7 +244,7 @@ export default function App() {
       dashboardReqIdRef.current++;
       dashboardAbortRef.current?.abort();
       setLoading(false);
-      setReturnFailed("");
+      setReturnIssue(null);
       setDashboard(dash);
       setSyncFailed(false);
       setMode("weather");
@@ -514,12 +518,27 @@ export default function App() {
     }
   };
 
+  const applyPws = async (pws: PwsConfig, reading?: PwsReading | null) => {
+    setConfig(prev => prev && { ...prev, pws });
+    setHomeReading(reading ?? null);
+    setReturnIssue(issue => afterStationUpdate(issue, pws.enabled, pws.prefer_local_surface));
+    pushToast(reading === null ? "PWS reading cleared" : reading
+      ? `PWS simulated · ${reading.station_name}` : `PWS saved · ${pws.station_name || pws.mode}`, "ok");
+    // A pre-change Home request must not reinstate a warning or switch away from a packet.
+    if (pendingPacket.current !== null) return;
+    if (viewingPacket.current) {
+      dashboardReqIdRef.current++;
+      dashboardAbortRef.current?.abort();
+      setLoading(false);
+      return;
+    }
+    const locId = activeLocationRef.current?.id;
+    if (locId) await loadDashboard(locId);
+  };
+
   const handleSavePws = async (pws: Partial<PwsConfig>) => {
     const res = await api.patchConfig({ pws });
-    setConfig((prev) => (prev ? { ...prev, pws: res.config.pws } : res.config));
-    pushToast(`PWS saved: ${res.config.pws.station_name || res.config.pws.mode}`, "ok");
-    const locId = activeLocationRef.current?.id;
-    if (locId && !activeHfRxId) await loadDashboard(locId);
+    await applyPws(res.config.pws);
   };
 
   const closeAllModals = useCallback(() => {
@@ -768,7 +787,12 @@ export default function App() {
               flexShrink: 0,
             }}
           >
-            {returnFailed && <strong style={{ color: "var(--warn)" }}>Still viewing packet · {returnFailed}</strong>}
+            {returnIssue === "simulation" && (
+              <button type="button" className="bracket-btn" onClick={() => setShowPws(true)}>
+                Home is simulated · Open PWS to clear
+              </button>
+            )}
+            {returnIssue === "unavailable" && <strong style={{ color: "var(--warn)" }}>Still viewing packet · Home data unavailable</strong>}
             <button
               type="button"
               className="bracket-btn"
@@ -796,7 +820,7 @@ export default function App() {
                 background: "var(--ok-bg)",
               }}
             >
-              {loading ? "Checking…" : returnFailed ? "Retry live" : "Return to live"} · Home {activeLocation.grid}
+              {loading ? "Checking…" : returnIssue ? "Retry live" : "Return to live"} · Home {activeLocation.grid}
             </button>
           </div>
         </div>
@@ -892,7 +916,7 @@ export default function App() {
 
       </WorkspaceProvider>
 
-      {!(mode === "weather" && desk.focus) && desk.prefs.dock !== "hidden" && (
+      {!(mode === "weather" && (desk.focus || desk.easy)) && desk.prefs.dock !== "hidden" && (
         <WaterfallStrip station={activeStation} theme={activeTheme} bwHz={rfChips.bwHz}
           compact={desk.prefs.dock === "compact"}
           setCompact={value => desk.update({ dock: value ? "compact" : "expanded" })} />
@@ -965,20 +989,11 @@ export default function App() {
       {showPws && (
         <PwsModal
           config={config}
-          dashboard={dashboard}
+          homeReading={homeReading}
+          viewingPacket={!!activeHfRxId}
           onClose={() => setShowPws(false)}
           onSavePws={handleSavePws}
-          onSimulated={async () => {
-            const b = await api.bootstrap();
-            setConfig((prev) => (prev ? { ...prev, pws: b.config.pws } : b.config));
-            if (b.pws_latest && b.config.pws.enabled) {
-              pushToast(`PWS simulated: ${b.pws_latest.station_name}`, "ok");
-            } else {
-              pushToast("PWS reading cleared", "info");
-            }
-            const locId = activeLocationRef.current?.id || activeLocation.id;
-            if (!activeHfRxId) await loadDashboard(locId);
-          }}
+          onReading={applyPws}
         />
       )}
 

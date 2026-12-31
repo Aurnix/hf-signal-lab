@@ -16,6 +16,8 @@ import type {
 } from "../types";
 
 interface Props {
+  easy: boolean;
+  outlookRef: React.RefObject<HTMLButtonElement>;
   dashboard: DashboardPayload | null;
   units: UnitSystem;
   forecastModel?: string;
@@ -660,6 +662,7 @@ function PartialChart({ rows, tab, units, index, select, mapIndex }: {
 }
 
 export const MeteogramPanel: React.FC<Props> = ({
+  easy, outlookRef,
   dashboard,
   units,
   forecastModel,
@@ -669,7 +672,12 @@ export const MeteogramPanel: React.FC<Props> = ({
   const rawUid = useId();
   const gid = useMemo(() => rawUid.replace(/[^a-zA-Z0-9_-]/g, ""), [rawUid]);
 
-  const [tab, setTab] = useWorkspaceState<ChartTab>("MeteogramPanel.tab", "24h");
+  // WeatherView keys this panel by mode so each mode remembers its own tab.
+  const [selectedTab, setTab] = useWorkspaceState<ChartTab>(
+    easy ? "MeteogramPanel.easyTab" : "MeteogramPanel.tab", easy ? "7day" : "24h"
+  );
+  const noOutlook = Boolean(dashboard?.hf_rx_meta?.active || !dashboard?.weather.daily?.length);
+  const tab = easy && selectedTab === "7day" && noOutlook ? "24h" : selectedTab;
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [pin, setPin] = useState<{ time: number; index: number } | null>(null);
 
@@ -1750,6 +1758,9 @@ export const MeteogramPanel: React.FC<Props> = ({
             ).map((t) => (
               <button
                 key={t}
+                ref={t === "7day" ? outlookRef : undefined}
+                aria-pressed={tab === t}
+                disabled={easy && t === "7day" && noOutlook}
                 className={`bracket-btn ${tab === t ? "active" : ""}`}
                 title={
                   t === "marine"

@@ -1,0 +1,33 @@
+.desk-modes {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.desk-controls .desk-modes .chrome-btn[aria-pressed="true"] {
+  background: var(--sel-bg);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+
+.desk-controls .easy-alerts[data-tone="err"] { color: var(--err); border-color: currentColor; }
+.desk-controls .easy-alerts[data-tone="warn"] { color: var(--warn); }
+.desk-controls .easy-alerts[data-tone="ok"] { color: var(--ok); }
+.conditions-rail > .panel[tabindex="-1"]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.easy-hint {
+  flex: 1;
+  padding-inline: 6px;
+  text-align: right;
+  text-wrap: balance;
+  line-height: 1.3;
+}
+
+@media (max-width: 1100px) {
+  .easy-hint { display: none; }
+  .desk-controls .desk-focus { margin-left: auto; }
+}

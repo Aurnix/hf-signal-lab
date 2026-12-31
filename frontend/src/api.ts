@@ -2,6 +2,7 @@ import type {
   AppConfig,
   BootstrapPayload,
   DashboardPayload,
+  PwsReading,
   SavedLocation,
   SearchCandidate,
   SynopticPayload,
@@ -230,7 +231,7 @@ export const api = {
       body: JSON.stringify({ id, theme }),
     }),
   simulatePws: (body?: Record<string, unknown>) =>
-    jsonReq<{ status: string; config: AppConfig }>("/api/pws/simulate", {
+    jsonReq<{ status: string; config: AppConfig; reading: PwsReading }>("/api/pws/simulate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),

@@ -574,3 +574,24 @@ A simulated personal weather station is marked when its readings contribute to t
 **Verification and remaining limits**
 
 67 backend and 48 frontend tests passed plus the production build and 12 render checks. Browser checks covered a mixed-unit draft and cancellation, measured rate and reserve, the no-time case, simulated packet labels, beacon preview and return to Home. The running server was an older backend. A separate browser test server timed out, so persistence across application startup and partial retry with an earlier run were exercised with an isolated FastAPI client and fixture data. Restart the branch backend once before testing saves, simulated PWS provenance and selective downloads. No live NOAA repair download or RF transfer was attempted.
+
+<a id="station-and-help"></a>
+## Station readings, Easy mode and operator help
+
+### Keeping Home and saved reports separate
+
+- Weather and the X6100 preview show a dash for Feels Like when local temperature, humidity, dew point or wind would make the model's apparent temperature misleading. A pressure reading alone can coexist with the model value. The server omits the mismatched value, and the UI also checks sensor provenance for older servers.
+- A blocked return from a WX2 packet now opens Home's PWS controls directly. Clearing or disabling the simulation dismisses the warning while leaving the packet in view. Choose **Return to live** when ready. A separate provider failure still needs a retry.
+- Indoor readings no longer stand in for outdoor measurements. A request for another saved station skips Home sensors. A configured device must match, and a late poll cannot undo a newer local reading or a clear.
+
+### Things to try
+
+1. Choose **Weather → Easy mode** for quick access to conditions, alerts and the week ahead. Open a day with Space. The forecast timeline should stay paused. **Full controls** brings back the saved panels and waterfall.
+2. Press **?** or choose **Help** in Weather, Comms, Space or Dispatch. Check the feed explanation, station labels, glossary, shortcuts and links. Saved WX2 views have their own guidance.
+3. In **Space**, choose a DX target and open **Twilight 24h**. Gold columns mark shared twilight. Jump to an interval, step with the arrow keys, then choose **Now**. The plot samples estimated solar elevation each minute from −6° through 0° for twilight. It does not extrapolate radio conditions or guarantee a contact.
+
+### Verification
+
+83 Python tests, 54 frontend tests, 12 workspace render checks and the production build passed. The browser checks used simulated WS-2902 readings and an existing simulated WX2 report. Both PWS display fixes passed against the running local server, including the X6100 preview and return to live Home. Easy mode survived a reload and restored the saved layout. Workspace Help and two shared twilight windows across a UTC date boundary were checked in the browser.
+
+Restart the Python process after updating for the additional device, source and polling safeguards. Those cases were covered with local fixtures. No physical station or over-the-air transmission was required.

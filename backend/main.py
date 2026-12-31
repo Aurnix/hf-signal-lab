@@ -318,7 +318,9 @@ async def dashboard(
     lon_f = float(loc["lon"])
 
     async with _use_http_client(request) as client:
-        pws_reading = await poll_pws(pws_cfg, client=client)
+        # A request for a different saved station must not inherit Home sensors.
+        at_home = loc.get("id") == get_active_location(cfg).get("id")
+        pws_reading = await poll_pws(pws_cfg, client=client) if at_home else None
         tasks = [
             get_station_weather(
                 loc,

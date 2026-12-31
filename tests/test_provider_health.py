@@ -287,3 +287,54 @@ def test_metar_wind_without_bearing_does_not_borrow_model_direction_or_claim_cal
     w, _ = query(handler)
     assert w["current"]["wind_kt"] == 12 and w["current"]["wind_dir_deg"] is None
     assert w["current"]["wind_dir_card"] == "—" and not w["current"]["baro_trend_arrow"]
+
+
+@pytest.mark.parametrize("sensor", ["temp_c", "dewp_c", "humidity", "wind_kt", "baro_hpa"])
+def test_pws_never_borrows_apparent_temperature_for_mixed_conditions(sensor):
+    def model(req):
+        if req.url.path.endswith("/forecast"):
+            return httpx.Response(200, json={"current": {
+                "temperature_2m": 12, "apparent_temperature": 10, "weather_code": 0,
+                "wind_speed_10m": 12, "relative_humidity_2m": 80,
+            }})
+        return valid(req)
+
+    station = {"received_at": datetime.now(timezone.utc).isoformat(),
+               "station_name": "Deck", sensor: 1000 if sensor == "baro_hpa" else 0}
+    weather_data, _ = query(model, pws_reading=station)
+    cur = weather_data["current"]
+    assert cur[sensor] == station[sensor]
+    assert "PWS:Deck" in cur["sources"].values()
+    if sensor == "baro_hpa":
+        assert cur["feels_c"] == 10 and cur["sources"]["feels"] == "MODEL"
+    else:
+        assert cur["feels_c"] is cur["feels_f"] is None
+        assert not cur["sources"]["feels"]
+    unfused, _ = query(model, pws_reading=station, prefer_pws=False)
+    assert unfused["current"]["feels_c"] == 10 and unfused["current"]["feels_f"] == 50
+
+
+def test_pws_not_polled_for_other_saved_station(monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend import main
+    home, other = dict(LOC, id="home"), dict(LOC, id="other", lat=37, lon=-122)
+    monkeypatch.setattr(main, "load_config", lambda: {
+        "locations": [home, other], "active_location_id": "home", "pws": {"enabled": True},
+    })
+    monkeypatch.setattr(main, "get_offline_readiness", lambda: {})
+    monkeypatch.setattr(main, "_create_http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(valid)))
+
+    async def station(*args, **kwargs):
+        return {"received_at": datetime.now(timezone.utc).isoformat(), "temp_c": 17}
+
+    async def no_marine(**kwargs):
+        return {"available": False}
+
+    monkeypatch.setattr(main, "poll_pws", station)
+    monkeypatch.setattr(main, "get_marine_conditions", no_marine)
+    client = TestClient(main.app)
+    def surface(loc):
+        return client.get("/api/dashboard", params={"location_id": loc, "include_synoptic": False}).json()["weather"]
+    assert surface("home")["current"]["temp_c"] == 17
+    remote = surface("other")
+    assert remote["pws"] is None and remote["current"]["temp_c"] == 0

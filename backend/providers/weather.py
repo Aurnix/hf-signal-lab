@@ -929,6 +929,8 @@ async def get_station_weather(
     precip_type = "Snow" if (cur.get("snowfall") or 0) > 0 or (hourly and (hourly[0].get("snowfall_cm") or 0) > 0) else "Rain"
     sources: dict[str, str] = {
         "temp": "MODEL",
+        "dewp": "MODEL" if dewp_c is not None else "",
+        "humidity": "MODEL" if humidity is not None else "",
         "baro": "MODEL",
         "wind": "MODEL",
         "sky": "MODEL",
@@ -940,6 +942,7 @@ async def get_station_weather(
             sources["temp"] = f"METAR:{metar['icao']}"
         if metar.get("dewp_c") is not None:
             dewp_c = metar["dewp_c"]
+            sources["dewp"] = f"METAR:{metar['icao']}"
         if metar.get("baro_hpa") is not None:
             baro_hpa = metar["baro_hpa"]
             sources["baro"] = f"METAR:{metar['icao']}"
@@ -965,8 +968,10 @@ async def get_station_weather(
             sources["temp"] = pws_tag
         if pws_reading.get("dewp_c") is not None:
             dewp_c = pws_reading["dewp_c"]
+            sources["dewp"] = pws_tag
         if pws_reading.get("humidity") is not None:
             humidity = pws_reading["humidity"]
+            sources["humidity"] = pws_tag
         if pws_reading.get("baro_hpa") is not None:
             baro_hpa = pws_reading["baro_hpa"]
             sources["baro"] = pws_tag
@@ -977,10 +982,16 @@ async def get_station_weather(
             wind_dir_card = compass_dir(wind_dir_deg)
             sources["wind"] = pws_tag
 
+        # The model's apparent temperature belongs to a different set of
+        # observations. A pressure-only station doesn't change those inputs.
+        if any(sources[key] == pws_tag for key in ("temp", "humidity", "dewp", "wind")):
+            feels_c = None
+    sources["feels"] = "MODEL" if feels_c is not None else ""
+
     if not domestic and health["model"]["state"] == "fresh":
         alerts = _derive_model_advisories(hourly)
 
-    used = []
+    used = [health["pws"]] if any(sources[k].startswith("PWS:") for k in ("humidity", "dewp")) else []
     for field, value in (("temp", temp_c), ("baro", baro_hpa), ("wind", wind_kt), ("sky", cur.get("weather_code"))):
         if value is None and (field != "sky" or cur_abbr == "UNK"):
             sources[field] = ""

@@ -17,6 +17,11 @@ export const presets: Record<string, Layout> = {
   Radio: { ...standard, directory: true, conditions: false, left: 322, dock: "expanded" },
 };
 
+// Easy dividers are temporary. The full desk still controls the waterfall in other workspaces.
+export function weatherLayout(saved: Layout, easy: boolean, sizes: Partial<Pick<Layout, "right" | "split">>) {
+  return easy ? { ...presets.Forecast, ...sizes } : saved;
+}
+
 export const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
 export function restoreLayout(raw: string | null, compact: string | null): Layout {

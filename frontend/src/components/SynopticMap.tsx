@@ -843,7 +843,7 @@ export const SynopticMap: React.FC<Props> = ({
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditable(e.target) || isEditable(document.activeElement)) return;
       if (e.defaultPrevented || document.querySelector(".modal-backdrop,dialog[open]")) return;
-      if (e.target instanceof Element && e.target.closest('button,a,[role="separator"],[role="tab"],[role="slider"],tr[tabindex]')) return;
+      if (e.target instanceof Element && e.target.closest('button,a,summary,[role="button"],[role="separator"],[role="tab"],[role="slider"],tr[tabindex]')) return;
 
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
