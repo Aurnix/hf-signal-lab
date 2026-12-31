@@ -1,6 +1,7 @@
 """Real-time synoptic weather map engine: live MSLP isobars, H/L centers, wind barbs, fronts, radar & grayline."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import asyncio
 import math
 import time
@@ -16,18 +17,31 @@ HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
 NEXRAD_HD_TILE_URL = (
     "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png"
 )
-_CACHE: dict[str, tuple[float, Any]] = {}
+_CACHE_MAX_ENTRIES = 128
+_CACHE: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 
 
 def _cache_get(key: str, ttl_s: float) -> Any | None:
     entry = _CACHE.get(key)
-    if entry and (time.monotonic() - entry[0]) < ttl_s:
+    if entry is not None and (time.monotonic() - entry[0]) < ttl_s:
+        _CACHE.move_to_end(key)
         return entry[1]
     return None
 
 
-def _cache_set(key: str, value: Any) -> Any:
-    _CACHE[key] = (time.monotonic(), value)
+def _cache_get_stale(key: str) -> Any | None:
+    entry = _CACHE.get(key)
+    if entry is not None:
+        _CACHE.move_to_end(key)
+        return entry[1]
+    return None
+
+
+def _cache_set(key: str, value: Any, age_offset_s: float = 0.0) -> Any:
+    _CACHE[key] = (time.monotonic() - age_offset_s, value)
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAX_ENTRIES:
+        _CACHE.popitem(last=False)
     return value
 
 
@@ -146,35 +160,57 @@ def _marching_squares_segments(
                 13: [(e0, e1)],
                 14: [(e3, e0)],
             }
-            segs.extend(table.get(idx, []))
+            for seg_a, seg_b in table.get(idx, []):
+                if math.hypot(seg_b[0] - seg_a[0], seg_b[1] - seg_a[1]) >= 1e-9:
+                    segs.append((seg_a, seg_b))
     return segs
+
+
+def _dedupe_consecutive(pts: list[list[float]]) -> list[list[float]]:
+    out: list[list[float]] = []
+    for p in pts:
+        if not out or p[0] != out[-1][0] or p[1] != out[-1][1]:
+            out.append(p)
+    return out
 
 
 def _stitch_segments(
     segs: list[tuple[tuple[float, float], tuple[float, float]]],
     eps: float = 1e-3,
     decimals: int = 3,
+    min_length: float = 0.0,
 ) -> list[list[list[float]]]:
-    """Chain unordered contour segments into smooth continuous polylines."""
+    """Chain unordered contour segments into smooth continuous polylines, dropping degenerate stubs."""
     if not segs:
         return []
 
     def pt_key(p: tuple[float, float]) -> tuple[int, int]:
         return (int(round(p[0] / eps)), int(round(p[1] / eps)))
 
+    clean_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for a, b in segs:
+        if math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-9:
+            continue
+        if pt_key(a) == pt_key(b):
+            continue
+        clean_segs.append((a, b))
+    if not clean_segs:
+        return []
+
     adj: dict[tuple[int, int], list[int]] = {}
-    for idx, (a, b) in enumerate(segs):
+    for idx, (a, b) in enumerate(clean_segs):
         adj.setdefault(pt_key(a), []).append(idx)
         adj.setdefault(pt_key(b), []).append(idx)
 
-    used = [False] * len(segs)
+    used = [False] * len(clean_segs)
     polylines: list[list[list[float]]] = []
+    min_total_len = max((10.0 ** (-decimals)) * 2.0, min_length)
 
-    for start_idx in range(len(segs)):
+    for start_idx in range(len(clean_segs)):
         if used[start_idx]:
             continue
         used[start_idx] = True
-        a, b = segs[start_idx]
+        a, b = clean_segs[start_idx]
         chain = [a, b]
 
         # Extend forward
@@ -188,8 +224,10 @@ def _stitch_segments(
             if nxt is None:
                 break
             used[nxt] = True
-            p1, p2 = segs[nxt]
-            chain.append(p2 if pt_key(p1) == k else p1)
+            p1, p2 = clean_segs[nxt]
+            cand_pt = p2 if pt_key(p1) == k else p1
+            if pt_key(cand_pt) != k:
+                chain.append(cand_pt)
 
         # Extend backward
         while True:
@@ -202,26 +240,40 @@ def _stitch_segments(
             if nxt is None:
                 break
             used[nxt] = True
-            p1, p2 = segs[nxt]
-            chain.insert(0, p2 if pt_key(p1) == k else p1)
+            p1, p2 = clean_segs[nxt]
+            cand_pt = p2 if pt_key(p1) == k else p1
+            if pt_key(cand_pt) != k:
+                chain.insert(0, cand_pt)
 
-        if len(chain) >= 2:
+        pts = _dedupe_consecutive([[round(p[0], decimals), round(p[1], decimals)] for p in chain])
+        if len(pts) < 3:
+            continue
+
+        if len(pts) >= 4:
             # One pass of Chaikin smoothing for clean meteorological curves
-            pts = [[round(p[0], decimals), round(p[1], decimals)] for p in chain]
-            if len(pts) >= 4:
-                smooth = [pts[0]]
-                for k_i in range(len(pts) - 1):
-                    x0, y0 = pts[k_i]
-                    x1, y1 = pts[k_i + 1]
-                    smooth.append(
-                        [round(0.75 * x0 + 0.25 * x1, decimals), round(0.75 * y0 + 0.25 * y1, decimals)]
-                    )
-                    smooth.append(
-                        [round(0.25 * x0 + 0.75 * x1, decimals), round(0.25 * y0 + 0.75 * y1, decimals)]
-                    )
-                smooth.append(pts[-1])
-                pts = smooth
-            polylines.append(pts)
+            smooth = [pts[0]]
+            for k_i in range(len(pts) - 1):
+                x0, y0 = pts[k_i]
+                x1, y1 = pts[k_i + 1]
+                smooth.append(
+                    [round(0.75 * x0 + 0.25 * x1, decimals), round(0.75 * y0 + 0.25 * y1, decimals)]
+                )
+                smooth.append(
+                    [round(0.25 * x0 + 0.75 * x1, decimals), round(0.25 * y0 + 0.75 * y1, decimals)]
+                )
+            smooth.append(pts[-1])
+            pts = _dedupe_consecutive(smooth)
+
+        if len(pts) < 3 or len({(p[0], p[1]) for p in pts}) < 3:
+            continue
+
+        total_len = sum(
+            math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1])
+            for k in range(len(pts) - 1)
+        )
+        if total_len <= min_total_len:
+            continue
+        polylines.append(pts)
     return polylines
 
 
@@ -281,13 +333,20 @@ def _derive_baroclinic_fronts(
 ) -> list[dict[str, Any]]:
     """Derive approximate cold/warm frontal boundaries along strongest real thermal advection gradients."""
     ny, nx = len(lats), len(lons)
+    if ny < 3 or nx < 3:
+        return []
+    lat_span = abs(lats[-1] - lats[0])
+    lon_span = abs(lons[-1] - lons[0])
+    if max(lat_span, lon_span) < 6.0:
+        return []
+
     cold_pts: list[tuple[float, float, float]] = []
     warm_pts: list[tuple[float, float, float]] = []
 
     for j in range(1, ny - 1):
         for i in range(1, nx - 1):
-            dtdx = (temp_grid[j][i + 1] - temp_grid[j][i - 1]) / max(1e-3, (lons[i + 1] - lons[i - 1]))
-            dtdy = (temp_grid[j + 1][i] - temp_grid[j - 1][i]) / max(1e-3, (lats[j + 1] - lats[j - 1]))
+            dtdx = (temp_grid[j][i + 1] - temp_grid[j][i - 1]) / max(1e-3, abs(lons[i + 1] - lons[i - 1]))
+            dtdy = (temp_grid[j + 1][i] - temp_grid[j - 1][i]) / max(1e-3, abs(lats[j + 1] - lats[j - 1]))
             grad = math.hypot(dtdx, dtdy)
             if grad < 0.35:
                 continue
@@ -309,12 +368,15 @@ def _derive_baroclinic_fronts(
         top = pts[:6]
         # Order southwest->northeast or west->east into a coherent frontal arc
         top.sort(key=lambda p: (p[0] + 0.5 * p[1]))
-        coords = [[round(p[0], 2), round(p[1], 2)] for p in top]
-        if anchor and math.hypot(coords[-1][0] - anchor[0], coords[-1][1] - anchor[1]) < 15.0:
-            if ftype == "cold":
-                coords.append([anchor[0], anchor[1]])
-            else:
-                coords.insert(0, [anchor[0], anchor[1]])
+        coords = _dedupe_consecutive([[round(p[0], 2), round(p[1], 2)] for p in top])
+        if anchor and coords:
+            ax, ay = round(anchor[0], 2), round(anchor[1], 2)
+            if ftype == "cold" and math.hypot(coords[-1][0] - ax, coords[-1][1] - ay) < 15.0:
+                if coords[-1] != [ax, ay]:
+                    coords.append([ax, ay])
+            elif ftype == "warm" and math.hypot(coords[0][0] - ax, coords[0][1] - ay) < 15.0:
+                if coords[0] != [ax, ay]:
+                    coords.insert(0, [ax, ay])
         if len(coords) >= 3:
             fronts.append({"type": ftype, "coordinates": coords})
     return fronts
@@ -334,10 +396,12 @@ async def fetch_rainviewer_manifest(client: httpx.AsyncClient) -> dict[str, Any]
     if cached is not None:
         return cached
     try:
-        r = await client.get("https://api.rainviewer.com/public/weather-maps.json")
+        r = await client.get("https://api.rainviewer.com/public/weather-maps.json", timeout=10.0)
         if r.status_code != 200:
-            return _empty_rainviewer()
+            return _cache_get_stale("rainviewer") or _empty_rainviewer()
         data = r.json()
+        if not isinstance(data, dict):
+            return _cache_get_stale("rainviewer") or _empty_rainviewer()
         host = data.get("host") or "https://tilecache.rainviewer.com"
         radar_past = (data.get("radar") or {}).get("past") or []
         radar_nowcast = (data.get("radar") or {}).get("nowcast") or []
@@ -349,6 +413,7 @@ async def fetch_rainviewer_manifest(client: httpx.AsyncClient) -> dict[str, Any]
                 "tile_url": f"{host}{f['path']}/256/{{z}}/{{x}}/{{y}}/2/1_1.png",
             }
             for f in radar_past[-8:]
+            if isinstance(f, dict) and "time" in f and "path" in f
         ] + [
             {
                 "time": f["time"],
@@ -357,6 +422,7 @@ async def fetch_rainviewer_manifest(client: httpx.AsyncClient) -> dict[str, Any]
                 "tile_url": f"{host}{f['path']}/256/{{z}}/{{x}}/{{y}}/2/1_1.png",
             }
             for f in radar_nowcast[:3]
+            if isinstance(f, dict) and "time" in f and "path" in f
         ]
         sat_ir = ((data.get("satellite") or {}).get("infrared") or [])[-4:]
         sat_frames = [
@@ -366,6 +432,7 @@ async def fetch_rainviewer_manifest(client: httpx.AsyncClient) -> dict[str, Any]
                 "tile_url": f"{host}{f['path']}/256/{{z}}/{{x}}/{{y}}/0/0_0.png",
             }
             for f in sat_ir
+            if isinstance(f, dict) and "time" in f and "path" in f
         ]
         if not sat_frames:
             sat_frames = [
@@ -385,7 +452,7 @@ async def fetch_rainviewer_manifest(client: httpx.AsyncClient) -> dict[str, Any]
             },
         )
     except Exception:
-        return _empty_rainviewer()
+        return _cache_get_stale("rainviewer") or _empty_rainviewer()
 
 
 async def fetch_bbox_metars(
@@ -419,18 +486,24 @@ async def fetch_bbox_metars(
         r = await client.get(
             "https://aviationweather.gov/api/data/metar",
             params={"bbox": bbox, "format": "json"},
+            timeout=10.0,
         )
         if r.status_code != 200:
-            return []
+            return _cache_get_stale(cache_key) or []
         rows = r.json()
         if not isinstance(rows, list):
-            return []
+            return _cache_get_stale(cache_key) or []
         picked: list[dict[str, Any]] = []
         for row in rows:
+            if not isinstance(row, dict):
+                continue
             slat, slon, icao = row.get("lat"), row.get("lon"), row.get("icaoId")
             if slat is None or slon is None or not icao:
                 continue
-            slat_f, slon_f = float(slat), float(slon)
+            try:
+                slat_f, slon_f = float(slat), float(slon)
+            except (TypeError, ValueError):
+                continue
             if any(abs(slat_f - p["lat"]) < min_dlat and abs(slon_f - p["lon"]) < min_dlon for p in picked):
                 continue
             temp_c = row.get("temp")
@@ -452,7 +525,7 @@ async def fetch_bbox_metars(
                 break
         return _cache_set(cache_key, picked)
     except Exception:
-        return []
+        return _cache_get_stale(cache_key) or []
 
 
 async def fetch_regional_metars(
@@ -508,13 +581,20 @@ async def _build_synoptic_payload(
     metar_prefix: str,
     num_batches: int = 2,
     upsample_factor: int = 2,
-) -> tuple[dict[str, Any], bool]:
+    derive_fronts: bool = True,
+    client: httpx.AsyncClient | None = None,
+    cached_rv: dict[str, Any] | None = None,
+    cached_metars: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], bool, bool]:
     lats = [round(lat_min + j * (lat_max - lat_min) / (ny - 1), 3) for j in range(ny)]
     lons = [round(lon_min + i * (lon_max - lon_min) / (nx - 1), 3) for i in range(nx)]
     batches = _chunk_open_meteo_coords(lats, lons, num_batches=num_batches)
 
-    async with httpx.AsyncClient(timeout=14.0, headers=HEADERS) as client:
-        grid_tasks = [
+    close_client = client is None
+    if client is None:
+        client = httpx.AsyncClient(timeout=14.0, headers=HEADERS)
+    try:
+        tasks: list[Any] = [
             client.get(
                 "https://api.open-meteo.com/v1/forecast",
                 params={
@@ -523,26 +603,38 @@ async def _build_synoptic_payload(
                     "current": "pressure_msl,wind_speed_10m,wind_direction_10m,temperature_2m",
                     "forecast_days": 1,
                 },
+                timeout=14.0,
             )
             for _, b_lats, b_lons in batches
         ]
-        rv_req = fetch_rainviewer_manifest(client)
-        metar_req = fetch_bbox_metars(
-            lat_min,
-            lon_min,
-            lat_max,
-            lon_max,
-            client,
-            max_stations=metar_max,
-            min_dlat=metar_dlat,
-            min_dlon=metar_dlon,
-            cache_prefix=metar_prefix,
-        )
-        results = await asyncio.gather(*grid_tasks, rv_req, metar_req, return_exceptions=True)
+        rv_idx: int | None = None
+        if cached_rv is None:
+            rv_idx = len(tasks)
+            tasks.append(fetch_rainviewer_manifest(client))
+        metar_idx: int | None = None
+        if cached_metars is None:
+            metar_idx = len(tasks)
+            tasks.append(
+                fetch_bbox_metars(
+                    lat_min,
+                    lon_min,
+                    lat_max,
+                    lon_max,
+                    client,
+                    max_stations=metar_max,
+                    min_dlat=metar_dlat,
+                    min_dlon=metar_dlon,
+                    cache_prefix=metar_prefix,
+                )
+            )
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        if close_client:
+            await client.aclose()
 
     grid_resps = results[: len(batches)]
-    rv_data = results[len(batches)]
-    metar_pins = results[len(batches) + 1]
+    rv_data = results[rv_idx] if rv_idx is not None else cached_rv
+    metar_pins = results[metar_idx] if metar_idx is not None else cached_metars
 
     pressure_grid: list[list[float]] = [[1013.2] * nx for _ in range(ny)]
     temp_grid: list[list[float]] = [[10.0] * nx for _ in range(ny)]
@@ -550,15 +642,26 @@ async def _build_synoptic_payload(
     v_grid: list[list[float]] = [[0.0] * nx for _ in range(ny)]
     wind_barbs: list[dict[str, Any]] = []
     ok_batches = 0
+    hit_rate_limit = False
 
-    for (start_idx, _, _), resp in zip(batches, grid_resps):
+    for (start_idx, b_lats, _), resp in zip(batches, grid_resps):
+        if isinstance(resp, httpx.Response) and resp.status_code == 429:
+            hit_rate_limit = True
+            continue
         if not (isinstance(resp, httpx.Response) and resp.status_code == 200):
             continue
-        ok_batches += 1
-        items = resp.json()
+        try:
+            items = resp.json()
+        except Exception:
+            continue
         if isinstance(items, dict):
             items = [items]
-        for offset, item in enumerate(items):
+        if not isinstance(items, list) or len(items) < len(b_lats):
+            continue
+        ok_batches += 1
+        for offset, item in enumerate(items[: len(b_lats)]):
+            if not isinstance(item, dict):
+                continue
             idx = start_idx + offset
             if idx >= ny * nx:
                 break
@@ -569,11 +672,11 @@ async def _build_synoptic_payload(
             t_raw = c.get("temperature_2m")
             w_raw = c.get("wind_speed_10m")
             d_raw = c.get("wind_direction_10m")
-            p = float(p_raw) if p_raw is not None else 1013.2
-            t = float(t_raw) if t_raw is not None else 10.0
-            wkmh = float(w_raw) if w_raw is not None else 0.0
+            p = float(p_raw) if isinstance(p_raw, (int, float)) and math.isfinite(p_raw) else 1013.2
+            t = float(t_raw) if isinstance(t_raw, (int, float)) and math.isfinite(t_raw) else 10.0
+            wkmh = float(w_raw) if isinstance(w_raw, (int, float)) and math.isfinite(w_raw) else 0.0
             wkt = kmh_to_kt(wkmh) or 0.0
-            wdir = float(d_raw) if d_raw is not None else 0.0
+            wdir = float(d_raw) if isinstance(d_raw, (int, float)) and math.isfinite(d_raw) else 0.0
             pressure_grid[j][i] = p
             temp_grid[j][i] = t
             # Meteorological vector components (wind blowing FROM wdir)
@@ -607,19 +710,24 @@ async def _build_synoptic_payload(
         )
         stitch_eps = max(1e-5, min(1e-3, cell_span * 0.05))
         decimals = 4 if cell_span < 0.5 else 3
+        min_poly_len = cell_span * 0.5
 
         start_level = int(math.floor(p_min / float(step_hpa)) * step_hpa)
         end_level = int(math.ceil(p_max / float(step_hpa)) * step_hpa)
         isobars: list[dict[str, Any]] = []
         for level in range(start_level, end_level + 1, step_hpa):
             segs = _marching_squares_segments(up_lats, up_lons, up_pressure, float(level))
-            lines = _stitch_segments(segs, eps=stitch_eps, decimals=decimals)
+            lines = _stitch_segments(segs, eps=stitch_eps, decimals=decimals, min_length=min_poly_len)
             if lines:
                 isobars.append({"hpa": level, "lines": lines})
 
         min_prominence = 0.35 if step_hpa >= 4 else 0.25
         centers = _find_pressure_centers(lats, lons, pressure_grid, min_prominence=min_prominence)
-        fronts = _derive_baroclinic_fronts(lats, lons, temp_grid, u_grid, v_grid, centers)
+        fronts = (
+            _derive_baroclinic_fronts(lats, lons, temp_grid, u_grid, v_grid, centers)
+            if derive_fronts
+            else []
+        )
     else:
         p_vals = [b["pressure_hpa"] for b in wind_barbs]
         p_min = min(p_vals) if p_vals else 1013.2
@@ -653,10 +761,23 @@ async def _build_synoptic_payload(
         "rainviewer": rv_payload,
         "grayline": grayline_terminator(),
     }
-    return out, all_ok
+    return out, all_ok, hit_rate_limit
 
 
-async def get_synoptic_map(lat: float, lon: float) -> dict[str, Any]:
+def _merge_stale_synoptic(stale: dict[str, Any], fresh_out: dict[str, Any]) -> dict[str, Any]:
+    merged = {**stale, "grayline": grayline_terminator()}
+    if (fresh_out.get("rainviewer") or {}).get("radar"):
+        merged["rainviewer"] = fresh_out["rainviewer"]
+    if fresh_out.get("metar_pins"):
+        merged["metar_pins"] = fresh_out["metar_pins"]
+    return merged
+
+
+async def get_synoptic_map(
+    lat: float,
+    lon: float,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
     """Fetch high-res 13x17 (221-pt) regional synoptic pressure/wind/temp grid, radar loop, satellite, METARs & grayline."""
     cache_key = f"syn:{round(lat, 1)}:{round(lon, 1)}"
     cached = _cache_get(cache_key, 360.0)
@@ -669,26 +790,68 @@ async def get_synoptic_map(lat: float, lon: float) -> dict[str, Any]:
     lon_min = lon - 18.0
     lon_max = lon + 18.0
 
-    out, all_ok = await _build_synoptic_payload(
-        center_lat=lat,
-        center_lon=lon,
-        lat_min=lat_min,
-        lat_max=lat_max,
-        lon_min=lon_min,
-        lon_max=lon_max,
-        ny=13,
-        nx=17,
-        step_hpa=4,
-        metar_max=36,
-        metar_dlat=0.9,
-        metar_dlon=1.25,
-        metar_prefix="rmetar",
-        num_batches=2,
-        upsample_factor=2,
-    )
-    if all_ok:
-        _cache_set(cache_key, out)
-    return out
+    close_client = client is None
+    if client is None:
+        client = httpx.AsyncClient(timeout=14.0, headers=HEADERS)
+    try:
+        out, all_ok, hit_rate_limit = await _build_synoptic_payload(
+            center_lat=lat,
+            center_lon=lon,
+            lat_min=lat_min,
+            lat_max=lat_max,
+            lon_min=lon_min,
+            lon_max=lon_max,
+            ny=13,
+            nx=17,
+            step_hpa=4,
+            metar_max=36,
+            metar_dlat=0.9,
+            metar_dlon=1.25,
+            metar_prefix="rmetar",
+            num_batches=2,
+            upsample_factor=2,
+            derive_fronts=True,
+            client=client,
+        )
+        if all_ok:
+            _cache_set(cache_key, out)
+            return out
+
+        stale = _cache_get_stale(cache_key)
+        if stale is not None:
+            return _merge_stale_synoptic(stale, out)
+
+        if hit_rate_limit:
+            # Cold-start 429 on 221-pt grid: retry once with a lighter 7x9 single-batch grid
+            lite_out, lite_ok, _ = await _build_synoptic_payload(
+                center_lat=lat,
+                center_lon=lon,
+                lat_min=lat_min,
+                lat_max=lat_max,
+                lon_min=lon_min,
+                lon_max=lon_max,
+                ny=7,
+                nx=9,
+                step_hpa=4,
+                metar_max=36,
+                metar_dlat=0.9,
+                metar_dlon=1.25,
+                metar_prefix="rmetar",
+                num_batches=1,
+                upsample_factor=2,
+                derive_fronts=True,
+                client=client,
+                cached_rv=out["rainviewer"],
+                cached_metars=out["metar_pins"],
+            )
+            if lite_ok:
+                # Cache degraded grid for ~120s so we retry full resolution once rate limit eases
+                _cache_set(cache_key, lite_out, age_offset_s=240.0)
+                return lite_out
+        return out
+    finally:
+        if close_client:
+            await client.aclose()
 
 
 async def get_synoptic_viewport(
@@ -697,6 +860,7 @@ async def get_synoptic_viewport(
     lon_min: float,
     lon_max: float,
     zoom: float = 6.0,
+    client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """Fetch a 11x13 (143-pt) mesoscale synoptic grid tailored to any zoomed/panned map viewport."""
     if lat_max < lat_min:
@@ -732,6 +896,7 @@ async def get_synoptic_viewport(
 
     # Quantize viewport bounds for cache reuse across tiny pans
     ref_span = max(raw_lat_span, raw_lon_span)
+    derive_fronts = ref_span >= 6.0
     quant = 1.0 if ref_span > 16.0 else 0.5 if ref_span >= 6.0 else 0.2 if ref_span >= 2.0 else 0.1
 
     def _q(val: float) -> float:
@@ -749,23 +914,64 @@ async def get_synoptic_viewport(
     else:
         metar_max, metar_dlat, metar_dlon = 48, 0.65, 0.90
 
-    out, all_ok = await _build_synoptic_payload(
-        center_lat=c_lat,
-        center_lon=((c_lon + 180.0) % 360.0) - 180.0,
-        lat_min=q_lat_min,
-        lat_max=q_lat_max,
-        lon_min=q_lon_min,
-        lon_max=q_lon_max,
-        ny=11,
-        nx=13,
-        step_hpa=step_hpa,
-        metar_max=metar_max,
-        metar_dlat=metar_dlat,
-        metar_dlon=metar_dlon,
-        metar_prefix="vmetar",
-        num_batches=2,
-        upsample_factor=2,
-    )
-    if all_ok:
-        _cache_set(cache_key, out)
-    return out
+    close_client = client is None
+    if client is None:
+        client = httpx.AsyncClient(timeout=14.0, headers=HEADERS)
+    try:
+        out, all_ok, hit_rate_limit = await _build_synoptic_payload(
+            center_lat=c_lat,
+            center_lon=((c_lon + 180.0) % 360.0) - 180.0,
+            lat_min=q_lat_min,
+            lat_max=q_lat_max,
+            lon_min=q_lon_min,
+            lon_max=q_lon_max,
+            ny=11,
+            nx=13,
+            step_hpa=step_hpa,
+            metar_max=metar_max,
+            metar_dlat=metar_dlat,
+            metar_dlon=metar_dlon,
+            metar_prefix="vmetar",
+            num_batches=2,
+            upsample_factor=2,
+            derive_fronts=derive_fronts,
+            client=client,
+        )
+        if all_ok:
+            _cache_set(cache_key, out)
+            return out
+
+        stale = _cache_get_stale(cache_key)
+        if stale is not None:
+            return _merge_stale_synoptic(stale, out)
+
+        if hit_rate_limit:
+            # Cold-start 429 on 143-pt viewport grid: retry once with a lighter 5x7 single-batch grid
+            lite_out, lite_ok, _ = await _build_synoptic_payload(
+                center_lat=c_lat,
+                center_lon=((c_lon + 180.0) % 360.0) - 180.0,
+                lat_min=q_lat_min,
+                lat_max=q_lat_max,
+                lon_min=q_lon_min,
+                lon_max=q_lon_max,
+                ny=5,
+                nx=7,
+                step_hpa=step_hpa,
+                metar_max=metar_max,
+                metar_dlat=metar_dlat,
+                metar_dlon=metar_dlon,
+                metar_prefix="vmetar",
+                num_batches=1,
+                upsample_factor=2,
+                derive_fronts=derive_fronts,
+                client=client,
+                cached_rv=out["rainviewer"],
+                cached_metars=out["metar_pins"],
+            )
+            if lite_ok:
+                _cache_set(cache_key, lite_out, age_offset_s=240.0)
+                return lite_out
+        return out
+    finally:
+        if close_client:
+            await client.aclose()

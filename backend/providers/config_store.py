@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -10,6 +14,7 @@ from .maidenhead import latlon_to_maidenhead
 
 CONFIG_DIR = Path.home() / ".hf-signal-lab"
 CONFIG_PATH = CONFIG_DIR / "config.json"
+_CONFIG_LOCK = threading.RLock()
 
 
 def default_config() -> dict[str, Any]:
@@ -120,6 +125,8 @@ def load_config() -> dict[str, Any]:
         return base
     try:
         stored = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if not isinstance(stored, dict):
+            return base
         # Deep-merge top-level dicts so new keys from upgrades always appear
         for k, v in stored.items():
             if isinstance(v, dict) and isinstance(base.get(k), dict):
@@ -129,17 +136,48 @@ def load_config() -> dict[str, Any]:
             else:
                 base[k] = v
         # Ensure active_location_id points to an existing location
-        loc_ids = {loc["id"] for loc in base.get("locations", [])}
-        if base.get("active_location_id") not in loc_ids and base.get("locations"):
-            base["active_location_id"] = base["locations"][0]["id"]
+        locs = base.get("locations")
+        if isinstance(locs, list) and locs:
+            loc_ids = {loc["id"] for loc in locs if isinstance(loc, dict) and "id" in loc}
+            if base.get("active_location_id") not in loc_ids and loc_ids:
+                base["active_location_id"] = next(
+                    loc["id"] for loc in locs if isinstance(loc, dict) and "id" in loc
+                )
         return base
     except Exception:
         return base
 
 
 def save_config(cfg: dict[str, Any]) -> dict[str, Any]:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    """Atomically write config.json via temp file in same directory + os.replace."""
+    payload = json.dumps(cfg, indent=2)
+    with _CONFIG_LOCK:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(
+            dir=str(CONFIG_DIR),
+            prefix=".config.",
+            suffix=".tmp",
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                tmp_file.write(payload)
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            for attempt in range(3):
+                try:
+                    os.replace(tmp_path, CONFIG_PATH)
+                    tmp_path = ""
+                    break
+                except PermissionError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
     return cfg
 
 

@@ -1,6 +1,7 @@
 """Live NOAA SWPC Space Weather & QTH-calibrated HF Band Propagation engine."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import asyncio
 import math
 import time
@@ -12,18 +13,31 @@ import httpx
 from .maidenhead import solar_elevation_deg
 
 HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0"}
-_CACHE: dict[str, tuple[float, Any]] = {}
+_CACHE_MAX_ENTRIES = 32
+_CACHE: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 
 
 def _cache_get(key: str, ttl_s: float) -> Any | None:
     entry = _CACHE.get(key)
-    if entry and (time.monotonic() - entry[0]) < ttl_s:
+    if entry is not None and (time.monotonic() - entry[0]) < ttl_s:
+        _CACHE.move_to_end(key)
+        return entry[1]
+    return None
+
+
+def _cache_get_stale(key: str) -> Any | None:
+    entry = _CACHE.get(key)
+    if entry is not None:
+        _CACHE.move_to_end(key)
         return entry[1]
     return None
 
 
 def _cache_set(key: str, value: Any) -> Any:
     _CACHE[key] = (time.monotonic(), value)
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAX_ENTRIES:
+        _CACHE.popitem(last=False)
     return value
 
 
@@ -153,33 +167,58 @@ def _compute_hf_propagation(
     }
 
 
-async def get_space_weather(lat: float = 40.79, lon: float = -77.86) -> dict[str, Any]:
+async def get_space_weather(
+    lat: float = 40.79,
+    lon: float = -77.86,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
     """Fetch live NOAA SWPC solar & geomagnetic telemetry and compute QTH propagation."""
     cached = _cache_get("swpc_raw", 300.0)
     if cached is None:
-        async with httpx.AsyncClient(timeout=10.0, headers=HEADERS) as client:
-            urls = {
-                "sfi": "https://services.swpc.noaa.gov/products/summary/10cm-flux.json",
-                "kp": "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json",
-                "wind": "https://services.swpc.noaa.gov/products/summary/solar-wind-speed.json",
-                "mag": "https://services.swpc.noaa.gov/products/summary/solar-wind-mag-field.json",
-                "xray": "https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json",
-                "scales": "https://services.swpc.noaa.gov/products/noaa-scales.json",
-                "sunspots": "https://services.swpc.noaa.gov/json/solar-cycle/observed-solar-cycle-indices.json",
-            }
+        stale = _cache_get_stale("swpc_raw")
+        urls = {
+            "sfi": "https://services.swpc.noaa.gov/products/summary/10cm-flux.json",
+            "kp": "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json",
+            "wind": "https://services.swpc.noaa.gov/products/summary/solar-wind-speed.json",
+            "mag": "https://services.swpc.noaa.gov/products/summary/solar-wind-mag-field.json",
+            "xray": "https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json",
+            "scales": "https://services.swpc.noaa.gov/products/noaa-scales.json",
+            "sunspots": "https://services.swpc.noaa.gov/json/solar-cycle/observed-solar-cycle-indices.json",
+        }
+        close_client = client is None
+        if client is None:
+            client = httpx.AsyncClient(timeout=10.0, headers=HEADERS)
+        try:
             resps = await asyncio.gather(
-                *(client.get(u) for u in urls.values()), return_exceptions=True
+                *(client.get(u, timeout=10.0) for u in urls.values()), return_exceptions=True
             )
-            raw: dict[str, Any] = {}
-            for key, resp in zip(urls.keys(), resps):
-                if isinstance(resp, httpx.Response) and resp.status_code == 200:
-                    try:
-                        raw[key] = resp.json()
-                    except Exception:
-                        raw[key] = None
-                else:
-                    raw[key] = None
+        finally:
+            if close_client:
+                await client.aclose()
+
+        raw: dict[str, Any] = {}
+        ok_count = 0
+        for key, resp in zip(urls.keys(), resps):
+            parsed = None
+            if isinstance(resp, httpx.Response) and resp.status_code == 200:
+                try:
+                    parsed = resp.json()
+                    ok_count += 1
+                except Exception:
+                    parsed = None
+            if parsed is not None:
+                raw[key] = parsed
+            elif isinstance(stale, dict) and stale.get(key) is not None:
+                raw[key] = stale[key]
+            else:
+                raw[key] = None
+
+        if ok_count > 0:
             cached = _cache_set("swpc_raw", raw)
+        elif isinstance(stale, dict):
+            cached = stale
+        else:
+            cached = raw
 
     # Parse SFI (supports both list[{"flux": ...}] and legacy dict{"Flux": ...})
     sfi = 140.0
@@ -252,9 +291,9 @@ async def get_space_weather(lat: float = 40.79, lon: float = -77.86) -> dict[str
     xray_flux = 1.2e-6
     xray_series: list[dict[str, Any]] = []
     if isinstance(cached.get("xray"), list):
-        long_rows = [r for r in cached["xray"] if r.get("energy") == "0.1-0.8nm"]
+        long_rows = [r for r in cached["xray"] if isinstance(r, dict) and r.get("energy") == "0.1-0.8nm"]
         if not long_rows:
-            long_rows = cached["xray"]
+            long_rows = [r for r in cached["xray"] if isinstance(r, dict)]
         step = max(1, len(long_rows) // 48)
         for row in long_rows[::step]:
             try:

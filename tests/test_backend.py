@@ -163,3 +163,275 @@ def test_bilinear_upsample_and_viewport_validation():
     # Invalid lat bounds should reject cleanly (422)
     bad = client.get("/api/synoptic/viewport", params={"lat_min": 95, "lat_max": 100, "lon_min": -80, "lon_max": -70})
     assert bad.status_code == 422
+
+
+def test_degenerate_contour_filtering():
+    # Identical-coordinate stub observed in live output
+    assert _stitch_segments([((-76.255, 39.5495), (-76.255, 39.5495))]) == []
+    # Lone 2-point stub (< 3 vertices)
+    assert _stitch_segments([((-76.0, 39.0), (-75.5, 39.0))]) == []
+    # Backtrack spike (only 2 distinct vertices)
+    assert _stitch_segments([((0.0, 0.0), (1.0, 0.0)), ((1.0, 0.0), (0.0, 0.0))]) == []
+    # Valid 3-point chain with interleaved zero-length segment stays intact without duplicates
+    valid = _stitch_segments(
+        [
+            ((0.0, 0.0), (1.0, 0.0)),
+            ((1.0, 0.0), (1.0, 0.0)),
+            ((1.0, 0.0), (1.0, 1.0)),
+        ]
+    )
+    assert len(valid) == 1
+    assert valid[0] == [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
+
+    # Exact grid corner matching contour level must not produce zero-length segments
+    lats = [39.0, 40.0, 41.0]
+    lons = [-77.0, -76.0, -75.0]
+    grid = [
+        [1012.0, 1011.0, 1010.0],
+        [1011.0, 1010.0, 1009.0],
+        [1010.0, 1009.0, 1008.0],
+    ]
+    segs = _marching_squares_segments(lats, lons, grid, 1012.0)
+    assert all((a[0] != b[0] or a[1] != b[1]) for a, b in segs)
+    assert _stitch_segments(segs) == []
+
+
+def test_baroclinic_fronts_suppressed_on_small_viewport():
+    from backend.providers.synoptic import _derive_baroclinic_fronts
+
+    # 3° x 3° mesoscale viewport: suppress fronts even with extreme gradient & wind
+    lats_small = [39.0, 40.0, 41.0, 42.0]
+    lons_small = [-79.0, -78.0, -77.0, -76.0]
+    temp_grid = [[5.0, 10.0, 15.0, 20.0] for _ in range(4)]
+    u_grid = [[25.0] * 4 for _ in range(4)]
+    v_grid = [[0.0] * 4 for _ in range(4)]
+    assert _derive_baroclinic_fronts(lats_small, lons_small, temp_grid, u_grid, v_grid, []) == []
+
+    # 9° x 9° synoptic domain: strong advection should derive cold front
+    lats_big = [36.0, 39.0, 42.0, 45.0]
+    lons_big = [-84.0, -81.0, -78.0, -75.0]
+    temp_big = [[0.0, 8.0, 16.0, 24.0] for _ in range(4)]
+    fronts = _derive_baroclinic_fronts(lats_big, lons_big, temp_big, u_grid, v_grid, [])
+    assert any(f["type"] == "cold" and len(f["coordinates"]) >= 3 for f in fronts)
+
+
+def test_metar_condition_reconciliation():
+    from backend.providers.weather import _decode_metar_ceiling, _reconcile_condition
+
+    # Clear/BKN METAR overrides pure cloud-cover Open-Meteo OVC
+    assert _reconcile_condition(3, "Overcast", "OVC", {"cloud_cover": "CLR", "wx_string": ""}) == (
+        "Clear Sky",
+        "CLR",
+    )
+    assert _reconcile_condition(3, "Overcast", "OVC", {"cloud_cover": "BKN", "wx_string": ""}) == (
+        "Mostly Cloudy",
+        "BKN",
+    )
+    assert _reconcile_condition(0, "Clear Sky", "CLR", {"cloud_cover": "OVC", "wx_string": ""}) == (
+        "Overcast",
+        "OVC",
+    )
+    # Keep Open-Meteo precip/snow when METAR omits wxString
+    assert _reconcile_condition(71, "Light Snow", "SN-", {"cloud_cover": "OVC", "wx_string": ""}) == (
+        "Light Snow",
+        "SN-",
+    )
+    assert _reconcile_condition(63, "Moderate Rain", "RA", {"cloud_cover": "BKN", "wx_string": ""}) == (
+        "Moderate Rain",
+        "RA",
+    )
+    # Active METAR wx_string takes precedence over model
+    assert _reconcile_condition(3, "Overcast", "OVC", {"cloud_cover": "OVC", "wx_string": "-SN BR"}) == (
+        "Light Snow",
+        "SN-",
+    )
+    assert _reconcile_condition(3, "Overcast", "OVC", {"cloud_cover": "OVC", "wx_string": "+RA"}) == (
+        "Heavy Rain",
+        "RA+",
+    )
+    assert _reconcile_condition(0, "Clear Sky", "CLR", {"cloud_cover": "CLR", "wx_string": "FG"}) == (
+        "Fog",
+        "FG",
+    )
+    # Ceiling cover ranking must not downgrade SCT to FEW
+    assert _decode_metar_ceiling([{"cover": "SCT", "base": 2500}, {"cover": "FEW", "base": 6000}]) == (
+        None,
+        "SCT",
+    )
+
+
+def test_bounded_cache_eviction_and_stale_fallbacks(monkeypatch):
+    import asyncio
+    import time
+    import httpx
+    from backend.providers import space_weather, synoptic, weather
+
+    # 1. Bounded LRU eviction
+    weather._CACHE.clear()
+    for i in range(weather._CACHE_MAX_ENTRIES + 25):
+        weather._cache_set(f"k:{i}", i)
+    assert len(weather._CACHE) == weather._CACHE_MAX_ENTRIES
+    assert "k:0" not in weather._CACHE
+    assert f"k:{weather._CACHE_MAX_ENTRIES + 24}" in weather._CACHE
+    weather._CACHE.clear()
+
+    # 2. weather.fetch_open_meteo stale-on-429
+    om_key = "om:40.790:-77.860:best_match"
+    om_stale = {"current": {"temperature_2m": 5.5}, "hourly": {}, "daily": {}}
+    weather._CACHE[om_key] = (time.monotonic() - 999.0, om_stale)
+
+    def om_429_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": True})
+
+    # 3. weather.fetch_nws_alerts stale-on-503 (must not overwrite with [])
+    nws_key = "nws:40.79:-77.86"
+    nws_stale = [{"id": "a1", "event": "Winter Weather Advisory"}]
+    weather._CACHE[nws_key] = (time.monotonic() - 999.0, nws_stale)
+
+    def nws_503_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="Service Unavailable")
+
+    # 4. weather.fetch_metar_taf stale-on-502
+    metar_key = "metar:KUNV"
+    metar_stale = {"icao": "KUNV", "raw_metar": "KUNV 010000Z 00000KT CLR", "raw_taf": "TAF KUNV"}
+    weather._CACHE[metar_key] = (time.monotonic() - 999.0, metar_stale)
+
+    def avwx_502_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, text="Bad Gateway")
+
+    # 5. space_weather stale-on-all-fail
+    space_weather._CACHE.clear()
+    swpc_stale = {
+        "sfi": [{"flux": 155}],
+        "kp": [["time_tag", "kp", "a_running"], ["2026-12-30", "3.0", "15"]],
+        "wind": None,
+        "mag": None,
+        "xray": None,
+        "scales": None,
+        "sunspots": None,
+    }
+    space_weather._CACHE["swpc_raw"] = (time.monotonic() - 999.0, swpc_stale)
+
+    async def run_stale_checks():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(om_429_handler)) as c:
+            res = await weather.fetch_open_meteo(40.79, -77.86, client=c)
+            assert res == om_stale
+        async with httpx.AsyncClient(transport=httpx.MockTransport(nws_503_handler)) as c:
+            alerts = await weather.fetch_nws_alerts(40.79, -77.86, client=c)
+            assert alerts == nws_stale
+            assert weather._CACHE[nws_key][1] == nws_stale
+        async with httpx.AsyncClient(transport=httpx.MockTransport(avwx_502_handler)) as c:
+            metar = await weather.fetch_metar_taf("KUNV", 40.79, -77.86, client=c)
+            assert metar == metar_stale
+            swx = await space_weather.get_space_weather(40.79, -77.86, client=c)
+            assert swx["sfi"] == 155.0
+            assert swx["kp"] == 3.0
+
+    asyncio.run(run_stale_checks())
+    weather._CACHE.clear()
+    space_weather._CACHE.clear()
+
+    # 6. synoptic cold-start 429 falls back cleanly to lighter single-batch grid
+    synoptic._CACHE.clear()
+    call_sizes: list[int] = []
+
+    def syn_429_fallback_handler(req: httpx.Request) -> httpx.Response:
+        if "open-meteo.com" in str(req.url):
+            lats = [float(x) for x in req.url.params["latitude"].split(",")]
+            call_sizes.append(len(lats))
+            if len(lats) > 70:
+                return httpx.Response(429, json={"error": True})
+            payload = [
+                {
+                    "current": {
+                        "pressure_msl": 1004.0 + (i % 9) * 2.0,
+                        "wind_speed_10m": 18.0,
+                        "wind_direction_10m": 290.0,
+                        "temperature_2m": 4.0 + (i // 9) * 1.5,
+                    }
+                }
+                for i in range(len(lats))
+            ]
+            return httpx.Response(200, json=payload)
+        if "rainviewer.com" in str(req.url):
+            return httpx.Response(200, json={"host": "https://tilecache.rainviewer.com", "radar": {"past": [], "nowcast": []}})
+        return httpx.Response(200, json=[])
+
+    async def run_syn_checks():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(syn_429_fallback_handler)) as c:
+            out = await synoptic.get_synoptic_map(40.8, -77.9, client=c)
+            assert out["grid_resolution"] == "7x9"
+            assert out["grid_points"] == 63
+            assert len(out["wind_barbs"]) == 63
+            assert len(out["isobars"]) >= 1
+            for iso in out["isobars"]:
+                for line in iso["lines"]:
+                    assert len(line) >= 3
+
+            # Small mesoscale viewport (<6 deg) also falls back to 5x7 and suppresses fronts
+            vp = await synoptic.get_synoptic_viewport(39.0, 42.0, -79.0, -76.0, zoom=8.0, client=c)
+            assert vp["grid_resolution"] in ("11x13", "5x7")
+            assert vp["fronts"] == []
+
+    asyncio.run(run_syn_checks())
+    assert any(s > 70 for s in call_sizes)
+    assert 63 in call_sizes
+    synoptic._CACHE.clear()
+
+
+def test_atomic_config_save_concurrent(tmp_path, monkeypatch):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.providers import config_store
+
+    cfg_dir = tmp_path / ".hf-signal-lab"
+    cfg_path = cfg_dir / "config.json"
+    monkeypatch.setattr(config_store, "CONFIG_DIR", cfg_dir)
+    monkeypatch.setattr(config_store, "CONFIG_PATH", cfg_path)
+
+    def write_worker(i: int):
+        cfg = config_store.default_config()
+        cfg["callsign"] = f"W{i:03d}XYZ"
+        cfg["radio"]["vfo_a_hz"] = 7000000 + i
+        config_store.save_config(cfg)
+        raw = cfg_path.read_text(encoding="utf-8")
+        parsed = json.loads(raw)
+        assert "callsign" in parsed
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(write_worker, range(24)))
+
+    final = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert final["callsign"].startswith("W")
+    assert list(cfg_dir.glob("*.tmp")) == []
+
+
+def test_lifespan_shared_client_and_validation():
+    # PWS falsy zero values (0F, 0% RH) must not fall back to indoor readings
+    clear_latest_pws()
+    r = ingest_ecowitt_payload(
+        {"tempf": 0, "tempinf": 71.0, "humidity": 0, "humidityin": 45, "baromrelin": 30.0}
+    )
+    assert r["temp_f"] == 32.0 - 32.0
+    assert r["humidity"] == 0.0
+    clear_latest_pws()
+
+    # Lifespan creates & closes shared AsyncClient; malformed JSON yields 400 (not 500)
+    with TestClient(app) as client:
+        assert app.state.http_client is not None
+        assert not app.state.http_client.is_closed
+        bad_patch = client.patch(
+            "/api/config",
+            content=b"{not-json",
+            headers={"content-type": "application/json"},
+        )
+        assert bad_patch.status_code == 400
+        bad_pws = client.post(
+            "/api/pws/ecowitt",
+            content=b"{bad-json",
+            headers={"content-type": "application/json"},
+        )
+        assert bad_pws.status_code == 400
+        bad_loc = client.post("/api/locations", json={"name": "Bad", "lat": 999, "lon": 0})
+        assert bad_loc.status_code == 422
+    assert app.state.http_client is None

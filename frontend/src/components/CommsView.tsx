@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Mail, Send, Terminal } from "lucide-react";
+import { fmtBaro, fmtTemp, fmtWind } from "../api";
 import type {
   AppConfig,
   BulletinItem,
@@ -63,8 +64,10 @@ const CRC32_TABLE = (() => {
   return t;
 })();
 
+const TEXT_ENCODER = new TextEncoder();
+
 function crc32Hex(input: string): string {
-  const bytes = new TextEncoder().encode(input);
+  const bytes = TEXT_ENCODER.encode(input);
   let crc = 0xffffffff;
   for (let i = 0; i < bytes.length; i++) {
     crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
@@ -73,7 +76,8 @@ function crc32Hex(input: string): string {
 }
 
 function formatHexDump(text: string, maxBytes = 256): string {
-  const bytes = new TextEncoder().encode(text).slice(0, maxBytes);
+  if (!text) return "";
+  const bytes = TEXT_ENCODER.encode(text).slice(0, maxBytes);
   const lines: string[] = [];
   for (let off = 0; off < bytes.length; off += 16) {
     const chunk = bytes.slice(off, off + 16);
@@ -111,10 +115,30 @@ export const CommsView: React.FC<Props> = ({
 
   const constRef = useRef<HTMLCanvasElement | null>(null);
   const seqRef = useRef(0);
+  const msgIdRef = useRef(0);
   const burstRef = useRef<TxBurstState | null>(null);
+  const txTimeoutsRef = useRef<number[]>([]);
+  const unmountedRef = useRef(false);
+  const seededRef = useRef(false);
+  const lastLocIdRef = useRef<string | null>(null);
 
   const bulletins: BulletinItem[] = dashboard?.bulletins ?? [];
   const bundle = dashboard?.wx_bundle;
+
+  const clearTxTimeouts = () => {
+    for (const id of txTimeoutsRef.current) {
+      window.clearTimeout(id);
+    }
+    txTimeoutsRef.current = [];
+  };
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      clearTxTimeouts();
+    };
+  }, []);
 
   const appendFrame = (
     dir: "TX" | "RX" | "SYS",
@@ -151,76 +175,122 @@ export const CommsView: React.FC<Props> = ({
     return frame;
   };
 
-  // Seed initial realistic session exchange + ARQ frame log from live QTH weather
+  // Seed initial realistic session exchange + ARQ frame log, and log QTH switches
   useEffect(() => {
-    if (!dashboard || messages.length > 0) return;
+    if (!dashboard) return;
+    if (dashboard.location.id !== location.id) return;
+
     const now = new Date().toISOString().slice(11, 19) + "Z";
     const cur = dashboard.weather.current;
     const m = dashboard.wx_bundle.metrics;
-    const sysText = `ARQ LINK READY [SIMULATED] · PEER ${activePeer} · MCS 6 (16-QAM / LDPC 2/3 IR-HARQ)`;
-    const wxText = `WX PKT #01: ${location.name} (${location.grid}) ${cur.temp_f}°F | ${cur.baro_hpa} hPa | ${cur.wind_dir_card} ${cur.wind_kt}kt | ${cur.condition}`;
-    const propText = `PROP BULLETIN: SFI ${Math.round(dashboard.space_weather.sfi)} · Kp ${dashboard.space_weather.kp} · X-Ray ${dashboard.space_weather.xray_class} · MUF ${dashboard.space_weather.propagation.muf_mhz} MHz`;
+    const tempStr = fmtTemp(cur.temp_f, cur.temp_c, config.units);
+    const baroStr = fmtBaro(cur.baro_hpa, cur.baro_inhg, config.units);
+    const windStr = fmtWind(
+      cur.wind_dir_card,
+      cur.wind_kt,
+      cur.gust_kt,
+      cur.wind_kmh,
+      cur.gust_kmh,
+      config.units
+    );
 
-    setMessages([
-      { id: "m1", ts: now, dir: "SYS", from: "FIREBALL-TNC", text: sysText, meta: "READY FOR PHASE 2 DAEMON" },
-      { id: "m2", ts: now, dir: "RX", from: activePeer, text: wxText, meta: `CRC-OK · ${m.fireball_l4_est_bytes} B L4-RWKV (${m.effective_ratio}x)` },
-      { id: "m3", ts: now, dir: "RX", from: "NOAA-SWPC", text: propText, meta: "VERIFIED LIVE SWPC" },
-    ]);
+    if (!seededRef.current) {
+      seededRef.current = true;
+      lastLocIdRef.current = location.id;
+      const sysText = `ARQ LINK READY [SIMULATED] · PEER ${activePeer} · MCS 6 (16-QAM / LDPC 2/3 IR-HARQ)`;
+      const wxText = `WX PKT #01: ${location.name} (${location.grid}) ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`;
+      const propText = `PROP BULLETIN: SFI ${Math.round(dashboard.space_weather.sfi)} · Kp ${dashboard.space_weather.kp} · X-Ray ${dashboard.space_weather.xray_class} · MUF ${dashboard.space_weather.propagation.muf_mhz} MHz`;
 
-    seqRef.current = 0;
-    const f1 = {
-      seq: 1,
-      ts: now,
-      dir: "SYS" as const,
-      peer: "FIREBALL-TNC",
-      label: "LINK INIT",
-      mcs: "MCS 4",
-      rawBytes: 48,
-      l4Bytes: 48,
-      ratio: 1.0,
-      rv: "RV0" as const,
-      crc32: crc32Hex(sysText),
-      snrDb: 11.6,
-      ok: true,
-      payload: sysText,
-    };
-    const f2 = {
-      seq: 2,
-      ts: now,
-      dir: "RX" as const,
-      peer: activePeer,
-      label: "WX_BUNDLE_V1",
-      mcs: "MCS 6",
-      rawBytes: m.compact_json_bytes,
-      l4Bytes: m.fireball_l4_est_bytes,
-      ratio: m.effective_ratio,
-      rv: "RV0" as const,
-      crc32: crc32Hex(JSON.stringify(dashboard.wx_bundle.bundle)),
-      snrDb: 12.1,
-      ok: true,
-      payload: wxText,
-    };
-    const f3 = {
-      seq: 3,
-      ts: now,
-      dir: "RX" as const,
-      peer: "NOAA-SWPC",
-      label: "PROP BULLETIN",
-      mcs: "MCS 6",
-      rawBytes: new TextEncoder().encode(propText).length,
-      l4Bytes: Math.max(16, Math.round(new TextEncoder().encode(propText).length / 2.2)),
-      ratio: 2.2,
-      rv: "RV1" as const,
-      crc32: crc32Hex(propText),
-      snrDb: 10.4,
-      ok: true,
-      payload: propText,
-    };
-    seqRef.current = 3;
-    setFrames([f3, f2, f1]);
-  }, [dashboard, activePeer, location.grid, location.name, messages.length]);
+      setMessages([
+        { id: "m1", ts: now, dir: "SYS", from: "FIREBALL-TNC", text: sysText, meta: "READY FOR PHASE 2 DAEMON" },
+        { id: "m2", ts: now, dir: "RX", from: activePeer, text: wxText, meta: `CRC-OK · ${m.fireball_l4_est_bytes} B L4-RWKV (${m.effective_ratio}x)` },
+        { id: "m3", ts: now, dir: "RX", from: "NOAA-SWPC", text: propText, meta: "VERIFIED LIVE SWPC" },
+      ]);
+
+      seqRef.current = 0;
+      const f1 = {
+        seq: 1,
+        ts: now,
+        dir: "SYS" as const,
+        peer: "FIREBALL-TNC",
+        label: "LINK INIT",
+        mcs: "MCS 4",
+        rawBytes: 48,
+        l4Bytes: 48,
+        ratio: 1.0,
+        rv: "RV0" as const,
+        crc32: crc32Hex(sysText),
+        snrDb: 11.6,
+        ok: true,
+        payload: sysText,
+      };
+      const f2 = {
+        seq: 2,
+        ts: now,
+        dir: "RX" as const,
+        peer: activePeer,
+        label: "WX_BUNDLE_V1",
+        mcs: "MCS 6",
+        rawBytes: m.compact_json_bytes,
+        l4Bytes: m.fireball_l4_est_bytes,
+        ratio: m.effective_ratio,
+        rv: "RV0" as const,
+        crc32: crc32Hex(JSON.stringify(dashboard.wx_bundle.bundle ?? {})),
+        snrDb: 12.1,
+        ok: true,
+        payload: wxText,
+      };
+      const propRawBytes = TEXT_ENCODER.encode(propText).length;
+      const f3 = {
+        seq: 3,
+        ts: now,
+        dir: "RX" as const,
+        peer: "NOAA-SWPC",
+        label: "PROP BULLETIN",
+        mcs: "MCS 6",
+        rawBytes: propRawBytes,
+        l4Bytes: Math.max(16, Math.round(propRawBytes / 2.2)),
+        ratio: 2.2,
+        rv: "RV1" as const,
+        crc32: crc32Hex(propText),
+        snrDb: 10.4,
+        ok: true,
+        payload: propText,
+      };
+      seqRef.current = 3;
+      setFrames([f3, f2, f1]);
+      return;
+    }
+
+    if (lastLocIdRef.current !== location.id) {
+      lastLocIdRef.current = location.id;
+      msgIdRef.current += 1;
+      const id = `qth-${msgIdRef.current}-${location.id}`;
+      setMessages((prev) => [
+        ...prev.slice(-40),
+        {
+          id,
+          ts: now,
+          dir: "SYS",
+          from: "FIREBALL-TNC",
+          text: `QTH SWITCHED → ${location.name} (${location.grid}) · ${tempStr} | ${baroStr} | ${windStr} | ${cur.condition}`,
+          meta: `QTH SYNC · ${m.fireball_l4_est_bytes} B L4 (${m.effective_ratio}x)`,
+        },
+      ]);
+    }
+  }, [dashboard, activePeer, config.units, location.grid, location.id, location.name]);
+
+  const finishTxBurst = () => {
+    burstRef.current = null;
+    if (unmountedRef.current) return;
+    setTxBurstActive(false);
+    setTxBurstProgress(0);
+    setEvmReadout(4.2);
+    setPhaseErr(1.2);
+  };
 
   const triggerTxBurst = (label: string, rv: "RV0" | "RV1", durationMs = 1500) => {
+    clearTxTimeouts();
     const startedAt = performance.now();
     const targetEvm = rv === "RV1" ? 5.6 : 2.9 + Math.random() * 0.6;
     burstRef.current = { startedAt, durationMs, rv, label, targetEvm };
@@ -228,9 +298,16 @@ export const CommsView: React.FC<Props> = ({
     setTxBurstRv(rv);
     setTxBurstLabel(label);
     setTxBurstProgress(5);
+    const tid = window.setTimeout(() => {
+      txTimeoutsRef.current = txTimeoutsRef.current.filter((id) => id !== tid);
+      if (burstRef.current && burstRef.current.startedAt === startedAt) {
+        finishTxBurst();
+      }
+    }, durationMs + 60);
+    txTimeoutsRef.current.push(tid);
   };
 
-  // Live animated 16-QAM Constellation + TX Burst EVM/HARQ animation
+  // Live animated 16-QAM Constellation + TX Burst EVM/HARQ animation (paused when tab is hidden)
   useEffect(() => {
     const canvas = constRef.current;
     if (!canvas) return;
@@ -238,8 +315,26 @@ export const CommsView: React.FC<Props> = ({
     if (!ctx) return;
 
     const points = [-3, -1, 1, 3];
+    let bg = "#080c12";
+    let rxCol = "#38bdf8";
+    let txCol = "#f59e0b";
+
+    const refreshThemeColors = () => {
+      const cs = getComputedStyle(document.documentElement);
+      bg = cs.getPropertyValue("--bg").trim() || "#080c12";
+      rxCol = cs.getPropertyValue("--accent").trim() || "#38bdf8";
+      txCol = cs.getPropertyValue("--warn").trim() || "#f59e0b";
+    };
+    refreshThemeColors();
+
+    const styleObserver = new MutationObserver(() => refreshThemeColors());
+    styleObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "data-theme"],
+    });
 
     const render = () => {
+      if (unmountedRef.current || document.hidden) return;
       const w = canvas.clientWidth || 180;
       const h = canvas.clientHeight || 120;
       if (canvas.width !== w || canvas.height !== h) {
@@ -253,11 +348,8 @@ export const CommsView: React.FC<Props> = ({
       if (b) {
         frac = (performance.now() - b.startedAt) / b.durationMs;
         if (frac >= 1) {
-          burstRef.current = null;
-          setTxBurstActive(false);
-          setTxBurstProgress(0);
-          setEvmReadout(4.2);
-          setPhaseErr(1.2);
+          clearTxTimeouts();
+          finishTxBurst();
         } else {
           isTx = true;
           const pct = Math.min(100, Math.round(frac * 100));
@@ -270,10 +362,6 @@ export const CommsView: React.FC<Props> = ({
         }
       }
 
-      const cs = getComputedStyle(document.documentElement);
-      const bg = cs.getPropertyValue("--bg").trim() || "#080c12";
-      const rxCol = cs.getPropertyValue("--accent").trim() || "#38bdf8";
-      const txCol = cs.getPropertyValue("--warn").trim() || "#f59e0b";
       const dotCol = isTx ? txCol : rxCol;
 
       ctx.fillStyle = bg;
@@ -325,23 +413,51 @@ export const CommsView: React.FC<Props> = ({
       }
     };
 
-    render();
-    const timer = window.setInterval(render, 90);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const stopLoop = () => {
+      if (timer != null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startLoop = () => {
+      stopLoop();
+      if (!document.hidden && !unmountedRef.current) {
+        render();
+        timer = window.setInterval(render, 90);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        startLoop();
+      }
+    };
+
+    startLoop();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      stopLoop();
+      styleObserver.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
 
   const pushMsg = (dir: "TX" | "RX" | "SYS", from: string, text: string, meta: string) => {
+    msgIdRef.current += 1;
     const ts = new Date().toISOString().slice(11, 19) + "Z";
     setMessages((prev) => [
       ...prev.slice(-40),
-      { id: `${Date.now()}-${Math.random()}`, ts, dir, from, text, meta },
+      { id: `msg-${msgIdRef.current}-${Date.now()}`, ts, dir, from, text, meta },
     ]);
   };
 
   const handleSend = () => {
     const txt = draft.trim();
     if (!txt) return;
-    const rawBytes = new TextEncoder().encode(txt).length;
+    const rawBytes = TEXT_ENCODER.encode(txt).length;
     const compBytes = Math.max(8, Math.round(rawBytes / 2.6));
     const rv: "RV0" | "RV1" = rawBytes > 120 || seqRef.current % 5 === 4 ? "RV1" : "RV0";
     const snr = rv === "RV1" ? 9.6 + Math.random() * 1.1 : 11.4 + Math.random() * 1.8;
@@ -386,7 +502,7 @@ export const CommsView: React.FC<Props> = ({
 
   const sendPosBeacon = () => {
     const text = `DE ${config.callsign} QTH ${location.grid} (${location.lat.toFixed(4)}, ${location.lon.toFixed(4)}) SIGNAL LAB WX NODE`;
-    const rawBytes = new TextEncoder().encode(text).length;
+    const rawBytes = TEXT_ENCODER.encode(text).length;
     const l4Bytes = 24;
     const frame = appendFrame(
       "TX",
@@ -422,25 +538,35 @@ export const CommsView: React.FC<Props> = ({
     let rv0 = 11;
     let rv1 = 1;
     let rv2 = 0;
+    let rv0Count = 0;
+    let rv1Count = 0;
+    let rv2Count = 0;
     for (const f of frames) {
-      if (f.rv === "RV0") rv0 += 1;
-      else if (f.rv === "RV1") rv1 += 1;
-      else rv2 += 1;
+      if (f.rv === "RV0") {
+        rv0 += 1;
+        rv0Count += 1;
+      } else if (f.rv === "RV1") {
+        rv1 += 1;
+        rv1Count += 1;
+      } else {
+        rv2 += 1;
+        rv2Count += 1;
+      }
     }
     const tot = Math.max(1, rv0 + rv1 + rv2);
     return {
       rv0Pct: Math.round((rv0 / tot) * 100),
       rv1Pct: Math.round((rv1 / tot) * 100),
       rv2Pct: rv2 === 0 ? 0 : Math.round((rv2 / tot) * 100),
-      rv0Count: frames.filter((f) => f.rv === "RV0").length,
-      rv1Count: frames.filter((f) => f.rv === "RV1").length,
-      rv2Count: frames.filter((f) => f.rv === "RV2").length,
+      rv0Count,
+      rv1Count,
+      rv2Count,
     };
   }, [frames]);
 
   const hexDump = useMemo(
-    () => (bundle ? formatHexDump(JSON.stringify(bundle.bundle), 256) : ""),
-    [bundle]
+    () => (bundle && streamTab === "hex" ? formatHexDump(JSON.stringify(bundle.bundle), 256) : ""),
+    [bundle, streamTab]
   );
 
   const effRatio = bundle?.metrics.effective_ratio ?? 9.4;
@@ -571,7 +697,9 @@ export const CommsView: React.FC<Props> = ({
             <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 5 }}>
               {streamTab === "hex" ? (
                 <pre className="code-pre" style={{ flex: 1, fontSize: 10.5, lineHeight: 1.45 }}>
-                  {`// LIVE WX_BUNDLE_V1 WIRE HEX + ASCII DUMP (FIRST 256 BYTES)\n${hexDump}`}
+                  {`// LIVE WX_BUNDLE_V1 WIRE HEX + ASCII DUMP (FIRST 256 BYTES)\n${
+                    hexDump || "(No WX_BUNDLE_V1 payload loaded yet)"
+                  }`}
                 </pre>
               ) : streamTab === "packets" ? (
                 <div style={{ overflowX: "auto", flex: 1 }}>
@@ -724,7 +852,7 @@ export const CommsView: React.FC<Props> = ({
         </div>
 
         {/* Bottom Center: 16-QAM Constellation + HARQ/FEC Timeline */}
-        <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1.1fr", gap: 7, flex: 0.9 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "0.9fr 1.1fr", gap: 7, flex: 0.9, minHeight: 0, minWidth: 0 }}>
           <div className="panel" style={{ borderColor: txBurstActive ? "var(--warn)" : undefined }}>
             <div className="panel-head">
               <span>16-QAM CONSTELLATION</span>

@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, Plus, Search, Trash2, Upload, X } from "lucide-react";
-import { api, fmtBaro, fmtTemp, fmtWind } from "../api";
+import { api, fmtBaro, fmtTemp, fmtVis, fmtWind } from "../api";
 import type {
   AppConfig,
   DashboardPayload,
@@ -14,6 +14,21 @@ import type {
 
 const LOCATION_EXAMPLES = ["FN10bs", "CM96bo", "EGLL", "Tokyo"];
 
+function useEscapeClose(onClose: () => void) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+}
+
 /* 1. Dynamic Universal Location Search & Manager Modal */
 export const LocationModal: React.FC<{
   config: AppConfig;
@@ -26,20 +41,26 @@ export const LocationModal: React.FC<{
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchCandidate[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const searchReqRef = useRef(0);
+
+  useEscapeClose(onClose);
 
   const runSearch = async (override?: string) => {
     const q = (override ?? query).trim();
     if (q.length < 2) return;
+    const reqId = ++searchReqRef.current;
     setSearching(true);
     setErr(null);
     try {
       const res = await api.searchLocations(q);
+      if (reqId !== searchReqRef.current) return;
       setResults(res.results);
       if (res.results.length === 0) setErr("No matching city, ICAO station, Maidenhead grid, or coordinates found.");
     } catch (e) {
+      if (reqId !== searchReqRef.current) return;
       setErr(String(e));
     } finally {
-      setSearching(false);
+      if (reqId === searchReqRef.current) setSearching(false);
     }
   };
 
@@ -67,7 +88,7 @@ export const LocationModal: React.FC<{
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
           <span>DYNAMIC QTH &amp; LOCATION MANAGER (CITY · MAIDENHEAD · ICAO · LAT/LON)</span>
-          <button className="bracket-btn" onClick={onClose}>
+          <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
             <X size={12} />
           </button>
         </div>
@@ -120,7 +141,11 @@ export const LocationModal: React.FC<{
                 SEARCH MATCHES (CLICK TO ADD &amp; ACTIVATE — NEAREST ICAO METAR AUTO-BOUND)
               </div>
               {results.map((r, idx) => (
-                <div key={idx} className="list-row" onClick={() => handleAdd(r)}>
+                <div
+                  key={`${r.grid}-${r.lat.toFixed(4)}-${r.lon.toFixed(4)}-${idx}`}
+                  className="list-row"
+                  onClick={() => handleAdd(r)}
+                >
                   <div>
                     <div className="list-title">{r.name}</div>
                     <div className="list-sub">
@@ -188,17 +213,58 @@ export const PwsModal: React.FC<{
   onSimulated: () => Promise<void>;
 }> = ({ config, dashboard, onClose, onSavePws, onSimulated }) => {
   const [form, setForm] = useState<PwsConfig>({ ...config.pws });
-  const [saving, setSaving] = useState(false);
+  const [busyAction, setBusyAction] = useState<"save" | "sim" | "clear" | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEscapeClose(onClose);
 
   const pwsLive = dashboard?.weather.pws;
+  const busy = busyAction != null;
 
   const save = async () => {
-    setSaving(true);
+    setBusyAction("save");
+    setErr(null);
     try {
       await onSavePws(form);
       onClose();
+    } catch (e) {
+      setErr(String(e));
     } finally {
-      setSaving(false);
+      setBusyAction(null);
+    }
+  };
+
+  const handleSimulate = async () => {
+    setBusyAction("sim");
+    setErr(null);
+    try {
+      const res = await api.simulatePws();
+      if (res.config?.pws) {
+        setForm({ ...res.config.pws });
+      }
+      await onSimulated();
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClear = async () => {
+    setBusyAction("clear");
+    setErr(null);
+    try {
+      const res = await api.clearPws();
+      if (res.config?.pws) {
+        setForm({ ...res.config.pws });
+      } else {
+        setForm((prev) => ({ ...prev, enabled: false }));
+      }
+      await onSimulated();
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -207,7 +273,7 @@ export const PwsModal: React.FC<{
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
           <span>LOCAL PERSONAL WEATHER STATION (WS-2902 / ECOWITT / AMBIENT / WU / CUSTOM)</span>
-          <button className="bracket-btn" onClick={onClose}>
+          <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
             <X size={12} />
           </button>
         </div>
@@ -320,34 +386,31 @@ export const PwsModal: React.FC<{
             </div>
           )}
 
+          {err && <div style={{ color: "var(--err)", fontSize: 11 }}>{err}</div>}
+
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <div style={{ display: "flex", gap: 6 }}>
               <button
                 className="btn-ghost"
-                onClick={async () => {
-                  await api.simulatePws();
-                  await onSimulated();
-                }}
+                disabled={busy}
+                onClick={handleSimulate}
               >
-                Simulate WS-2902 Packet
+                {busyAction === "sim" ? "SIMULATING…" : "Simulate WS-2902 Packet"}
               </button>
               <button
                 className="btn-ghost"
-                onClick={async () => {
-                  await api.clearPws();
-                  await onSimulated();
-                  setForm({ ...form, enabled: false });
-                }}
+                disabled={busy}
+                onClick={handleClear}
               >
-                Clear Local PWS
+                {busyAction === "clear" ? "CLEARING…" : "Clear Local PWS"}
               </button>
             </div>
             <div style={{ display: "flex", gap: 6 }}>
               <button className="btn-ghost" onClick={onClose}>
                 Cancel
               </button>
-              <button className="btn-primary" onClick={save} disabled={saving}>
-                {saving ? "SAVING…" : "SAVE PWS CONFIG"}
+              <button className="btn-primary" onClick={save} disabled={busy}>
+                {busyAction === "save" ? "SAVING…" : "SAVE PWS CONFIG"}
               </button>
             </div>
           </div>
@@ -366,16 +429,27 @@ export const ThemeModal: React.FC<{
   const [themeId, setThemeId] = useState("custom_x6100");
   const [jsonText, setJsonText] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+
+  useEscapeClose(onClose);
 
   const handleImport = async () => {
     setErr(null);
+    const id = themeId.trim();
+    if (!id) {
+      setErr("Please enter a valid Theme ID.");
+      return;
+    }
+    setImporting(true);
     try {
       const parsed = JSON.parse(jsonText);
-      const res = await api.importTheme(themeId, parsed);
+      const res = await api.importTheme(id, parsed);
       onImported(res.theme);
       onClose();
     } catch (e) {
       setErr(String(e));
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -384,7 +458,7 @@ export const ThemeModal: React.FC<{
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="panel-head">
           <span>OPENX6X00 THEME.JSON IMPORT / EXPORT BRIDGE</span>
-          <button className="bracket-btn" onClick={onClose}>
+          <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
             <X size={12} />
           </button>
         </div>
@@ -429,11 +503,12 @@ export const ThemeModal: React.FC<{
             <button className="btn-ghost" onClick={onClose}>Close</button>
             <button
               className="btn-primary"
+              disabled={importing}
               onClick={handleImport}
               style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
             >
               <Upload size={12} />
-              Import &amp; Apply Theme
+              {importing ? "Importing…" : "Import & Apply Theme"}
             </button>
           </div>
         </div>
@@ -633,24 +708,39 @@ export const X6100PreviewModal: React.FC<{
 }> = ({ dashboard, activeTheme, units, onClose }) => {
   const [page, setPage] = useState<"obs" | "f48" | "swx" | "alrt" | "wire">("obs");
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const cur = dashboard?.weather.current;
   const loc = dashboard?.location;
   const swx = dashboard?.space_weather;
   const alerts = dashboard?.weather.alerts ?? [];
   const bundle = dashboard?.wx_bundle;
-  const wireJson = JSON.stringify(bundle?.bundle ?? {}, null, 2);
+  const wireJson = useMemo(
+    () => JSON.stringify(bundle?.bundle ?? {}, null, 2),
+    [bundle]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Keyboard shortcuts: F1–F5 or 1–5 flip softkey pages; Esc closes modal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
-        return;
-      }
-      if (e.key === "Escape") {
-        onClose();
         return;
       }
       const keyMap: Record<string, typeof page> = {
@@ -673,7 +763,7 @@ export const X6100PreviewModal: React.FC<{
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, []);
 
   const handleDownloadBundle = () => {
     const blob = new Blob([wireJson], { type: "application/json;charset=utf-8" });
@@ -691,7 +781,13 @@ export const X6100PreviewModal: React.FC<{
     try {
       await navigator.clipboard.writeText(wireJson);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1500);
     } catch {
       // Ignore clipboard failures in restricted webviews
     }
@@ -705,7 +801,7 @@ export const X6100PreviewModal: React.FC<{
             XIEGU X6100 ON-DEVICE COMPANION PREVIEW (800×480 LVGL TARGET · THEME:{" "}
             {activeTheme.name.toUpperCase()})
           </span>
-          <button className="bracket-btn" onClick={onClose}>
+          <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
             <X size={12} />
           </button>
         </div>
@@ -750,6 +846,11 @@ export const X6100PreviewModal: React.FC<{
 
             {/* 800x480 Content Body */}
             <div style={{ flex: 1, padding: 12, overflow: "auto", minHeight: 0 }}>
+              {page === "obs" && !cur && (
+                <div className="panel" style={{ padding: 24, textAlign: "center", color: "var(--text-dim)" }}>
+                  Waiting for live surface observation telemetry…
+                </div>
+              )}
               {page === "obs" && cur && (
                 <div style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 12, height: "100%" }}>
                   <div className="panel" style={{ padding: 12, display: "flex", flexDirection: "column" }}>
@@ -786,7 +887,8 @@ export const X6100PreviewModal: React.FC<{
                       <div className="kv-row">
                         <span className="kv-label">CEILING / VIS</span>
                         <span className="kv-val">
-                          {cur.ceiling_ft ? `${cur.ceiling_ft} ft` : "UNL"} · {cur.visibility_sm ?? "—"} sm
+                          {cur.ceiling_ft != null ? `${cur.ceiling_ft} ft` : "UNL"} ·{" "}
+                          {fmtVis(cur.visibility_sm, cur.visibility_km, units)}
                         </span>
                       </div>
                       <div className="kv-row">
@@ -846,10 +948,20 @@ export const X6100PreviewModal: React.FC<{
                       </div>
                       <div style={{ color: "var(--warn)", fontWeight: 700 }}>{r.condition_abbr}</div>
                       <div style={{ fontSize: 11, color: "var(--text-soft)" }}>
-                        {r.wind_dir_card} {Math.round(r.wind_kt ?? 0)}kt · POP {r.precip_prob}%
+                        {r.wind_dir_card}{" "}
+                        {units === "metric"
+                          ? `${Math.round(r.wind_kmh ?? 0)}km/h`
+                          : `${Math.round(r.wind_kt ?? 0)}kt`}{" "}
+                        · POP {r.precip_prob}%
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {page === "swx" && !swx && (
+                <div className="panel" style={{ padding: 24, textAlign: "center", color: "var(--text-dim)" }}>
+                  Waiting for NOAA SWPC propagation telemetry…
                 </div>
               )}
 
@@ -995,20 +1107,23 @@ export const PayloadModal: React.FC<{
   title: string;
   content: string;
   onClose: () => void;
-}> = ({ title, content, onClose }) => (
-  <div className="modal-backdrop" onClick={onClose}>
-    <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-      <div className="panel-head">
-        <span>{title}</span>
-        <button className="bracket-btn" onClick={onClose}>
-          <X size={12} />
-        </button>
-      </div>
-      <div className="panel-body">
-        <pre className="code-pre" style={{ maxHeight: "65vh" }}>
-          {content}
-        </pre>
+}> = ({ title, content, onClose }) => {
+  useEscapeClose(onClose);
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="panel-head">
+          <span>{title}</span>
+          <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
+            <X size={12} />
+          </button>
+        </div>
+        <div className="panel-body">
+          <pre className="code-pre" style={{ maxHeight: "65vh" }}>
+            {content}
+          </pre>
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { CommsView } from "./components/CommsView";
 import { HeaderBar } from "./components/HeaderBar";
@@ -27,9 +27,14 @@ import type {
 
 function applyThemeCss(theme: ThemePack) {
   const root = document.documentElement;
+  root.dataset.theme = theme.id;
   for (const [k, v] of Object.entries(theme.css)) {
     root.style.setProperty(k, v);
   }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -61,90 +66,192 @@ export default function App() {
   const [showX6100, setShowX6100] = useState(false);
   const [inspect, setInspect] = useState<{ title: string; content: string } | null>(null);
 
+  const dashboardReqIdRef = useRef(0);
+  const dashboardAbortRef = useRef<AbortController | null>(null);
+  const locSelectReqIdRef = useRef(0);
+  const modelReqIdRef = useRef(0);
+  const themeReqIdRef = useRef(0);
+  const activeLocationRef = useRef<SavedLocation | null>(null);
+  activeLocationRef.current = activeLocation;
+
   const loadDashboard = useCallback(async (locationId?: string) => {
+    const reqId = ++dashboardReqIdRef.current;
+    dashboardAbortRef.current?.abort();
+    const controller = new AbortController();
+    dashboardAbortRef.current = controller;
+
+    const targetLocId = locationId ?? activeLocationRef.current?.id;
     setLoading(true);
-    setError(null);
     try {
-      const data = await api.dashboard(locationId, true);
+      const qs = new URLSearchParams();
+      if (targetLocId) qs.set("location_id", targetLocId);
+      qs.set("include_synoptic", "true");
+      const resp = await fetch(`/api/dashboard?${qs.toString()}`, {
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        const txt = await resp.text();
+        throw new Error(`${resp.status} ${resp.statusText}: ${txt}`);
+      }
+      const data = (await resp.json()) as DashboardPayload;
+      if (reqId !== dashboardReqIdRef.current) return;
       setDashboard(data);
+      setError(null);
     } catch (e) {
+      if (reqId !== dashboardReqIdRef.current || isAbortError(e)) return;
       setError(String(e));
     } finally {
-      setLoading(false);
+      if (reqId === dashboardReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
-  // Initial bootstrap + auto-refresh every 5 minutes
   useEffect(() => {
-    (async () => {
-      try {
-        const b = await api.bootstrap();
-        setConfig(b.config);
-        setActiveLocation(b.active_location);
-        setThemes(b.themes);
-        setActiveTheme(b.active_theme);
-        applyThemeCss(b.active_theme);
-        setStations(b.stations);
-        setContacts(b.comms_contacts);
-        const st =
-          b.stations.find((s) => s.id === b.config.radio.active_station_id) ||
-          b.stations[0];
+    return () => {
+      dashboardAbortRef.current?.abort();
+    };
+  }, []);
+
+  const runBootstrap = useCallback(async (isCancelled: () => boolean) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const b = await api.bootstrap();
+      if (isCancelled()) return;
+      setConfig(b.config);
+      setActiveLocation(b.active_location);
+      activeLocationRef.current = b.active_location;
+      setThemes(b.themes);
+      setActiveTheme(b.active_theme);
+      applyThemeCss(b.active_theme);
+      setStations(b.stations);
+      setContacts(b.comms_contacts);
+      const st =
+        b.stations.find((s) => s.id === b.config.radio.active_station_id) ||
+        b.stations[0] ||
+        null;
+      if (st) {
         setActiveStation(st);
         setRfChips((c) => ({ ...c, bwHz: st.bw_hz || 2400 }));
-        await loadDashboard(b.active_location.id);
-      } catch (e) {
-        setError(String(e));
-        setLoading(false);
       }
-    })();
+      await loadDashboard(b.active_location.id);
+    } catch (e) {
+      if (isCancelled()) return;
+      setError(String(e));
+      setLoading(false);
+    }
   }, [loadDashboard]);
 
+  // Initial bootstrap + auto-refresh every 5 minutes
   useEffect(() => {
-    if (!activeLocation) return;
+    let cancelled = false;
+    void runBootstrap(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [runBootstrap]);
+
+  const activeLocId = activeLocation?.id ?? null;
+  useEffect(() => {
+    if (!activeLocId) return;
     const id = window.setInterval(() => {
-      loadDashboard(activeLocation.id);
+      void loadDashboard(activeLocId);
     }, 300_000);
     return () => window.clearInterval(id);
-  }, [activeLocation, loadDashboard]);
+  }, [activeLocId, loadDashboard]);
 
   const handleSelectTheme = useCallback(
     async (themeId: string) => {
+      const reqId = ++themeReqIdRef.current;
       const t = themes.find((x) => x.id === themeId);
       if (t) {
         setActiveTheme(t);
         applyThemeCss(t);
       }
-      const res = await api.patchConfig({ theme_id: themeId });
-      setConfig(res.config);
-      setActiveTheme(res.active_theme);
-      applyThemeCss(res.active_theme);
+      try {
+        const res = await api.patchConfig({ theme_id: themeId });
+        if (reqId !== themeReqIdRef.current) return;
+        setConfig((prev) => (prev ? { ...prev, theme_id: res.config.theme_id } : res.config));
+        setActiveTheme(res.active_theme);
+        applyThemeCss(res.active_theme);
+      } catch (e) {
+        if (reqId !== themeReqIdRef.current) return;
+        setError(String(e));
+      }
     },
     [themes]
   );
 
   const handleSelectUnits = async (units: UnitSystem) => {
-    const res = await api.patchConfig({ units });
-    setConfig(res.config);
+    try {
+      setConfig((prev) => (prev ? { ...prev, units } : prev));
+      const res = await api.patchConfig({ units });
+      setConfig((prev) => (prev ? { ...prev, units: res.config.units } : res.config));
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   const handleChangeModel = async (forecast_model: string) => {
-    const res = await api.patchConfig({ forecast_model });
-    setConfig(res.config);
-    if (activeLocation) await loadDashboard(activeLocation.id);
+    const reqId = ++modelReqIdRef.current;
+    setConfig((prev) => (prev ? { ...prev, forecast_model } : prev));
+    try {
+      const res = await api.patchConfig({ forecast_model });
+      if (reqId !== modelReqIdRef.current) return;
+      setConfig((prev) =>
+        prev ? { ...prev, forecast_model: res.config.forecast_model } : res.config
+      );
+      const locId = activeLocationRef.current?.id;
+      if (locId) await loadDashboard(locId);
+    } catch (e) {
+      if (reqId !== modelReqIdRef.current) return;
+      setError(String(e));
+    }
   };
 
   const handleSelectLocation = async (locId: string) => {
-    const res = await api.patchConfig({ active_location_id: locId });
-    setConfig(res.config);
-    setActiveLocation(res.active_location);
-    await loadDashboard(locId);
+    const reqId = ++locSelectReqIdRef.current;
+    const optimisticLoc = config?.locations.find((l) => l.id === locId);
+    if (optimisticLoc) {
+      setActiveLocation(optimisticLoc);
+      activeLocationRef.current = optimisticLoc;
+      setConfig((prev) => (prev ? { ...prev, active_location_id: locId } : prev));
+    }
+    const dashPromise = loadDashboard(locId);
+    try {
+      const res = await api.patchConfig({ active_location_id: locId });
+      if (reqId !== locSelectReqIdRef.current) return;
+      setConfig((prev) =>
+        prev
+          ? {
+              ...prev,
+              active_location_id: res.active_location.id,
+              locations: res.config.locations,
+            }
+          : res.config
+      );
+      setActiveLocation(res.active_location);
+      activeLocationRef.current = res.active_location;
+    } catch (e) {
+      if (reqId !== locSelectReqIdRef.current) return;
+      setError(String(e));
+    }
+    await dashPromise;
   };
 
   const handleToggleLayer = async (key: keyof MapLayerFlags) => {
     if (!config) return;
-    const next = { ...config.map_layers, [key]: !config.map_layers[key] };
-    setConfig({ ...config, map_layers: next });
-    await api.patchConfig({ map_layers: next });
+    const prevLayers = config.map_layers;
+    const next = { ...prevLayers, [key]: !prevLayers[key] };
+    setConfig((prev) => (prev ? { ...prev, map_layers: next } : prev));
+    try {
+      const res = await api.patchConfig({ map_layers: next });
+      setConfig((prev) => (prev ? { ...prev, map_layers: res.config.map_layers } : res.config));
+    } catch (e) {
+      setConfig((prev) => (prev ? { ...prev, map_layers: prevLayers } : prev));
+      setError(String(e));
+    }
   };
 
   const handleSelectStation = (st: HFStation) => {
@@ -154,20 +261,25 @@ export default function App() {
   };
 
   const handleStepFreq = (deltaHz: number) => {
-    if (!activeStation) return;
-    const updated = { ...activeStation, freq_hz: Math.max(100_000, activeStation.freq_hz + deltaHz) };
-    setActiveStation(updated);
+    setActiveStation((prev) =>
+      prev ? { ...prev, freq_hz: Math.max(100_000, prev.freq_hz + deltaHz) } : prev
+    );
   };
 
   const handleUpdateCallsign = async (callsign: string) => {
-    const res = await api.patchConfig({ callsign });
-    setConfig(res.config);
+    try {
+      const res = await api.patchConfig({ callsign });
+      setConfig((prev) => (prev ? { ...prev, callsign: res.config.callsign } : res.config));
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   const handleSavePws = async (pws: Partial<PwsConfig>) => {
     const res = await api.patchConfig({ pws });
-    setConfig(res.config);
-    if (activeLocation) await loadDashboard(activeLocation.id);
+    setConfig((prev) => (prev ? { ...prev, pws: res.config.pws } : res.config));
+    const locId = activeLocationRef.current?.id;
+    if (locId) await loadDashboard(locId);
   };
 
   const closeAllModals = useCallback(() => {
@@ -178,17 +290,21 @@ export default function App() {
     setInspect(null);
   }, []);
 
-  // Global keyboard shortcuts (ignored when focused inside inputs/textareas/selects)
+  const anyModalOpen =
+    showLocations || showPws || showThemeModal || showX6100 || Boolean(inspect);
+
+  // Global keyboard shortcuts (paused whenever any modal is open except Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (showLocations || showPws || showThemeModal || showX6100 || inspect) {
+        if (anyModalOpen) {
           e.preventDefault();
           closeAllModals();
         }
         return;
       }
 
+      if (anyModalOpen) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
 
@@ -204,22 +320,20 @@ export default function App() {
         setMode("space");
       } else if (k === "r") {
         e.preventDefault();
-        if (activeLocation) loadDashboard(activeLocation.id);
+        const locId = activeLocationRef.current?.id;
+        if (locId) void loadDashboard(locId);
       } else if (k === "l") {
         e.preventDefault();
-        const next = !showLocations;
         closeAllModals();
-        setShowLocations(next);
+        setShowLocations(true);
       } else if (k === "p") {
         e.preventDefault();
-        const next = !showPws;
         closeAllModals();
-        setShowPws(next);
+        setShowPws(true);
       } else if (k === "x") {
         e.preventDefault();
-        const next = !showX6100;
         closeAllModals();
-        setShowX6100(next);
+        setShowX6100(true);
       } else if (k === "t") {
         e.preventDefault();
         if (themes.length > 1 && activeTheme) {
@@ -233,16 +347,11 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    activeLocation,
     activeTheme,
+    anyModalOpen,
     closeAllModals,
     handleSelectTheme,
-    inspect,
     loadDashboard,
-    showLocations,
-    showPws,
-    showThemeModal,
-    showX6100,
     themes,
   ]);
 
@@ -255,7 +364,17 @@ export default function App() {
         <div style={{ fontSize: 15, fontWeight: 700, color: "var(--accent)" }}>
           INITIALIZING HF-AI SIGNAL LAB…
         </div>
-        {error && <div style={{ color: "var(--err)" }}>{error}</div>}
+        {error && (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+            <div style={{ color: "var(--err)", maxWidth: 560, textAlign: "center" }}>{error}</div>
+            <button
+              className="btn-primary"
+              onClick={() => void runBootstrap(() => false)}
+            >
+              [RETRY]
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -285,16 +404,25 @@ export default function App() {
       />
 
       {error && (
-        <div
-          style={{
-            background: "var(--err-bg)",
-            borderBottom: "1px solid var(--err)",
-            color: "var(--text-value)",
-            padding: "4px 10px",
-            fontSize: 11,
-          }}
-        >
-          FEED ERROR: {error}
+        <div className="error-banner" role="alert">
+          <span className="error-banner-msg">FEED ERROR: {error}</span>
+          <div className="error-banner-actions">
+            <button
+              className="error-banner-btn"
+              onClick={() => void loadDashboard(activeLocation.id)}
+              disabled={loading}
+            >
+              [RETRY]
+            </button>
+            <button
+              className="error-banner-btn"
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              title="Dismiss error"
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
 
@@ -397,8 +525,9 @@ export default function App() {
           onSavePws={handleSavePws}
           onSimulated={async () => {
             const b = await api.bootstrap();
-            setConfig(b.config);
-            await loadDashboard(activeLocation.id);
+            setConfig((prev) => (prev ? { ...prev, pws: b.config.pws } : b.config));
+            const locId = activeLocationRef.current?.id || activeLocation.id;
+            await loadDashboard(locId);
           }}
         />
       )}

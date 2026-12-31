@@ -90,27 +90,43 @@ export const HeaderBar: React.FC<Props> = ({
   const [now, setNow] = useState(() => new Date());
   const [editingCall, setEditingCall] = useState(false);
   const [callDraft, setCallDraft] = useState(config.callsign);
-  const [showHotkeys, setShowHotkeys] = useState(false);
+  const [hoverHotkeys, setHoverHotkeys] = useState(false);
+  const [pinnedHotkeys, setPinnedHotkeys] = useState(false);
   const hotkeyRef = useRef<HTMLDivElement | null>(null);
+  const showHotkeys = hoverHotkeys || pinnedHotkeys;
 
   useEffect(() => {
     setCallDraft(config.callsign);
   }, [config.callsign]);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(id);
+    const tick = () => {
+      if (!document.hidden) setNow(new Date());
+    };
+    const onVisibility = () => {
+      if (!document.hidden) setNow(new Date());
+    };
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   useEffect(() => {
     if (!showHotkeys) return;
     const onDocDown = (e: MouseEvent) => {
       if (hotkeyRef.current && !hotkeyRef.current.contains(e.target as Node)) {
-        setShowHotkeys(false);
+        setHoverHotkeys(false);
+        setPinnedHotkeys(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowHotkeys(false);
+      if (e.key === "Escape") {
+        setHoverHotkeys(false);
+        setPinnedHotkeys(false);
+      }
     };
     window.addEventListener("mousedown", onDocDown);
     window.addEventListener("keydown", onKey);
@@ -123,7 +139,7 @@ export const HeaderBar: React.FC<Props> = ({
   const utcStr = now.toISOString().slice(11, 19) + " UTC";
   let localStr = now.toTimeString().slice(0, 8);
   try {
-    const tz = dashboard?.weather.timezone || activeLocation.timezone;
+    const tz = dashboard?.weather?.timezone || activeLocation.timezone;
     if (tz && tz !== "auto") {
       localStr = new Intl.DateTimeFormat("en-US", {
         timeZone: tz,
@@ -154,7 +170,7 @@ export const HeaderBar: React.FC<Props> = ({
   const dbm = dbmNum.toFixed(1);
   const sLevel = Math.max(2, Math.min(18, Math.round((sUnit / 11) * 18)));
   const snr = (sUnit * 1.65 + 1.2).toFixed(1);
-  const ratio = dashboard?.wx_bundle.metrics.effective_ratio ?? 9.4;
+  const ratio = dashboard?.wx_bundle?.metrics?.effective_ratio ?? 9.4;
 
   const commitCall = () => {
     setEditingCall(false);
@@ -268,14 +284,21 @@ export const HeaderBar: React.FC<Props> = ({
           <div
             ref={hotkeyRef}
             className="hotkey-wrap"
-            onMouseEnter={() => setShowHotkeys(true)}
-            onMouseLeave={() => setShowHotkeys(false)}
+            onMouseEnter={() => setHoverHotkeys(true)}
+            onMouseLeave={() => setHoverHotkeys(false)}
           >
             <button
               className={`chrome-btn hotkey-btn ${showHotkeys ? "accent" : ""}`}
-              onClick={() => setShowHotkeys((v) => !v)}
+              onClick={() => {
+                setPinnedHotkeys((prev) => {
+                  const next = !prev;
+                  if (!next) setHoverHotkeys(false);
+                  return next;
+                });
+              }}
               title="Keyboard Shortcuts: 1/2/3 Views · R Sync · L QTH · P PWS · X X6100 · T Theme · Esc Close"
               aria-label="Keyboard Shortcuts"
+              aria-expanded={showHotkeys}
             >
               <HelpCircle size={12} />
               <span>?</span>
@@ -375,7 +398,10 @@ export const HeaderBar: React.FC<Props> = ({
               SNR:{" "}
               <strong style={{ color: "var(--ok)" }}>+{snr} dB</strong>
               <span style={{ color: "var(--text-mute)", margin: "0 6px" }}>|</span>
-              WX-FEED: <strong style={{ color: "var(--ok)" }}>LIVE</strong>
+              WX-FEED:{" "}
+              <strong style={{ color: dashboard && !loading ? "var(--ok)" : "var(--warn)" }}>
+                {!dashboard ? "INIT" : loading ? "SYNC" : "LIVE"}
+              </strong>
               <span style={{ color: "var(--text-mute)", margin: "0 6px" }}>|</span>
               L4-CODEC:{" "}
               <strong style={{ color: "var(--accent)" }}>
@@ -419,6 +445,7 @@ export const HeaderBar: React.FC<Props> = ({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") commitCall();
                   if (e.key === "Escape") {
+                    e.stopPropagation();
                     setCallDraft(config.callsign);
                     setEditingCall(false);
                   }
@@ -435,7 +462,7 @@ export const HeaderBar: React.FC<Props> = ({
             )}
             <span className={`pill ${dashboard ? "ok" : "warn"}`}>
               {dashboard
-                ? `LIVE · ${dashboard.system.latency_ms}ms`
+                ? `LIVE · ${dashboard.system?.latency_ms ?? "—"}ms`
                 : "CONNECTING..."}
             </span>
           </div>

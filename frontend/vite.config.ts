@@ -19,5 +19,22 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (/[\\/]node_modules[\\/]maplibre-gl[\\/]/.test(id)) {
+            return "vendor-maplibre";
+          }
+          if (
+            /[\\/]node_modules[\\/](react|react-dom|scheduler|lucide-react)[\\/]/.test(
+              id
+            )
+          ) {
+            return "vendor-react";
+          }
+        },
+      },
+    },
   },
 });

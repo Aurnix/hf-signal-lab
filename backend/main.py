@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import os
 import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 import psutil
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .providers.config_store import (
     add_location,
@@ -39,8 +41,44 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 START_TIME = time.monotonic()
 PROC = psutil.Process(os.getpid())
+HTTP_HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0 (contact: kb3fkj@gmail.com)"}
 
-app = FastAPI(title="HF-AI Signal Lab API", version="1.0.0-beta.1")
+
+def _create_http_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(14.0, connect=6.0),
+        limits=httpx.Limits(
+            max_connections=64,
+            max_keepalive_connections=32,
+            keepalive_expiry=60.0,
+        ),
+        headers=HTTP_HEADERS,
+    )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.http_client = _create_http_client()
+    try:
+        yield
+    finally:
+        client = getattr(app.state, "http_client", None)
+        app.state.http_client = None
+        if client is not None and not client.is_closed:
+            await client.aclose()
+
+
+@asynccontextmanager
+async def _use_http_client(request: Request):
+    client = getattr(request.app.state, "http_client", None)
+    if client is not None and not client.is_closed:
+        yield client
+        return
+    async with _create_http_client() as ephemeral:
+        yield ephemeral
+
+
+app = FastAPI(title="HF-AI Signal Lab API", version="1.0.0-beta.1", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -51,9 +89,9 @@ app.add_middleware(
 
 
 class LocationCreate(BaseModel):
-    name: str
-    lat: float
-    lon: float
+    name: str = Field(..., min_length=1)
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
     grid: str | None = None
     icao: str | None = None
     timezone: str | None = "auto"
@@ -102,6 +140,7 @@ async def bootstrap() -> dict[str, Any]:
 
 @app.get("/api/dashboard")
 async def dashboard(
+    request: Request,
     location_id: str | None = Query(default=None),
     include_synoptic: bool = Query(default=True),
 ) -> dict[str, Any]:
@@ -109,25 +148,34 @@ async def dashboard(
     t0 = time.perf_counter()
     cfg = load_config()
     if location_id:
-        loc = next((x for x in cfg["locations"] if x["id"] == location_id), None)
+        loc = next((x for x in cfg.get("locations", []) if x["id"] == location_id), None)
         if loc is None:
             raise HTTPException(status_code=404, detail="Location not found")
     else:
         loc = get_active_location(cfg)
 
     pws_cfg = cfg.get("pws") or {}
-    pws_reading = await poll_pws(pws_cfg)
     prefer_pws = bool(pws_cfg.get("prefer_local_surface", True))
     model = cfg.get("forecast_model") or "best_match"
 
-    tasks = [
-        get_station_weather(loc, forecast_model=model, pws_reading=pws_reading, prefer_pws=prefer_pws),
-        get_space_weather(lat=float(loc["lat"]), lon=float(loc["lon"])),
-    ]
-    if include_synoptic:
-        tasks.append(get_synoptic_map(lat=float(loc["lat"]), lon=float(loc["lon"])))
+    async with _use_http_client(request) as client:
+        pws_reading = await poll_pws(pws_cfg, client=client)
+        tasks = [
+            get_station_weather(
+                loc,
+                forecast_model=model,
+                pws_reading=pws_reading,
+                prefer_pws=prefer_pws,
+                client=client,
+            ),
+            get_space_weather(lat=float(loc["lat"]), lon=float(loc["lon"]), client=client),
+        ]
+        if include_synoptic:
+            tasks.append(
+                get_synoptic_map(lat=float(loc["lat"]), lon=float(loc["lon"]), client=client)
+            )
+        results = await asyncio.gather(*tasks)
 
-    results = await asyncio.gather(*tasks)
     weather = results[0]
     space_wx = results[1]
     synoptic = results[2] if include_synoptic else None
@@ -156,6 +204,7 @@ async def dashboard(
 
 @app.get("/api/synoptic/viewport")
 async def synoptic_viewport(
+    request: Request,
     lat_min: float = Query(..., ge=-85.0, le=85.0),
     lat_max: float = Query(..., ge=-85.0, le=85.0),
     lon_min: float = Query(..., ge=-360.0, le=360.0),
@@ -163,27 +212,31 @@ async def synoptic_viewport(
     zoom: float = Query(default=6.0, ge=1.0, le=20.0),
 ) -> dict[str, Any]:
     """Fetch a high-res 11x13 mesoscale synoptic grid tailored to the current map viewport."""
-    return await get_synoptic_viewport(
-        lat_min=lat_min,
-        lat_max=lat_max,
-        lon_min=lon_min,
-        lon_max=lon_max,
-        zoom=zoom,
-    )
+    async with _use_http_client(request) as client:
+        return await get_synoptic_viewport(
+            lat_min=lat_min,
+            lat_max=lat_max,
+            lon_min=lon_min,
+            lon_max=lon_max,
+            zoom=zoom,
+            client=client,
+        )
 
 
 @app.get("/api/locations/search")
-async def locations_search(q: str = Query(..., min_length=2)) -> dict[str, Any]:
-    results = await search_locations(q)
+async def locations_search(request: Request, q: str = Query(..., min_length=2)) -> dict[str, Any]:
+    async with _use_http_client(request) as client:
+        results = await search_locations(q, client=client)
     return {"query": q, "results": results}
 
 
 @app.post("/api/locations")
-async def locations_add(body: LocationCreate) -> dict[str, Any]:
+async def locations_add(request: Request, body: LocationCreate) -> dict[str, Any]:
     cfg = load_config()
     icao = body.icao
     if not icao:
-        nearest = await find_nearest_metar_station(body.lat, body.lon)
+        async with _use_http_client(request) as client:
+            nearest = await find_nearest_metar_station(body.lat, body.lon, client=client)
         if nearest:
             icao = nearest["icao"]
     created = add_location(
@@ -215,16 +268,22 @@ async def locations_delete(loc_id: str) -> dict[str, Any]:
 
 @app.patch("/api/config")
 async def patch_config(request: Request) -> dict[str, Any]:
-    patch = await request.json()
+    try:
+        patch = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
     if not isinstance(patch, dict):
         raise HTTPException(status_code=400, detail="Expected JSON object")
     cfg = load_config()
     for key in ("callsign", "theme_id", "units", "forecast_model", "active_location_id"):
         if key in patch:
+            if not isinstance(patch[key], str):
+                raise HTTPException(status_code=400, detail=f"Field '{key}' must be a string")
             cfg[key] = patch[key]
     for dict_key in ("pws", "radio", "map_layers"):
         if dict_key in patch and isinstance(patch[dict_key], dict):
-            merged = dict(cfg.get(dict_key) or {})
+            existing = cfg.get(dict_key)
+            merged = dict(existing) if isinstance(existing, dict) else {}
             merged.update(patch[dict_key])
             cfg[dict_key] = merged
     save_config(cfg)
@@ -254,9 +313,10 @@ async def themes_import(body: ThemeImport) -> dict[str, Any]:
 @app.get("/api/themes/{theme_id}/export")
 async def themes_export(theme_id: str) -> JSONResponse:
     t = get_theme(theme_id)
+    safe_id = "".join(ch for ch in theme_id if ch.isalnum() or ch in ("-", "_")) or "theme"
     return JSONResponse(
         content=t["raw"],
-        headers={"Content-Disposition": f'attachment; filename="{theme_id}_theme.json"'},
+        headers={"Content-Disposition": f'attachment; filename="{safe_id}_theme.json"'},
     )
 
 
@@ -267,18 +327,25 @@ async def pws_ecowitt_receiver(request: Request) -> dict[str, Any]:
     if request.method == "POST":
         ct = request.headers.get("content-type", "")
         if "application/json" in ct:
-            data = await request.json()
+            try:
+                data = await request.json()
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
             if isinstance(data, dict):
                 payload.update(data)
         else:
-            form = await request.form()
-            payload.update({k: v for k, v in form.items()})
+            try:
+                form = await request.form()
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="Invalid form payload") from exc
+            payload.update({k: v for k, v in form.items() if isinstance(v, str)})
     cfg = load_config()
-    name = (cfg.get("pws") or {}).get("station_name") or "Local WS-2902"
+    pws_cfg = cfg.setdefault("pws", {})
+    name = pws_cfg.get("station_name") or "Local WS-2902"
     reading = ingest_ecowitt_payload(payload, station_name=name)
     # Auto-enable PWS on first live packet received
-    if not (cfg.get("pws") or {}).get("enabled"):
-        cfg["pws"]["enabled"] = True
+    if not pws_cfg.get("enabled"):
+        pws_cfg["enabled"] = True
         save_config(cfg)
     return {"status": "ok", "reading": reading}
 
@@ -286,13 +353,16 @@ async def pws_ecowitt_receiver(request: Request) -> dict[str, Any]:
 @app.post("/api/pws/simulate")
 async def pws_simulate(request: Request) -> dict[str, Any]:
     """Inject a realistic WS-2902 local backyard sensor packet for testing PWS fusion."""
-    body = {}
+    body: dict[str, Any] = {}
     try:
-        body = await request.json()
+        parsed = await request.json()
+        if isinstance(parsed, dict):
+            body = parsed
     except Exception:
         pass
     cfg = load_config()
-    name = (cfg.get("pws") or {}).get("station_name") or "Backyard WS-2902"
+    pws_cfg = cfg.setdefault("pws", {})
+    name = pws_cfg.get("station_name") or "Backyard WS-2902"
     sample = {
         "stationtype": name,
         "tempf": body.get("tempf", 33.4),
@@ -309,7 +379,7 @@ async def pws_simulate(request: Request) -> dict[str, Any]:
         "humidityin": body.get("humidityin", 41),
     }
     reading = ingest_ecowitt_payload(sample, station_name=name)
-    cfg["pws"]["enabled"] = True
+    pws_cfg["enabled"] = True
     save_config(cfg)
     return {"status": "ok", "reading": reading, "config": cfg}
 
@@ -318,7 +388,7 @@ async def pws_simulate(request: Request) -> dict[str, Any]:
 async def pws_clear() -> dict[str, Any]:
     clear_latest_pws()
     cfg = load_config()
-    cfg["pws"]["enabled"] = False
+    cfg.setdefault("pws", {})["enabled"] = False
     save_config(cfg)
     return {"status": "ok", "config": cfg}
 
@@ -329,11 +399,14 @@ if FRONTEND_DIST.exists():
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+    _FRONTEND_DIST_RESOLVED = FRONTEND_DIST.resolve()
+
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str) -> FileResponse:
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API endpoint not found")
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.exists() and candidate.is_file():
-            return FileResponse(str(candidate))
+        if full_path:
+            candidate = (FRONTEND_DIST / full_path).resolve()
+            if candidate.is_relative_to(_FRONTEND_DIST_RESOLVED) and candidate.exists() and candidate.is_file():
+                return FileResponse(str(candidate))
         return FileResponse(str(FRONTEND_DIST / "index.html"))

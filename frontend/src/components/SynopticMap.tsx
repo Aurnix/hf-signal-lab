@@ -40,9 +40,27 @@ const ZOOM_PRESETS = [
   { label: "STREET", zoom: 14.5 },
 ] as const;
 
+const DRAG_CLICK_THRESHOLD_PX = 5;
+const ANTIMERIDIAN_WRAP_RATIO = 0.45;
 const BARB_MIN_SPACING_PX = 34;
 const METAR_MIN_DX_PX = 64;
 const METAR_MIN_DY_PX = 18;
+
+function traceWrappedPolyline(
+  ctx: CanvasRenderingContext2D,
+  pts: maplibregl.Point[],
+  wrapThresholdX: number
+) {
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (i === 0 || Math.abs(p.x - pts[i - 1].x) > wrapThresholdX) {
+      ctx.moveTo(p.x, p.y);
+    } else {
+      ctx.lineTo(p.x, p.y);
+    }
+  }
+}
 const COMPASS_16 = [
   "N",
   "NNE",
@@ -240,6 +258,22 @@ export const SynopticMap: React.FC<Props> = ({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const vpTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const renderOverlayRef = useRef<() => void>(() => {});
+  const pointerIdRef = useRef<number | null>(null);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const dragExceededRef = useRef(false);
+  const activeTilesRef = useRef<{
+    satUrl: string | null;
+    radarUrl: string | null;
+    radarOpacity: number | null;
+    nexradUrl: string | null;
+  }>({
+    satUrl: null,
+    radarUrl: null,
+    radarOpacity: null,
+    nexradUrl: null,
+  });
   const lastVpKeyRef = useRef<string>("");
   const drawnBarbsRef = useRef<{ x: number; y: number; barb: SynopticPayload["wind_barbs"][number] }[]>([]);
   const drawnMetarsRef = useRef<{ x: number; y: number; metar: SynopticPayload["metar_pins"][number] }[]>([]);
@@ -261,10 +295,36 @@ export const SynopticMap: React.FC<Props> = ({
   const nexradHdUrl = synoptic?.rainviewer?.nexrad_hd_tile_url || DEFAULT_NEXRAD_HD_URL;
   const isMesoActive = viewportSynoptic !== null;
 
+  const useNexradHd = layers.radar && !looping && radarHdMode;
+  const activeSatUrl =
+    layers.sat_ir && satFrames.length > 0
+      ? satFrames[satFrames.length - 1].tile_url
+      : null;
+  const visibleRadarFrame =
+    layers.radar && radarFrames.length > 0
+      ? radarFrames[Math.min(radarIdx, radarFrames.length - 1)]
+      : null;
+  const activeRadarUrl = visibleRadarFrame?.tile_url ?? null;
+  const activeRadarOpacity = useNexradHd ? 0.32 : 0.62;
+  const activeNexradUrl = useNexradHd ? nexradHdUrl : null;
+  const hasProbe = probe !== null;
+
   const dashboardSynRef = useRef<SynopticPayload | null>(dashboardSynoptic);
   const vpSynRef = useRef<SynopticPayload | null>(viewportSynoptic);
   dashboardSynRef.current = dashboardSynoptic;
   vpSynRef.current = viewportSynoptic;
+
+  // Allow Escape to dismiss the active map probe cleanly
+  useEffect(() => {
+    if (!hasProbe) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setProbe(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [hasProbe]);
 
   // Keep latest frame selected when frames refresh and not looping
   useEffect(() => {
@@ -285,9 +345,12 @@ export const SynopticMap: React.FC<Props> = ({
 
   // Initialize MapLibre GL with deep zoom (z18) and proper raster maxzoom for crisp overzooming
   useEffect(() => {
-    if (!mapDivRef.current || mapRef.current) return;
+    const container = mapDivRef.current;
+    if (!container || mapRef.current) return;
+    let disposed = false;
+
     const map = new maplibregl.Map({
-      container: mapDivRef.current,
+      container,
       style: {
         version: 8,
         sources: {
@@ -343,23 +406,107 @@ export const SynopticMap: React.FC<Props> = ({
       attributionControl: { compact: true },
     });
 
-    map.on("load", () => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (pointerIdRef.current !== null && pointerIdRef.current !== e.pointerId) {
+        dragExceededRef.current = true;
+        return;
+      }
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      pointerIdRef.current = e.pointerId;
+      pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+      dragExceededRef.current = false;
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (pointerIdRef.current !== e.pointerId || !pointerDownPosRef.current) return;
+      if (
+        Math.hypot(
+          e.clientX - pointerDownPosRef.current.x,
+          e.clientY - pointerDownPosRef.current.y
+        ) > DRAG_CLICK_THRESHOLD_PX
+      ) {
+        dragExceededRef.current = true;
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (pointerIdRef.current !== e.pointerId) return;
+      if (
+        pointerDownPosRef.current &&
+        Math.hypot(
+          e.clientX - pointerDownPosRef.current.x,
+          e.clientY - pointerDownPosRef.current.y
+        ) > DRAG_CLICK_THRESHOLD_PX
+      ) {
+        dragExceededRef.current = true;
+      }
+      pointerIdRef.current = null;
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (pointerIdRef.current !== e.pointerId) return;
+      dragExceededRef.current = true;
+      pointerIdRef.current = null;
+      pointerDownPosRef.current = null;
+    };
+
+    const onLoad = () => {
+      if (disposed) return;
       map.resize();
       setMapReady(true);
-    });
+    };
 
-    map.on("click", (e) => {
+    const onClick = (e: maplibregl.MapMouseEvent) => {
+      const start = pointerDownPosRef.current;
+      const exceeded = dragExceededRef.current;
+      dragExceededRef.current = false;
+      pointerDownPosRef.current = null;
+      if (exceeded) return;
+      if (start && e.originalEvent) {
+        const dist = Math.hypot(
+          e.originalEvent.clientX - start.x,
+          e.originalEvent.clientY - start.y
+        );
+        if (dist > DRAG_CLICK_THRESHOLD_PX) return;
+      }
       setProbe({ lat: e.lngLat.lat, lon: e.lngLat.lng });
-    });
+    };
+
+    container.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    window.addEventListener("pointercancel", onPointerCancel, { passive: true });
+    map.on("load", onLoad);
+    map.on("click", onClick);
 
     mapRef.current = map;
     return () => {
+      disposed = true;
+      container.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      map.off("load", onLoad);
+      map.off("click", onClick);
+      pointerIdRef.current = null;
+      pointerDownPosRef.current = null;
+      dragExceededRef.current = false;
       if (vpTimerRef.current !== null) {
         window.clearTimeout(vpTimerRef.current);
         vpTimerRef.current = null;
       }
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       abortRef.current?.abort();
       abortRef.current = null;
+      activeTilesRef.current = {
+        satUrl: null,
+        radarUrl: null,
+        radarOpacity: null,
+        nexradUrl: null,
+      };
       map.remove();
       mapRef.current = null;
       setMapReady(false);
@@ -482,106 +629,125 @@ export const SynopticMap: React.FC<Props> = ({
     return () => {
       map.off("moveend", handleMoveEnd);
       map.off("zoom", handleZoomLive);
+      if (vpTimerRef.current !== null) {
+        window.clearTimeout(vpTimerRef.current);
+        vpTimerRef.current = null;
+      }
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setMesoLoading(false);
     };
   }, [mapReady]);
 
-  // Sync RainViewer Radar + IEM NEXRAD HD + GOES IR Satellite raster layers (below reference labels)
+  // Sync RainViewer Radar + IEM NEXRAD HD + GOES IR Satellite raster layers (only rebuild when URL/visibility changes)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapReady) return;
+    if (!map || !mapReady || !map.getStyle()) return;
 
     const removeIf = (id: string) => {
       if (map.getLayer(id)) map.removeLayer(id);
       if (map.getSource(id)) map.removeSource(id);
     };
 
-    const beforeId = map.getLayer("esri-dark-ref-layer") ? "esri-dark-ref-layer" : undefined;
+    const refBeforeId = map.getLayer("esri-dark-ref-layer")
+      ? "esri-dark-ref-layer"
+      : undefined;
 
-    removeIf("nexrad-hd-layer");
-    removeIf("radar-layer");
-    removeIf("sat-ir-layer");
-
-    // 1. GOES IR Satellite layer (IEM GOES-IR maxzoom 8; RainViewer IR maxzoom 7)
-    if (layers.sat_ir && satFrames.length > 0) {
-      const satUrl = satFrames[satFrames.length - 1].tile_url;
-      const isIemSat = satUrl.includes("iem.") || satUrl.includes("mesonet.");
-      map.addSource("sat-ir-layer", {
-        type: "raster",
-        tiles: [satUrl],
-        tileSize: 256,
-        maxzoom: isIemSat ? 8 : 7,
-      });
-      map.addLayer(
-        {
-          id: "sat-ir-layer",
-          type: "raster",
-          source: "sat-ir-layer",
-          paint: {
-            "raster-opacity": 0.42,
-            "raster-saturation": -0.5,
-          },
-        },
-        beforeId
-      );
-    }
-
-    const useNexradHd = layers.radar && !looping && radarHdMode;
-
-    // 2. RainViewer Global Radar layer (maxzoom 7, smooth overzooming & loop playback)
-    if (layers.radar && radarFrames.length > 0) {
-      const frame = radarFrames[Math.min(radarIdx, radarFrames.length - 1)];
-      if (frame) {
-        map.addSource("radar-layer", {
-          type: "raster",
-          tiles: [frame.tile_url],
-          tileSize: 256,
-          maxzoom: 7,
-        });
-        map.addLayer(
-          {
-            id: "radar-layer",
-            type: "raster",
-            source: "radar-layer",
-            paint: {
-              "raster-opacity": useNexradHd ? 0.32 : 0.62,
-            },
-          },
-          beforeId
-        );
+    const syncRaster = (
+      id: string,
+      prevUrl: string | null,
+      prevOpacity: number | null,
+      nextUrl: string | null,
+      nextOpacity: number,
+      maxzoom: number,
+      extraPaint: Record<string, number>,
+      beforeId: string | undefined
+    ): boolean => {
+      const layerExists = Boolean(map.getLayer(id));
+      if (nextUrl === null) {
+        if (prevUrl !== null || layerExists || map.getSource(id)) {
+          removeIf(id);
+        }
+        return false;
       }
-    }
-
-    // 3. IEM NEXRAD HD layer over North America when zoomed in (maxzoom 12, overzooms to z18)
-    if (useNexradHd) {
-      map.addSource("nexrad-hd-layer", {
+      if (prevUrl === nextUrl && layerExists) {
+        if (prevOpacity !== nextOpacity) {
+          map.setPaintProperty(id, "raster-opacity", nextOpacity);
+        }
+        return true;
+      }
+      removeIf(id);
+      map.addSource(id, {
         type: "raster",
-        tiles: [nexradHdUrl],
+        tiles: [nextUrl],
         tileSize: 256,
-        maxzoom: 12,
+        maxzoom,
       });
       map.addLayer(
         {
-          id: "nexrad-hd-layer",
+          id,
           type: "raster",
-          source: "nexrad-hd-layer",
+          source: id,
           paint: {
-            "raster-opacity": 0.68,
+            ...extraPaint,
+            "raster-opacity": nextOpacity,
           },
         },
         beforeId
       );
-    }
-  }, [
-    mapReady,
-    layers.radar,
-    layers.sat_ir,
-    radarIdx,
-    radarFrames,
-    satFrames,
-    looping,
-    radarHdMode,
-    nexradHdUrl,
-  ]);
+      return true;
+    };
+
+    const prev = activeTilesRef.current;
+
+    // Sync top-to-bottom so layer z-order stays strictly: sat-ir < radar < nexrad-hd < esri-dark-ref
+    const hasNexrad = syncRaster(
+      "nexrad-hd-layer",
+      prev.nexradUrl,
+      null,
+      activeNexradUrl,
+      0.68,
+      12,
+      {},
+      refBeforeId
+    );
+    const radarBeforeId = hasNexrad ? "nexrad-hd-layer" : refBeforeId;
+
+    const hasRadar = syncRaster(
+      "radar-layer",
+      prev.radarUrl,
+      prev.radarOpacity,
+      activeRadarUrl,
+      activeRadarOpacity,
+      7,
+      {},
+      radarBeforeId
+    );
+    const satBeforeId = hasRadar ? "radar-layer" : radarBeforeId;
+
+    const satMaxZoom =
+      activeSatUrl &&
+      (activeSatUrl.includes("iem.") || activeSatUrl.includes("mesonet."))
+        ? 8
+        : 7;
+    syncRaster(
+      "sat-ir-layer",
+      prev.satUrl,
+      null,
+      activeSatUrl,
+      0.42,
+      satMaxZoom,
+      { "raster-saturation": -0.5 },
+      satBeforeId
+    );
+
+    activeTilesRef.current = {
+      satUrl: activeSatUrl,
+      radarUrl: activeRadarUrl,
+      radarOpacity: activeRadarUrl ? activeRadarOpacity : null,
+      nexradUrl: activeNexradUrl,
+    };
+  }, [mapReady, activeSatUrl, activeRadarUrl, activeRadarOpacity, activeNexradUrl]);
 
   // Synchronized High-DPI Meteorological Canvas Overlay
   const renderOverlay = useCallback(() => {
@@ -649,27 +815,28 @@ export const SynopticMap: React.FC<Props> = ({
 
     const drawnBarbs: { x: number; y: number; barb: SynopticPayload["wind_barbs"][number] }[] = [];
     const drawnMetars: { x: number; y: number; metar: SynopticPayload["metar_pins"][number] }[] = [];
+    const wrapThresholdX = rect.width * ANTIMERIDIAN_WRAP_RATIO;
 
     if (synoptic) {
       // 1. Solar Grayline Terminator & Night Veil
       if (layers.grayline && synoptic.grayline?.terminator_line?.length > 2) {
         ctx.save();
-        ctx.beginPath();
-        synoptic.grayline.night_polygon.forEach(([lon, lat], idx) => {
-          const p = map.project([lon, lat]);
-          if (idx === 0) ctx.moveTo(p.x, p.y);
-          else ctx.lineTo(p.x, p.y);
-        });
-        ctx.closePath();
-        ctx.fillStyle = "rgba(4, 8, 18, 0.28)";
-        ctx.fill();
+        if (synoptic.grayline.night_polygon?.length > 2) {
+          ctx.beginPath();
+          synoptic.grayline.night_polygon.forEach(([lon, lat], idx) => {
+            const p = map.project([lon, lat]);
+            if (idx === 0) ctx.moveTo(p.x, p.y);
+            else ctx.lineTo(p.x, p.y);
+          });
+          ctx.closePath();
+          ctx.fillStyle = "rgba(4, 8, 18, 0.28)";
+          ctx.fill();
+        }
 
-        ctx.beginPath();
-        synoptic.grayline.terminator_line.forEach(([lon, lat], idx) => {
-          const p = map.project([lon, lat]);
-          if (idx === 0) ctx.moveTo(p.x, p.y);
-          else ctx.lineTo(p.x, p.y);
-        });
+        const termPts = synoptic.grayline.terminator_line.map(([lon, lat]) =>
+          map.project([lon, lat])
+        );
+        traceWrappedPolyline(ctx, termPts, wrapThresholdX);
         ctx.strokeStyle = warnColor;
         ctx.globalAlpha = 0.55;
         ctx.lineWidth = 1.4;
@@ -706,12 +873,8 @@ export const SynopticMap: React.FC<Props> = ({
 
           for (const line of iso.lines) {
             if (line.length < 2) continue;
-            ctx.beginPath();
             const pts = line.map(([lon, lat]) => map.project([lon, lat]));
-            pts.forEach((p, idx) => {
-              if (idx === 0) ctx.moveTo(p.x, p.y);
-              else ctx.lineTo(p.x, p.y);
-            });
+            traceWrappedPolyline(ctx, pts, wrapThresholdX);
             ctx.stroke();
 
             const mid = pts[Math.floor(pts.length / 2)];
@@ -745,13 +908,13 @@ export const SynopticMap: React.FC<Props> = ({
           ctx.strokeStyle = color;
           ctx.fillStyle = color;
           ctx.lineWidth = 2.4;
-          ctx.beginPath();
-          pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+          traceWrappedPolyline(ctx, pts, wrapThresholdX);
           ctx.stroke();
 
           for (let i = 0; i < pts.length - 1; i++) {
             const p0 = pts[i];
             const p1 = pts[i + 1];
+            if (Math.abs(p1.x - p0.x) > wrapThresholdX) continue;
             const mx = (p0.x + p1.x) / 2;
             const my = (p0.y + p1.y) / 2;
             const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
@@ -955,12 +1118,21 @@ export const SynopticMap: React.FC<Props> = ({
     ctx.restore();
   }, [location, synoptic, layers, units, probe]);
 
+  renderOverlayRef.current = renderOverlay;
+
+  const scheduleOverlay = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      renderOverlayRef.current();
+    });
+  }, []);
+
   useEffect(() => {
     const map = mapRef.current;
     const container = mapDivRef.current;
     if (!map) return;
-    renderOverlay();
-    const onMove = () => renderOverlay();
+    const onMove = () => scheduleOverlay();
     map.on("move", onMove);
     map.on("resize", onMove);
     map.on("idle", onMove);
@@ -968,7 +1140,7 @@ export const SynopticMap: React.FC<Props> = ({
       container && typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
             map.resize();
-            renderOverlay();
+            scheduleOverlay();
           })
         : null;
     if (ro && container) ro.observe(container);
@@ -977,8 +1149,17 @@ export const SynopticMap: React.FC<Props> = ({
       map.off("resize", onMove);
       map.off("idle", onMove);
       ro?.disconnect();
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
     };
-  }, [mapReady, renderOverlay]);
+  }, [mapReady, scheduleOverlay]);
+
+  useEffect(() => {
+    if (!mapRef.current) return;
+    scheduleOverlay();
+  }, [mapReady, renderOverlay, scheduleOverlay]);
 
   // Interactive hover probe against drawn (decluttered) METAR pins & wind barbs
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1282,7 +1463,7 @@ export const SynopticMap: React.FC<Props> = ({
               </span>
               <button
                 onClick={() => setProbe(null)}
-                title="Dismiss probe"
+                title="Dismiss probe (Esc)"
                 style={{
                   background: "transparent",
                   border: "none",

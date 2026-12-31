@@ -1,6 +1,7 @@
 """Live weather provider: Open-Meteo Forecast & AQI + NOAA METAR/TAF + NWS Alerts."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import asyncio
 import math
 import time
@@ -13,20 +14,39 @@ from .geocoding import find_nearest_metar_station
 
 HEADERS = {"User-Agent": "HF-AI-Signal-Lab/1.0 (contact: kb3fkj@gmail.com)"}
 
-# Simple in-memory TTL cache keyed by (kind, key)
-_CACHE: dict[str, tuple[float, Any]] = {}
+# Bounded LRU/TTL in-memory cache keyed by (kind, key)
+_CACHE_MAX_ENTRIES = 128
+_CACHE: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 
 
 def _cache_get(key: str, ttl_s: float) -> Any | None:
     entry = _CACHE.get(key)
-    if entry and (time.monotonic() - entry[0]) < ttl_s:
+    if entry is not None and (time.monotonic() - entry[0]) < ttl_s:
+        _CACHE.move_to_end(key)
+        return entry[1]
+    return None
+
+
+def _cache_get_stale(key: str) -> Any | None:
+    entry = _CACHE.get(key)
+    if entry is not None:
+        _CACHE.move_to_end(key)
         return entry[1]
     return None
 
 
 def _cache_set(key: str, value: Any) -> Any:
     _CACHE[key] = (time.monotonic(), value)
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAX_ENTRIES:
+        _CACHE.popitem(last=False)
     return value
+
+
+def _arr_get(arr: Any, idx: int, default: Any = None) -> Any:
+    if isinstance(arr, list) and 0 <= idx < len(arr):
+        return arr[idx]
+    return default
 
 
 WMO_CODES: dict[int, tuple[str, str]] = {
@@ -84,21 +104,181 @@ def hpa_to_inhg(hpa: float | None) -> float | None:
     return None if hpa is None else round(hpa * 0.02952998, 2)
 
 
+_PRECIP_WMO_CODES = {
+    45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67,
+    71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 99,
+}
+
+_METAR_SKY_MAP: dict[str, tuple[str, str]] = {
+    "CLR": ("Clear Sky", "CLR"),
+    "SKC": ("Clear Sky", "CLR"),
+    "CAVOK": ("Clear Sky", "CLR"),
+    "FEW": ("Mostly Clear", "FEW"),
+    "SCT": ("Partly Cloudy", "SCT"),
+    "BKN": ("Mostly Cloudy", "BKN"),
+    "OVC": ("Overcast", "OVC"),
+    "OVX": ("Overcast", "OVC"),
+    "VV": ("Obscured", "VV"),
+}
+
+_COVER_RANK: dict[str, int] = {
+    "CLR": 0,
+    "SKC": 0,
+    "CAVOK": 0,
+    "FEW": 1,
+    "SCT": 2,
+    "BKN": 3,
+    "OVC": 4,
+    "OVX": 4,
+    "VV": 5,
+}
+
+_WX_DESC: dict[str, str] = {
+    "MI": "Shallow",
+    "BC": "Patchy",
+    "PR": "Partial",
+    "DR": "Drifting",
+    "BL": "Blowing",
+    "SH": "Showers",
+    "TS": "Thunderstorm",
+    "FZ": "Freezing",
+}
+
+_WX_PHENOM: dict[str, str] = {
+    "DZ": "Drizzle",
+    "RA": "Rain",
+    "SN": "Snow",
+    "SG": "Snow Grains",
+    "IC": "Ice Crystals",
+    "PL": "Ice Pellets",
+    "GR": "Hail",
+    "GS": "Small Hail",
+    "UP": "Unknown Precip",
+    "BR": "Mist",
+    "FG": "Fog",
+    "FU": "Smoke",
+    "VA": "Volcanic Ash",
+    "DU": "Dust",
+    "SA": "Sand",
+    "HZ": "Haze",
+    "SQ": "Squall",
+    "FC": "Funnel Cloud",
+    "SS": "Sandstorm",
+    "DS": "Duststorm",
+}
+
+_OBSCURATION_CODES = {"BR", "HZ", "FU", "DU", "SA", "VA"}
+
+
 def _decode_metar_ceiling(clouds: list[dict[str, Any]] | None) -> tuple[int | None, str]:
     if not clouds:
         return (None, "CLR")
     best_base = None
     best_cover = "CLR"
+    best_rank = 0
     for layer in clouds:
+        if not isinstance(layer, dict):
+            continue
         cover = str(layer.get("cover") or "").upper()
         base = layer.get("base")
+        rank = _COVER_RANK.get(cover, -1)
         if cover in ("BKN", "OVC", "OVX", "VV"):
-            if base is not None and (best_base is None or int(base) < best_base):
-                best_base = int(base)
+            if base is not None:
+                base_i = int(base)
+                if best_base is None or base_i < best_base:
+                    best_base = base_i
+                    best_cover = cover
+                    best_rank = rank
+            elif best_base is None and rank > best_rank:
                 best_cover = cover
-        elif best_base is None and cover in ("SCT", "FEW"):
+                best_rank = rank
+        elif best_base is None and rank > best_rank:
             best_cover = cover
+            best_rank = rank
     return (best_base, best_cover)
+
+
+def _decode_metar_wx(wx_string: str) -> tuple[str, str] | None:
+    """Decode primary phenomenon from a METAR wxString into (label, abbr)."""
+    best: tuple[int, str, str] | None = None
+    for raw_tok in wx_string.upper().split():
+        tok = raw_tok.strip()
+        if not tok or tok == "NSW":
+            continue
+        intensity_label = ""
+        intensity_suffix = ""
+        if tok.startswith("VC"):
+            intensity_label = "Vicinity"
+            tok = tok[2:]
+            abbr_prefix = "VC"
+        else:
+            abbr_prefix = ""
+            if tok.startswith("-"):
+                intensity_label = "Light"
+                intensity_suffix = "-"
+                tok = tok[1:]
+            elif tok.startswith("+"):
+                intensity_label = "Heavy"
+                intensity_suffix = "+"
+                tok = tok[1:]
+
+        desc_code = ""
+        if len(tok) >= 2 and tok[:2] in _WX_DESC:
+            desc_code = tok[:2]
+            tok = tok[2:]
+
+        phenom_code = tok[:2] if len(tok) >= 2 and tok[:2] in _WX_PHENOM else ""
+        if not desc_code and not phenom_code:
+            continue
+
+        if desc_code == "TS":
+            base_label = "Thunderstorm w/ Hail" if phenom_code in ("GR", "GS") else "Thunderstorm"
+            priority = 3
+        elif desc_code == "SH" and phenom_code:
+            base_label = f"{_WX_PHENOM[phenom_code]} Showers"
+            priority = 2
+        elif desc_code and phenom_code:
+            base_label = f"{_WX_DESC[desc_code]} {_WX_PHENOM[phenom_code]}"
+            priority = 2 if phenom_code not in _OBSCURATION_CODES else 1
+        elif desc_code:
+            base_label = _WX_DESC[desc_code]
+            priority = 1
+        else:
+            base_label = _WX_PHENOM[phenom_code]
+            priority = 1 if phenom_code == "FG" else (0 if phenom_code in _OBSCURATION_CODES else 2)
+
+        label = f"{intensity_label} {base_label}".strip() if intensity_label else base_label
+        abbr = f"{abbr_prefix}{desc_code}{phenom_code}{intensity_suffix}"
+        if best is None or priority > best[0]:
+            best = (priority, label, abbr)
+    return (best[1], best[2]) if best is not None else None
+
+
+def _reconcile_condition(
+    om_wcode: int,
+    om_cond: str,
+    om_abbr: str,
+    metar: dict[str, Any] | None,
+) -> tuple[str, str]:
+    """Reconcile Open-Meteo condition with live METAR wx_string and sky cover."""
+    if not metar:
+        return (om_cond, om_abbr)
+
+    wx_str = str(metar.get("wx_string") or "").strip()
+    if wx_str:
+        decoded = _decode_metar_wx(wx_str)
+        if decoded is not None:
+            return decoded
+
+    # Keep Open-Meteo precip/fog/storm descriptions when METAR omits wxString
+    if om_wcode in _PRECIP_WMO_CODES:
+        return (om_cond, om_abbr)
+
+    cover = str(metar.get("cloud_cover") or "").strip().upper()
+    if cover in _METAR_SKY_MAP:
+        return _METAR_SKY_MAP[cover]
+
+    return (om_cond, om_abbr)
 
 
 def _parse_vis_sm(raw_vis: Any) -> float | None:
@@ -205,10 +385,24 @@ async def fetch_open_meteo(
     if client is None:
         client = httpx.AsyncClient(timeout=12.0, headers=HEADERS)
     try:
-        resp = await client.get("https://api.open-meteo.com/v1/forecast", params=params)
-        resp.raise_for_status()
+        resp = await client.get("https://api.open-meteo.com/v1/forecast", params=params, timeout=12.0)
+        if resp.status_code != 200:
+            stale = _cache_get_stale(cache_key)
+            if stale is not None:
+                return stale
+            resp.raise_for_status()
         data = resp.json()
+        if not isinstance(data, dict):
+            stale = _cache_get_stale(cache_key)
+            if stale is not None:
+                return stale
+            raise ValueError("Invalid Open-Meteo payload")
         return _cache_set(cache_key, data)
+    except Exception:
+        stale = _cache_get_stale(cache_key)
+        if stale is not None:
+            return stale
+        raise
     finally:
         if close_client:
             await client.aclose()
@@ -232,10 +426,12 @@ async def fetch_air_quality(
                 "longitude": lon,
                 "current": "us_aqi,pm2_5,pm10,ozone,dust",
             },
+            timeout=8.0,
         )
         if r.status_code != 200:
-            return None
-        cur = r.json().get("current") or {}
+            return _cache_get_stale(cache_key)
+        data = r.json()
+        cur = (data.get("current") or {}) if isinstance(data, dict) else {}
         out = {
             "us_aqi": cur.get("us_aqi"),
             "pm2_5": cur.get("pm2_5"),
@@ -245,7 +441,7 @@ async def fetch_air_quality(
         }
         return _cache_set(cache_key, out)
     except Exception:
-        return None
+        return _cache_get_stale(cache_key)
     finally:
         if close_client:
             await client.aclose()
@@ -260,6 +456,7 @@ async def fetch_metar_taf(
     close_client = client is None
     if client is None:
         client = httpx.AsyncClient(timeout=8.0, headers=HEADERS)
+    cache_key: str | None = None
     try:
         resolved_icao = icao.upper() if icao else None
         if not resolved_icao:
@@ -273,31 +470,44 @@ async def fetch_metar_taf(
         cached = _cache_get(cache_key, 300.0)
         if cached is not None:
             return cached
+        stale = _cache_get_stale(cache_key)
 
         metar_req = client.get(
             "https://aviationweather.gov/api/data/metar",
             params={"ids": resolved_icao, "format": "json"},
+            timeout=8.0,
         )
         taf_req = client.get(
             "https://aviationweather.gov/api/data/taf",
             params={"ids": resolved_icao, "format": "json"},
+            timeout=8.0,
         )
         metar_resp, taf_resp = await asyncio.gather(metar_req, taf_req, return_exceptions=True)
 
         metar_row = None
         if isinstance(metar_resp, httpx.Response) and metar_resp.status_code == 200:
-            rows = metar_resp.json()
-            if isinstance(rows, list) and rows:
-                metar_row = rows[0]
+            try:
+                rows = metar_resp.json()
+                if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                    metar_row = rows[0]
+            except ValueError:
+                metar_row = None
 
-        taf_raw = None
+        taf_raw: str | None = None
+        taf_ok = False
         if isinstance(taf_resp, httpx.Response) and taf_resp.status_code == 200:
-            trows = taf_resp.json()
-            if isinstance(trows, list) and trows:
-                taf_raw = trows[0].get("rawTAF")
+            try:
+                trows = taf_resp.json()
+                taf_ok = True
+                if isinstance(trows, list) and trows and isinstance(trows[0], dict):
+                    taf_raw = trows[0].get("rawTAF")
+            except ValueError:
+                taf_ok = False
+        if not taf_ok and isinstance(stale, dict) and stale.get("raw_taf"):
+            taf_raw = stale["raw_taf"]
 
         if not metar_row:
-            return None
+            return stale
 
         ceil_ft, cover = _decode_metar_ceiling(metar_row.get("clouds"))
         vis_sm = _parse_vis_sm(metar_row.get("visib"))
@@ -339,7 +549,7 @@ async def fetch_metar_taf(
         }
         return _cache_set(cache_key, out)
     except Exception:
-        return None
+        return _cache_get_stale(cache_key) if cache_key else None
     finally:
         if close_client:
             await client.aclose()
@@ -359,12 +569,20 @@ async def fetch_nws_alerts(
         r = await client.get(
             "https://api.weather.gov/alerts/active",
             params={"point": f"{lat:.4f},{lon:.4f}"},
+            timeout=8.0,
         )
-        if r.status_code != 200:
+        if r.status_code in (400, 404):
+            # Non-US points return 400 from NWS; cache empty list to avoid hammering
             return _cache_set(cache_key, [])
-        feats = r.json().get("features") or []
+        if r.status_code != 200:
+            stale = _cache_get_stale(cache_key)
+            return stale if stale is not None else []
+        data = r.json()
+        feats = (data.get("features") or []) if isinstance(data, dict) else []
         alerts: list[dict[str, Any]] = []
         for feat in feats:
+            if not isinstance(feat, dict):
+                continue
             p = feat.get("properties") or {}
             alerts.append(
                 {
@@ -385,7 +603,8 @@ async def fetch_nws_alerts(
             )
         return _cache_set(cache_key, alerts)
     except Exception:
-        return []
+        stale = _cache_get_stale(cache_key)
+        return stale if stale is not None else []
     finally:
         if close_client:
             await client.aclose()
@@ -469,6 +688,7 @@ async def get_station_weather(
     forecast_model: str = "best_match",
     pws_reading: dict[str, Any] | None = None,
     prefer_pws: bool = True,
+    client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """Aggregate live Open-Meteo + AviationWeather METAR/TAF + NWS Alerts + AQI + optional PWS."""
     lat = float(location["lat"])
@@ -476,7 +696,10 @@ async def get_station_weather(
     icao = location.get("icao")
     tz = location.get("timezone") or "auto"
 
-    async with httpx.AsyncClient(timeout=12.0, headers=HEADERS) as client:
+    close_client = client is None
+    if client is None:
+        client = httpx.AsyncClient(timeout=12.0, headers=HEADERS)
+    try:
         om_res, metar_res, alerts_res, aqi_res = await asyncio.gather(
             fetch_open_meteo(lat, lon, tz=tz, model=forecast_model, client=client),
             fetch_metar_taf(icao, lat, lon, client=client),
@@ -484,6 +707,9 @@ async def get_station_weather(
             fetch_air_quality(lat, lon, client=client),
             return_exceptions=True,
         )
+    finally:
+        if close_client:
+            await client.aclose()
 
     om = om_res if isinstance(om_res, dict) else {}
     metar = metar_res if isinstance(metar_res, dict) else None
@@ -518,14 +744,14 @@ async def get_station_weather(
     hourly: list[dict[str, Any]] = []
     for offset in range(0, min(55, max(0, len(h_times) - now_idx))):
         i = now_idx + offset
-        wcode = int((h_raw.get("weather_code") or [0])[i] or 0)
+        wcode = int(_arr_get(h_raw.get("weather_code"), i, 0) or 0)
         wlabel, wabbr = WMO_CODES.get(wcode, ("Clear", "CLR"))
-        tc = (h_raw.get("temperature_2m") or [None])[i]
-        dc = (h_raw.get("dew_point_2m") or [None])[i]
-        wkmh = (h_raw.get("wind_speed_10m") or [0])[i]
-        gkmh = (h_raw.get("wind_gusts_10m") or [0])[i]
-        wdir = (h_raw.get("wind_direction_10m") or [0])[i]
-        vis_m = (h_raw.get("visibility") or [None])[i]
+        tc = _arr_get(h_raw.get("temperature_2m"), i)
+        dc = _arr_get(h_raw.get("dew_point_2m"), i)
+        wkmh = _arr_get(h_raw.get("wind_speed_10m"), i, 0)
+        gkmh = _arr_get(h_raw.get("wind_gusts_10m"), i, 0)
+        wdir = _arr_get(h_raw.get("wind_direction_10m"), i, 0)
+        vis_m = _arr_get(h_raw.get("visibility"), i)
         hourly.append(
             {
                 "offset_h": offset,
@@ -534,12 +760,12 @@ async def get_station_weather(
                 "temp_f": c_to_f(tc),
                 "dewp_c": dc,
                 "dewp_f": c_to_f(dc),
-                "humidity": (h_raw.get("relative_humidity_2m") or [None])[i],
-                "precip_prob": (h_raw.get("precipitation_probability") or [0])[i] or 0,
-                "precip_mm": (h_raw.get("precipitation") or [0])[i] or 0.0,
-                "snowfall_cm": (h_raw.get("snowfall") or [0])[i] or 0.0,
-                "pressure_hpa": (h_raw.get("pressure_msl") or [None])[i],
-                "cloud_cover": (h_raw.get("cloud_cover") or [0])[i] or 0,
+                "humidity": _arr_get(h_raw.get("relative_humidity_2m"), i),
+                "precip_prob": _arr_get(h_raw.get("precipitation_probability"), i, 0) or 0,
+                "precip_mm": _arr_get(h_raw.get("precipitation"), i, 0.0) or 0.0,
+                "snowfall_cm": _arr_get(h_raw.get("snowfall"), i, 0.0) or 0.0,
+                "pressure_hpa": _arr_get(h_raw.get("pressure_msl"), i),
+                "cloud_cover": _arr_get(h_raw.get("cloud_cover"), i, 0) or 0,
                 "visibility_sm": m_to_sm(vis_m),
                 "wind_kmh": wkmh,
                 "wind_kt": kmh_to_kt(wkmh),
@@ -547,7 +773,7 @@ async def get_station_weather(
                 "gust_kt": kmh_to_kt(gkmh),
                 "wind_dir_deg": wdir,
                 "wind_dir_card": compass_dir(wdir),
-                "uv_index": (h_raw.get("uv_index") or [0])[i] or 0.0,
+                "uv_index": _arr_get(h_raw.get("uv_index"), i, 0.0) or 0.0,
                 "weather_code": wcode,
                 "condition": wlabel,
                 "condition_abbr": wabbr,
@@ -578,13 +804,13 @@ async def get_station_weather(
     daily: list[dict[str, Any]] = []
     d_times = d_raw.get("time") or []
     for idx, dt_str in enumerate(d_times):
-        wcode = int((d_raw.get("weather_code") or [0])[idx] or 0)
+        wcode = int(_arr_get(d_raw.get("weather_code"), idx, 0) or 0)
         wlabel, wabbr = WMO_CODES.get(wcode, ("Clear", "CLR"))
-        tmax_c = (d_raw.get("temperature_2m_max") or [None])[idx]
-        tmin_c = (d_raw.get("temperature_2m_min") or [None])[idx]
-        wmax = (d_raw.get("wind_speed_10m_max") or [0])[idx]
-        gmax = (d_raw.get("wind_gusts_10m_max") or [0])[idx]
-        wdir = (d_raw.get("wind_direction_10m_dominant") or [0])[idx]
+        tmax_c = _arr_get(d_raw.get("temperature_2m_max"), idx)
+        tmin_c = _arr_get(d_raw.get("temperature_2m_min"), idx)
+        wmax = _arr_get(d_raw.get("wind_speed_10m_max"), idx, 0)
+        gmax = _arr_get(d_raw.get("wind_gusts_10m_max"), idx, 0)
+        wdir = _arr_get(d_raw.get("wind_direction_10m_dominant"), idx, 0)
         daily.append(
             {
                 "date": dt_str,
@@ -595,21 +821,22 @@ async def get_station_weather(
                 "temp_min_c": tmin_c,
                 "temp_max_f": c_to_f(tmax_c),
                 "temp_min_f": c_to_f(tmin_c),
-                "precip_prob_max": (d_raw.get("precipitation_probability_max") or [0])[idx] or 0,
-                "precip_sum_mm": (d_raw.get("precipitation_sum") or [0])[idx] or 0.0,
-                "snowfall_sum_cm": (d_raw.get("snowfall_sum") or [0])[idx] or 0.0,
+                "precip_prob_max": _arr_get(d_raw.get("precipitation_probability_max"), idx, 0) or 0,
+                "precip_sum_mm": _arr_get(d_raw.get("precipitation_sum"), idx, 0.0) or 0.0,
+                "snowfall_sum_cm": _arr_get(d_raw.get("snowfall_sum"), idx, 0.0) or 0.0,
                 "wind_max_kt": kmh_to_kt(wmax),
                 "gust_max_kt": kmh_to_kt(gmax),
                 "wind_dir_card": compass_dir(wdir),
-                "sunrise": (d_raw.get("sunrise") or [""])[idx],
-                "sunset": (d_raw.get("sunset") or [""])[idx],
-                "uv_max": (d_raw.get("uv_index_max") or [0])[idx] or 0.0,
+                "sunrise": _arr_get(d_raw.get("sunrise"), idx, ""),
+                "sunset": _arr_get(d_raw.get("sunset"), idx, ""),
+                "uv_max": _arr_get(d_raw.get("uv_index_max"), idx, 0.0) or 0.0,
             }
         )
 
     # Fuse current telemetry: Local PWS (if active & preferred) > Live METAR > Open-Meteo Model
     om_wcode = int(cur.get("weather_code") or 0)
     om_cond, om_abbr = WMO_CODES.get(om_wcode, ("Clear", "CLR"))
+    cur_cond, cur_abbr = _reconcile_condition(om_wcode, om_cond, om_abbr, metar)
 
     temp_c = cur.get("temperature_2m")
     dewp_c = cur.get("dew_point_2m")
@@ -716,8 +943,8 @@ async def get_station_weather(
             "cloud_cover_str": cloud_cover_str,
             "visibility_sm": vis_sm,
             "visibility_km": round(vis_sm * 1.60934, 1) if vis_sm is not None else None,
-            "condition": om_cond,
-            "condition_abbr": om_abbr,
+            "condition": cur_cond,
+            "condition_abbr": cur_abbr,
             "flight_cat": metar["flight_cat"] if metar else _flight_category(ceiling_ft, vis_sm),
             "is_day": bool(cur.get("is_day", 1)),
             "sunrise": daily[0]["sunrise"] if daily else "",

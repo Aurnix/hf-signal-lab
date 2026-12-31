@@ -155,7 +155,7 @@ body,
 .mode-tab {
   background: transparent;
   border: 1px solid transparent;
-  color: var(--text-dim);
+  color: color-mix(in srgb, var(--text-dim) 55%, var(--text-soft) 45%);
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
@@ -165,6 +165,17 @@ body,
   letter-spacing: 0.04em;
   white-space: nowrap;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.mode-tab:focus-visible,
+.chrome-btn:focus-visible,
+.chrome-select:focus-visible,
+.bracket-btn:focus-visible,
+.btn-primary:focus-visible,
+.btn-ghost:focus-visible,
+.error-banner-btn:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .mode-tab:hover {
@@ -203,6 +214,13 @@ body,
   white-space: nowrap;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease,
     filter 0.14s ease;
+}
+
+.chrome-select {
+  min-width: 0;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chrome-select:hover,
@@ -335,6 +353,9 @@ body,
   letter-spacing: 0.03em;
   text-align: right;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tele-meta-val {
@@ -405,6 +426,65 @@ body,
   background: var(--mode-bg);
   color: var(--mode-text);
   border-color: var(--mode-bg);
+}
+
+/* Fix OpenX6X00 themes whose upstream mode_text lacks contrast on mode_bg */
+[data-theme="holo"] .pill.mode {
+  color: var(--bg);
+}
+[data-theme="night"] .pill.mode {
+  color: #ffe2df;
+}
+
+/* Dismissible top feed error banner */
+.error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--err-bg);
+  border-bottom: 1px solid var(--err);
+  color: #ffe2df;
+  padding: 4px 10px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.error-banner-msg {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.error-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.error-banner-btn {
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--err) 75%, #ffe2df 25%);
+  color: #ffe2df;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-btn);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.error-banner-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--err) 35%, var(--err-bg) 65%);
+}
+
+.error-banner-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .pill.clickable {
@@ -497,6 +577,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   padding: 5px 8px;
   background: var(--bar);
   border-bottom: 1px solid var(--border);
@@ -506,7 +587,12 @@ body,
   text-transform: uppercase;
   color: var(--text-head);
   flex-shrink: 0;
-  gap: 6px;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.panel-head svg {
+  flex-shrink: 0;
 }
 
 .panel-body {
@@ -636,7 +722,8 @@ body,
   justify-content: space-between;
   gap: 6px;
   padding: 2.5px 0;
-  border-bottom: 1px dashed rgba(255, 255, 255, 0.05);
+  border-bottom: 1px dashed color-mix(in srgb, var(--border) 65%, transparent);
+  min-width: 0;
 }
 
 .kv-row:last-child {
@@ -644,9 +731,10 @@ body,
 }
 
 .kv-label {
-  color: var(--text-dim);
+  color: color-mix(in srgb, var(--text-dim) 55%, var(--text-soft) 45%);
   font-size: 11px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .kv-val {
@@ -656,7 +744,10 @@ body,
   text-align: right;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 3px 5px;
+  min-width: 0;
 }
 
 .src-tag {
@@ -665,7 +756,7 @@ body,
   border-radius: 2px;
   background: var(--panel-alt);
   border: 1px solid var(--border);
-  color: var(--text-mute);
+  color: color-mix(in srgb, var(--text-mute) 45%, var(--text-soft) 55%);
   font-weight: 600;
 }
 .src-tag.pws {
@@ -719,7 +810,7 @@ body,
 
 .list-sub {
   font-size: 10px;
-  color: var(--text-dim);
+  color: color-mix(in srgb, var(--text-dim) 55%, var(--text-soft) 45%);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -922,7 +1013,7 @@ body,
 }
 
 .alert-pill.sev-minor .alert-sev {
-  color: var(--accent-soft);
+  color: color-mix(in srgb, var(--accent) 65%, var(--text-value) 35%);
 }
 
 .alert-main {
@@ -950,7 +1041,7 @@ body,
 }
 
 .alert-exp {
-  color: var(--text-soft);
+  color: color-mix(in srgb, var(--text-soft) 75%, var(--text-value) 25%);
   font-weight: 600;
 }
 
@@ -959,7 +1050,7 @@ body,
   position: relative;
   flex: 1;
   min-height: 220px;
-  background: #080c12;
+  background: var(--bg);
   overflow: hidden;
 }
 
@@ -989,7 +1080,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: rgba(11, 14, 20, 0.88);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
   border: 1px solid var(--border);
   border-radius: var(--radius-btn);
   padding: 4px 9px;
@@ -1012,7 +1103,7 @@ body,
   position: absolute;
   z-index: 20;
   pointer-events: none;
-  background: rgba(11, 14, 20, 0.95);
+  background: color-mix(in srgb, var(--bg) 95%, transparent);
   border: 1px solid var(--accent);
   border-radius: var(--radius-btn);
   padding: 5px 8px;
@@ -1040,9 +1131,12 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   font-size: 10.5px;
-  color: var(--text-dim);
+  color: color-mix(in srgb, var(--text-dim) 55%, var(--text-soft) 45%);
   flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 /* Modal Backdrop */
@@ -1050,7 +1144,7 @@ body,
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: rgba(4, 7, 12, 0.78);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
@@ -1089,6 +1183,11 @@ body,
 
 .input-field:focus {
   border-color: var(--accent);
+}
+
+.input-field.invalid {
+  border-color: var(--err);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--err) 40%, transparent);
 }
 
 .btn-primary {
@@ -1140,7 +1239,7 @@ body,
 
 .maplibregl-ctrl-attrib {
   font-size: 9px !important;
-  background: rgba(11, 14, 20, 0.55) !important;
+  background: color-mix(in srgb, var(--bg) 60%, transparent) !important;
   color: var(--text-mute) !important;
 }
 .maplibregl-ctrl-attrib a {
@@ -1213,6 +1312,24 @@ body,
   .chrome-btn {
     font-size: 10px;
     padding: 2px 5px;
+  }
+
+  .chrome-select {
+    max-width: 148px;
+  }
+
+  .band-cell {
+    font-size: 9.5px;
+    padding: 3px 4px;
+  }
+
+  .band-grid {
+    gap: 3px;
+  }
+
+  .status-bar {
+    font-size: 9.5px;
+    padding: 0 7px;
   }
 
   .tele-zone.center {

@@ -130,8 +130,12 @@ export const WeatherView: React.FC<Props> = ({
   const swx = dashboard?.space_weather;
   const bundle = dashboard?.wx_bundle;
 
-  const coreBands = (swx?.propagation.bands ?? []).filter((b) =>
-    ["80m", "40m", "30m", "20m", "15m", "10m"].includes(b.band)
+  const coreBands = useMemo(
+    () =>
+      (swx?.propagation.bands ?? []).filter((b) =>
+        ["80m", "40m", "30m", "20m", "15m", "10m"].includes(b.band)
+      ),
+    [swx?.propagation.bands]
   );
 
   // Geographically nearest HF WX station to activeLocation
@@ -166,52 +170,59 @@ export const WeatherView: React.FC<Props> = ({
     };
   }, [stations, activeLocation, activeStation]);
 
-  // Live Feed / Decode Queue artifacts (real payloads inspectable on click!)
-  const queueItems = [
-    {
-      name: `METAR_${metar?.icao || activeLocation.icao || "OBS"}_LIVE.txt`,
-      tag: metar ? "METAR" : "MODEL",
-      tone: "ok",
-      detail: metar ? `${metar.flight_cat} · ${metar.raw_metar.slice(0, 26)}…` : "Open-Meteo Surface",
-      payload: metar
-        ? `${metar.raw_metar}\n\n${metar.raw_taf || "(No TAF available)"}`
-        : JSON.stringify(cur ?? {}, null, 2),
-    },
-    {
-      name: `SYNOPTIC_${activeLocation.grid}_GRID.json`,
-      tag: `${dashboard?.synoptic?.isobars.length ?? 0} ISO`,
-      tone: "info",
-      detail: `${dashboard?.synoptic?.wind_barbs.length ?? 0} barbs · ${
-        dashboard?.synoptic?.centers.length ?? 0
-      } H/L`,
-      payload: JSON.stringify(
-        {
-          pressure_range: dashboard?.synoptic?.pressure_range,
-          centers: dashboard?.synoptic?.centers,
-          fronts: dashboard?.synoptic?.fronts,
-          metar_count: dashboard?.synoptic?.metar_pins.length,
-        },
-        null,
-        2
-      ),
-    },
-    {
-      name: `WX_BUNDLE_V1_L4.cbor`,
-      tag: bundle ? `${bundle.metrics.effective_ratio}x` : "—",
-      tone: "ok",
-      detail: bundle
-        ? `${bundle.metrics.fireball_l4_est_bytes} B est · TX ${bundle.metrics.hf_tx_time_s_4kbps}s`
-        : "Encoding...",
-      payload: JSON.stringify(bundle ?? {}, null, 2),
-    },
-    {
-      name: `SWPC_SOLAR_${swx?.xray_class || "XRAY"}.json`,
-      tag: swx ? `SFI ${Math.round(swx.sfi)}` : "SYNC",
-      tone: swx && swx.kp >= 5 ? "err" : swx && swx.kp >= 4 ? "warn" : "ok",
-      detail: swx ? `Kp ${swx.kp} · MUF ${swx.propagation.muf_mhz} MHz` : "NOAA SWPC",
-      payload: JSON.stringify(swx ?? {}, null, 2),
-    },
-  ];
+  // Live Feed / Decode Queue artifacts (payloads serialized lazily on click)
+  const queueItems = useMemo(
+    () => [
+      {
+        name: `METAR_${metar?.icao || activeLocation.icao || "OBS"}_LIVE.txt`,
+        tag: metar ? "METAR" : "MODEL",
+        tone: "ok",
+        detail: metar
+          ? `${metar.flight_cat} · ${(metar.raw_metar || "").slice(0, 26)}…`
+          : "Open-Meteo Surface",
+        getPayload: () =>
+          metar
+            ? `${metar.raw_metar || ""}\n\n${metar.raw_taf || "(No TAF available)"}`
+            : JSON.stringify(cur ?? {}, null, 2),
+      },
+      {
+        name: `SYNOPTIC_${activeLocation.grid}_GRID.json`,
+        tag: `${dashboard?.synoptic?.isobars.length ?? 0} ISO`,
+        tone: "info",
+        detail: `${dashboard?.synoptic?.wind_barbs.length ?? 0} barbs · ${
+          dashboard?.synoptic?.centers.length ?? 0
+        } H/L`,
+        getPayload: () =>
+          JSON.stringify(
+            {
+              pressure_range: dashboard?.synoptic?.pressure_range,
+              centers: dashboard?.synoptic?.centers,
+              fronts: dashboard?.synoptic?.fronts,
+              metar_count: dashboard?.synoptic?.metar_pins.length,
+            },
+            null,
+            2
+          ),
+      },
+      {
+        name: `WX_BUNDLE_V1_L4.cbor`,
+        tag: bundle ? `${bundle.metrics.effective_ratio}x` : "—",
+        tone: "ok",
+        detail: bundle
+          ? `${bundle.metrics.fireball_l4_est_bytes} B est · TX ${bundle.metrics.hf_tx_time_s_4kbps}s`
+          : "Encoding...",
+        getPayload: () => JSON.stringify(bundle ?? {}, null, 2),
+      },
+      {
+        name: `SWPC_SOLAR_${swx?.xray_class || "XRAY"}.json`,
+        tag: swx ? `SFI ${Math.round(swx.sfi)}` : "SYNC",
+        tone: swx && swx.kp >= 5 ? "err" : swx && swx.kp >= 4 ? "warn" : "ok",
+        detail: swx ? `Kp ${swx.kp} · MUF ${swx.propagation.muf_mhz} MHz` : "NOAA SWPC",
+        getPayload: () => JSON.stringify(swx ?? {}, null, 2),
+      },
+    ],
+    [activeLocation.grid, activeLocation.icao, bundle, cur, dashboard?.synoptic, metar, swx]
+  );
 
   const kpTone = !swx ? "" : swx.kp >= 5 ? "err" : swx.kp >= 4 ? "warn" : "ok";
 
@@ -400,7 +411,7 @@ export const WeatherView: React.FC<Props> = ({
                     className="bracket-btn active"
                     style={{ flex: 1 }}
                     onClick={() =>
-                      setAgc(agc === "FAST" ? "SLOW" : agc === "SLOW" ? "MED" : "FAST")
+                      setAgc((prev) => (prev === "FAST" ? "SLOW" : prev === "SLOW" ? "MED" : "FAST"))
                     }
                   >
                     {agc}
@@ -486,7 +497,7 @@ export const WeatherView: React.FC<Props> = ({
               <div
                 key={item.name}
                 className="list-row"
-                onClick={() => onInspectPayload(item.name, item.payload)}
+                onClick={() => onInspectPayload(item.name, item.getPayload())}
                 title="Click to inspect raw decoded payload"
               >
                 <div style={{ minWidth: 0 }}>
@@ -572,8 +583,8 @@ export const WeatherView: React.FC<Props> = ({
                   <span className="kv-val">
                     {fmtTemp(cur.temp_f, cur.temp_c, units)} /{" "}
                     {fmtTemp(cur.dewp_f, cur.dewp_c, units)}
-                    <span className={`src-tag ${srcBadge(cur.sources.temp).cls}`}>
-                      {srcBadge(cur.sources.temp).label}
+                    <span className={`src-tag ${srcBadge(cur.sources?.temp).cls}`}>
+                      {srcBadge(cur.sources?.temp).label}
                     </span>
                   </span>
                 </div>
@@ -592,9 +603,11 @@ export const WeatherView: React.FC<Props> = ({
                     <span
                       style={{
                         color:
-                          (cur.baro_trend_3h ?? 0) < -0.8
+                          cur.baro_trend_3h == null
+                            ? "var(--text-dim)"
+                            : cur.baro_trend_3h < -0.8
                             ? "var(--warn)"
-                            : (cur.baro_trend_3h ?? 0) > 0.8
+                            : cur.baro_trend_3h > 0.8
                             ? "var(--ok)"
                             : "var(--text-dim)",
                         fontSize: 10.5,
@@ -603,11 +616,11 @@ export const WeatherView: React.FC<Props> = ({
                       (
                       {cur.baro_trend_3h != null
                         ? `${cur.baro_trend_3h > 0 ? "+" : ""}${cur.baro_trend_3h}`
-                        : "0.0"}
+                        : "—"}
                       /3h {cur.baro_trend_arrow})
                     </span>
-                    <span className={`src-tag ${srcBadge(cur.sources.baro).cls}`}>
-                      {srcBadge(cur.sources.baro).label}
+                    <span className={`src-tag ${srcBadge(cur.sources?.baro).cls}`}>
+                      {srcBadge(cur.sources?.baro).label}
                     </span>
                   </span>
                 </div>
@@ -622,21 +635,21 @@ export const WeatherView: React.FC<Props> = ({
                       cur.gust_kmh,
                       units
                     )}
-                    <span className={`src-tag ${srcBadge(cur.sources.wind).cls}`}>
-                      {srcBadge(cur.sources.wind).label}
+                    <span className={`src-tag ${srcBadge(cur.sources?.wind).cls}`}>
+                      {srcBadge(cur.sources?.wind).label}
                     </span>
                   </span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Precip / Type</span>
                   <span className="kv-val">
-                    {cur.precip_prob}% ({cur.precip_type})
+                    {cur.precip_prob ?? "—"}% ({cur.precip_type})
                   </span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Ceiling / Sky</span>
                   <span className="kv-val">
-                    {cur.ceiling_ft ? `${cur.ceiling_ft.toLocaleString()} ft` : "UNL"} ·{" "}
+                    {cur.ceiling_ft != null ? `${cur.ceiling_ft.toLocaleString()} ft` : "UNL"} ·{" "}
                     {cur.cloud_cover_str}
                   </span>
                 </div>
@@ -652,9 +665,11 @@ export const WeatherView: React.FC<Props> = ({
                     <span
                       style={{
                         color:
-                          (aqi?.us_aqi ?? 0) <= 50
+                          aqi?.us_aqi == null
+                            ? "var(--text-dim)"
+                            : aqi.us_aqi <= 50
                             ? "var(--ok)"
-                            : (aqi?.us_aqi ?? 0) <= 100
+                            : aqi.us_aqi <= 100
                             ? "var(--warn)"
                             : "var(--err)",
                       }}
@@ -724,19 +739,19 @@ export const WeatherView: React.FC<Props> = ({
                     <span
                       style={{
                         color:
-                          swx.xray_class.startsWith("M") ||
-                          swx.xray_class.startsWith("X")
+                          (swx.xray_class || "").startsWith("M") ||
+                          (swx.xray_class || "").startsWith("X")
                             ? "var(--err)"
                             : "var(--ok)",
                       }}
                     >
-                      {swx.xray_class}
+                      {swx.xray_class || "—"}
                     </span>
                     · {swx.solar_wind_kms ?? "—"} km/s · Bz{" "}
                     <span
                       style={{
                         color:
-                          (swx.imf_bz_nt ?? 0) <= -5
+                          swx.imf_bz_nt != null && swx.imf_bz_nt <= -5
                             ? "var(--warn)"
                             : "var(--text-value)",
                       }}
@@ -785,12 +800,14 @@ export const WeatherView: React.FC<Props> = ({
           >
             <div style={{ overflowY: "auto", flex: 1, minHeight: 0, paddingRight: 2 }}>
               {alerts.length > 0 ? (
-                alerts.map((a) => {
+                alerts.map((a, idx) => {
                   const sevCls = alertSeverityClass(a.severity);
                   const expLabel = formatExpiresCountdown(a.expires, nowMs);
+                  const evText = (a.event || "ALERT").toUpperCase();
+                  const sevText = (a.severity || "INFO").toUpperCase();
                   return (
                     <button
-                      key={a.id}
+                      key={a.id || `${evText}-${idx}`}
                       className={`alert-pill ${sevCls}`}
                       onClick={() =>
                         onInspectPayload(
@@ -805,9 +822,9 @@ export const WeatherView: React.FC<Props> = ({
                       }`}
                     >
                       <div className="alert-main">
-                        <span className="alert-event">{a.event.toUpperCase()}</span>
+                        <span className="alert-event">{evText}</span>
                         <span className="alert-meta">
-                          <span className="alert-sev">{a.severity.toUpperCase()}</span>
+                          <span className="alert-sev">{sevText}</span>
                           {expLabel && <span className="alert-exp">· {expLabel}</span>}
                         </span>
                       </div>

@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { fmtTemp, fmtWind } from "../api";
-import type { DashboardPayload, HourlyPoint, UnitSystem } from "../types";
+import type {
+  DailyPoint,
+  DashboardPayload,
+  Grid48Row,
+  HourlyPoint,
+  UnitSystem,
+} from "../types";
 
 interface Props {
   dashboard: DashboardPayload | null;
@@ -18,6 +24,30 @@ interface AxisScale {
   ticks: number[];
 }
 
+const W = 560;
+const H = 152;
+const padL = 36;
+const padR = 40;
+const padT = 14;
+const padB = 22;
+const plotInsetX = 8;
+const plotW = W - padL - padR;
+const innerPlotW = plotW - plotInsetX * 2;
+const plotH = H - padT - padB;
+const baseY = padT + plotH;
+
+const EMPTY_HOURLY: HourlyPoint[] = [];
+const EMPTY_GRID48: Grid48Row[] = [];
+const EMPTY_DAILY: DailyPoint[] = [];
+
+function finiteOr(v: number | null | undefined, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
 function niceScale(
   rawMin: number,
   rawMax: number,
@@ -25,28 +55,37 @@ function niceScale(
   allowedSteps: number[],
   clampZeroMin = false
 ): AxisScale {
+  const safeIntervals = Math.max(1, Math.floor(intervals));
+  const fallbackStep = allowedSteps[0] > 0 ? allowedSteps[0] : 1;
   const safeMin = Number.isFinite(rawMin) ? rawMin : 0;
-  const safeMax = Number.isFinite(rawMax) ? rawMax : 10;
-  const span = Math.max(safeMax - safeMin, allowedSteps[0] * 0.5);
+  const safeMaxRaw = Number.isFinite(rawMax) ? rawMax : safeMin + fallbackStep * safeIntervals;
+  const safeMax = safeMaxRaw >= safeMin ? safeMaxRaw : safeMin + fallbackStep;
+  const span = Math.max(safeMax - safeMin, fallbackStep * 0.5);
 
   if (clampZeroMin) {
-    let step = allowedSteps[allowedSteps.length - 1];
+    const posMax = Math.max(0, safeMax);
+    let step = allowedSteps[allowedSteps.length - 1] || fallbackStep;
     for (const s of allowedSteps) {
-      if (s * intervals >= Math.max(safeMax * 1.12, s * intervals * 0.35)) {
+      if (s <= 0) continue;
+      if (s * safeIntervals >= Math.max(posMax * 1.12, s * safeIntervals * 0.35)) {
         step = s;
         break;
       }
     }
-    const ticks = Array.from({ length: intervals + 1 }, (_, i) =>
+    while (step * safeIntervals < posMax && step < 1e9) {
+      step = step * 2;
+    }
+    const ticks = Array.from({ length: safeIntervals + 1 }, (_, i) =>
       Number((i * step).toFixed(2))
     );
-    return { min: 0, max: step * intervals, step, ticks };
+    return { min: 0, max: Math.max(step * safeIntervals, fallbackStep), step, ticks };
   }
 
-  let chosenStep = allowedSteps[allowedSteps.length - 1];
+  let chosenStep = allowedSteps[allowedSteps.length - 1] || fallbackStep;
   let lo = 0;
   for (const s of allowedSteps) {
-    const total = s * intervals;
+    if (s <= 0) continue;
+    const total = s * safeIntervals;
     if (total < span + s * 0.35) continue;
     const mid = (safeMin + safeMax) / 2;
     let candidateLo = Math.floor((mid - total / 2) / s) * s;
@@ -57,31 +96,78 @@ function niceScale(
     break;
   }
 
-  if (lo + chosenStep * intervals < safeMax) {
+  if (chosenStep <= 0) chosenStep = fallbackStep;
+  if (lo + chosenStep * safeIntervals < safeMax) {
     lo = Math.floor(safeMin / chosenStep) * chosenStep;
-    while (lo + chosenStep * intervals < safeMax) {
+    let guard = 0;
+    while (lo + chosenStep * safeIntervals < safeMax && guard < 40) {
       chosenStep = chosenStep * 2;
       lo = Math.floor(safeMin / chosenStep) * chosenStep;
+      guard += 1;
     }
   }
 
-  const hi = lo + chosenStep * intervals;
-  const ticks = Array.from({ length: intervals + 1 }, (_, i) =>
+  const hi = lo + chosenStep * safeIntervals;
+  const ticks = Array.from({ length: safeIntervals + 1 }, (_, i) =>
     Number((lo + i * chosenStep).toFixed(2))
   );
-  return { min: lo, max: hi, step: chosenStep, ticks };
+  return { min: lo, max: hi > lo ? hi : lo + fallbackStep, step: chosenStep, ticks };
 }
 
-function parseHourOfDay(iso: string | undefined, fallback: number): number {
-  if (!iso || iso.length < 16) return fallback;
+function parseStrictHourOfDay(iso: string | undefined): number | null {
+  if (typeof iso !== "string" || iso.length < 16 || iso[13] !== ":") return null;
   const hh = Number(iso.slice(11, 13));
   const mm = Number(iso.slice(14, 16));
-  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return fallback;
+  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
   return hh + mm / 60;
 }
 
+function parseHourOfDay(iso: string | undefined, fallback: number): number {
+  const parsed = parseStrictHourOfDay(iso);
+  return parsed !== null ? parsed : fallback;
+}
+
+function circularHourDist(a: number, b: number): number {
+  const d = (((a - b) % 24) + 24) % 24;
+  return Math.min(d, 24 - d);
+}
+
+function fmtIsoHHMM(iso: string | undefined, fallback = "—"): string {
+  return typeof iso === "string" && iso.length >= 16 ? iso.slice(11, 16) : fallback;
+}
+
+function fmtIsoMMDD(iso: string | undefined, fallback = ""): string {
+  return typeof iso === "string" && iso.length >= 10 ? iso.slice(5, 10) : fallback;
+}
+
 function formatTickVal(v: number): string {
+  if (!Number.isFinite(v)) return "0";
   return Number.isInteger(v) ? String(v) : v.toFixed(1);
+}
+
+function buildLinePath(xs: number[], ys: number[]): string {
+  let d = "";
+  for (let i = 0; i < xs.length && i < ys.length; i++) {
+    const x = xs[i];
+    const y = ys[i];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    d += `${d.length === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+    if (i < xs.length - 1) d += " ";
+  }
+  return d.trim();
+}
+
+function buildAreaPath(xs: number[], ys: number[]): string {
+  if (!xs.length || !ys.length) return "";
+  const line = buildLinePath(xs, ys);
+  if (!line) return "";
+  const lastX = xs[xs.length - 1];
+  const firstX = xs[0];
+  if (!Number.isFinite(lastX) || !Number.isFinite(firstX)) return "";
+  return `${line} L${lastX.toFixed(1)},${baseY.toFixed(1)} L${firstX.toFixed(
+    1
+  )},${baseY.toFixed(1)} Z`;
 }
 
 export const MeteogramPanel: React.FC<Props> = ({
@@ -93,9 +179,9 @@ export const MeteogramPanel: React.FC<Props> = ({
   const [tab, setTab] = useState<ChartTab>("24h");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const hourly = dashboard?.weather.hourly ?? [];
-  const grid48 = dashboard?.weather.grid_48h ?? [];
-  const daily = dashboard?.weather.daily ?? [];
+  const hourly = dashboard?.weather.hourly ?? EMPTY_HOURLY;
+  const grid48 = dashboard?.weather.grid_48h ?? EMPTY_GRID48;
+  const daily = dashboard?.weather.daily ?? EMPTY_DAILY;
   const cur = dashboard?.weather.current;
 
   const slice: HourlyPoint[] = useMemo(
@@ -103,177 +189,310 @@ export const MeteogramPanel: React.FC<Props> = ({
     [hourly, tab]
   );
 
-  const sunriseH = parseHourOfDay(cur?.sunrise, 6.5);
-  const sunsetH = parseHourOfDay(cur?.sunset, 18.5);
+  const parsedSunrise = useMemo(
+    () => parseStrictHourOfDay(cur?.sunrise),
+    [cur?.sunrise]
+  );
+  const parsedSunset = useMemo(
+    () => parseStrictHourOfDay(cur?.sunset),
+    [cur?.sunset]
+  );
+  const sunriseH = parsedSunrise ?? 6.5;
+  const sunsetH = parsedSunset ?? 18.5;
 
-  const W = 560;
-  const H = 152;
-  const padL = 36;
-  const padR = 40;
-  const padT = 14;
-  const padB = 22;
-  const plotInsetX = 8;
-  const plotW = W - padL - padR;
-  const innerPlotW = plotW - plotInsetX * 2;
-  const plotH = H - padT - padB;
-  const baseY = padT + plotH;
+  const series = useMemo(() => {
+    const temps: number[] = [];
+    const dewps: number[] = [];
+    const baros: number[] = [];
+    const winds: number[] = [];
+    const gusts: number[] = [];
+    const rainMms: number[] = [];
+    const snowCms: number[] = [];
+    const pops: number[] = [];
+    let totalRain24 = 0;
+    let totalSnow24 = 0;
 
-  const temps = slice.map((p) =>
-    units === "imperial" ? p.temp_f ?? 32 : p.temp_c ?? 0
-  );
-  const dewps = slice.map((p) =>
-    units === "imperial" ? p.dewp_f ?? 25 : p.dewp_c ?? -2
-  );
-  const baros = slice.map((p) => p.pressure_hpa ?? 1013);
-  const winds = slice.map((p) =>
-    units === "metric" ? p.wind_kmh ?? 0 : p.wind_kt ?? 0
-  );
-  const gusts = slice.map((p) =>
-    units === "metric" ? p.gust_kmh ?? 0 : p.gust_kt ?? 0
-  );
-  const rainMms = slice.map((p) => Math.max(0, p.precip_mm ?? 0));
-  const snowCms = slice.map((p) => Math.max(0, p.snowfall_cm ?? 0));
-  const pops = slice.map((p) => Math.max(0, Math.min(100, p.precip_prob ?? 0)));
+    for (let i = 0; i < slice.length; i++) {
+      const p = slice[i];
+      const temp =
+        units === "imperial"
+          ? finiteOr(p?.temp_f, 32)
+          : finiteOr(p?.temp_c, 0);
+      const dewp =
+        units === "imperial"
+          ? finiteOr(p?.dewp_f, 25)
+          : finiteOr(p?.dewp_c, -2);
+      const baro = finiteOr(p?.pressure_hpa, 1013);
+      const wind =
+        units === "metric"
+          ? finiteOr(p?.wind_kmh, 0)
+          : finiteOr(p?.wind_kt, 0);
+      const gust =
+        units === "metric"
+          ? finiteOr(p?.gust_kmh, 0)
+          : finiteOr(p?.gust_kt, 0);
+      const rain = Math.max(0, finiteOr(p?.precip_mm, 0));
+      const snow = Math.max(0, finiteOr(p?.snowfall_cm, 0));
+      const pop = clamp(finiteOr(p?.precip_prob, 0), 0, 100);
 
-  const tempScale = useMemo(() => {
-    if (!slice.length) return niceScale(20, 80, 4, [5, 10, 15, 20]);
-    const rawMin = Math.min(...temps, ...dewps);
-    const rawMax = Math.max(...temps, ...dewps);
-    return niceScale(
-      rawMin,
-      rawMax,
+      temps.push(temp);
+      dewps.push(dewp);
+      baros.push(baro);
+      winds.push(wind);
+      gusts.push(gust);
+      rainMms.push(rain);
+      snowCms.push(snow);
+      pops.push(pop);
+      totalRain24 += rain;
+      totalSnow24 += snow;
+    }
+
+    return {
+      temps,
+      dewps,
+      baros,
+      winds,
+      gusts,
+      rainMms,
+      snowCms,
+      pops,
+      totalRain24,
+      totalSnow24,
+    };
+  }, [slice, units]);
+
+  const { tempScale, baroScale, windScale, precipScale } = useMemo(() => {
+    const tempScale = slice.length
+      ? niceScale(
+          Math.min(...series.temps, ...series.dewps),
+          Math.max(...series.temps, ...series.dewps),
+          4,
+          units === "imperial" ? [5, 10, 15, 20, 25] : [2, 5, 10, 15]
+        )
+      : niceScale(20, 80, 4, [5, 10, 15, 20]);
+
+    const baroScale = slice.length
+      ? niceScale(
+          Math.min(...series.baros),
+          Math.max(...series.baros),
+          4,
+          [2, 4, 5, 8, 10]
+        )
+      : niceScale(1004, 1024, 4, [4, 5, 8, 10]);
+
+    const windScale = niceScale(
+      0,
+      slice.length ? Math.max(...series.gusts, ...series.winds, 8) : 20,
       4,
-      units === "imperial" ? [5, 10, 15, 20, 25] : [2, 5, 10, 15]
+      [2, 5, 10, 15, 20, 25],
+      true
     );
-  }, [slice.length, temps, dewps, units]);
 
-  const baroScale = useMemo(() => {
-    if (!slice.length) return niceScale(1004, 1024, 4, [4, 5, 8, 10]);
-    const rawMin = Math.min(...baros);
-    const rawMax = Math.max(...baros);
-    return niceScale(rawMin, rawMax, 4, [2, 4, 5, 8, 10]);
-  }, [slice.length, baros]);
+    const precipScale = niceScale(
+      0,
+      slice.length ? Math.max(...series.rainMms, ...series.snowCms, 1.5) : 4,
+      4,
+      [0.5, 1, 2, 5, 10, 20, 50],
+      true
+    );
 
-  const windScale = useMemo(() => {
-    const rawMax = slice.length ? Math.max(...gusts, ...winds, 8) : 20;
-    return niceScale(0, rawMax, 4, [2, 5, 10, 15, 20, 25], true);
-  }, [slice.length, gusts, winds]);
+    return { tempScale, baroScale, windScale, precipScale };
+  }, [slice.length, series, units]);
 
-  const precipScale = useMemo(() => {
-    const rawMax = slice.length
-      ? Math.max(...rainMms, ...snowCms, 1.5)
-      : 4;
-    return niceScale(0, rawMax, 4, [0.5, 1, 2, 5, 10, 20, 50], true);
-  }, [slice.length, rainMms, snowCms]);
+  const chart = useMemo(() => {
+    const n = slice.length;
+    const xs = Array.from({ length: n }, (_, i) =>
+      padL + plotInsetX + (n > 1 ? (i / (n - 1)) * innerPlotW : innerPlotW / 2)
+    );
 
-  const xAt = (i: number) =>
-    padL +
-    plotInsetX +
-    (slice.length > 1
-      ? (i / (slice.length - 1)) * innerPlotW
-      : innerPlotW / 2);
+    const tempSpan = Math.max(1, tempScale.max - tempScale.min);
+    const baroSpan = Math.max(1, baroScale.max - baroScale.min);
+    const windSpan = Math.max(1, windScale.max);
+    const precipSpan = Math.max(0.5, precipScale.max);
 
-  const yTemp = (v: number) =>
-    padT +
-    plotH -
-    ((v - tempScale.min) / Math.max(1, tempScale.max - tempScale.min)) * plotH;
-  const yBaro = (v: number) =>
-    padT +
-    plotH -
-    ((v - baroScale.min) / Math.max(1, baroScale.max - baroScale.min)) * plotH;
-  const yWind = (v: number) =>
-    padT + plotH - (v / Math.max(1, windScale.max)) * plotH;
-  const yPrecip = (v: number) =>
-    padT + plotH - (v / Math.max(0.5, precipScale.max)) * plotH;
-  const yPop = (v: number) => padT + plotH - (v / 100) * plotH;
+    const yTemp = (v: number) =>
+      padT + plotH - ((finiteOr(v, tempScale.min) - tempScale.min) / tempSpan) * plotH;
+    const yBaro = (v: number) =>
+      padT + plotH - ((finiteOr(v, baroScale.min) - baroScale.min) / baroSpan) * plotH;
+    const yWind = (v: number) =>
+      padT + plotH - (finiteOr(v, 0) / windSpan) * plotH;
+    const yPrecip = (v: number) =>
+      padT + plotH - (finiteOr(v, 0) / precipSpan) * plotH;
+    const yPop = (v: number) =>
+      padT + plotH - (clamp(finiteOr(v, 0), 0, 100) / 100) * plotH;
 
-  const makePath = (vals: number[], yFn: (v: number) => number) =>
-    vals
-      .map(
-        (v, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yFn(v).toFixed(1)}`
-      )
-      .join(" ");
+    const tempYs = series.temps.map(yTemp);
+    const dewpYs = series.dewps.map(yTemp);
+    const baroYs = series.baros.map(yBaro);
+    const windYs = series.winds.map(yWind);
+    const gustYs = series.gusts.map(yWind);
+    const popYs = series.pops.map(yPop);
 
-  const makeAreaPath = (vals: number[], yFn: (v: number) => number) => {
-    if (!vals.length) return "";
-    const line = makePath(vals, yFn);
-    return `${line} L${xAt(vals.length - 1).toFixed(1)},${baseY.toFixed(
-      1
-    )} L${xAt(0).toFixed(1)},${baseY.toFixed(1)} Z`;
-  };
+    const popBarW = Math.max(2.5, innerPlotW / Math.max(1, n) - 2);
+    const tempPopBars = series.pops.map((pop, i) => {
+      const h = (pop / 100) * plotH * 0.58;
+      return {
+        x: xs[i] - popBarW / 2,
+        y: baseY - h,
+        w: popBarW,
+        h,
+      };
+    });
+
+    const slotW = Math.max(4, innerPlotW / Math.max(1, n) - 2);
+    const precipBars = slice.map((_, i) => {
+      const rainVal = series.rainMms[i];
+      const snowVal = series.snowCms[i];
+      const rainH = rainVal > 0 ? Math.max(2, baseY - yPrecip(rainVal)) : 0;
+      const snowH = snowVal > 0 ? Math.max(2, baseY - yPrecip(snowVal)) : 0;
+      const hasBoth = rainVal > 0 && snowVal > 0;
+      const barW = hasBoth ? Math.max(2, slotW * 0.48) : slotW * 0.72;
+      return {
+        rain:
+          rainVal > 0
+            ? {
+                x: hasBoth ? xs[i] - barW - 0.5 : xs[i] - barW / 2,
+                y: baseY - rainH,
+                w: barW,
+                h: rainH,
+              }
+            : null,
+        snow:
+          snowVal > 0
+            ? {
+                x: hasBoth ? xs[i] + 0.5 : xs[i] - barW / 2,
+                y: baseY - snowH,
+                w: barW,
+                h: snowH,
+              }
+            : null,
+      };
+    });
+
+    const tickStep = tab === "48h" ? 8 : 4;
+    const xTicks: { idx: number; x: number; label: string }[] = [];
+    for (let i = 0; i < n; i++) {
+      if (i % tickStep === 0 || i === n - 1) {
+        xTicks.push({ idx: i, x: xs[i], label: fmtIsoHHMM(slice[i]?.time, "") });
+      }
+    }
+
+    return {
+      xs,
+      tempYs,
+      dewpYs,
+      baroYs,
+      windYs,
+      gustYs,
+      popYs,
+      tempAreaPath: buildAreaPath(xs, tempYs),
+      tempLinePath: buildLinePath(xs, tempYs),
+      dewpLinePath: buildLinePath(xs, dewpYs),
+      baroLinePath: buildLinePath(xs, baroYs),
+      windAreaPath: buildAreaPath(xs, windYs),
+      windLinePath: buildLinePath(xs, windYs),
+      gustLinePath: buildLinePath(xs, gustYs),
+      popAreaPath: buildAreaPath(xs, popYs),
+      popLinePath: buildLinePath(xs, popYs),
+      tempPopBars,
+      precipBars,
+      xTicks,
+    };
+  }, [slice, series, tempScale, baroScale, windScale, precipScale, tab]);
 
   // Daylight / twilight / nighttime vertical background shading bands + sunrise/sunset markers
   const { dayNightBands, solarMarkers } = useMemo(() => {
-    if (!slice.length) return { dayNightBands: [], solarMarkers: [] };
+    const n = slice.length;
+    if (!n) return { dayNightBands: [], solarMarkers: [] };
     const bands: { x: number; w: number; kind: "night" | "twilight" | "day" }[] = [];
     const markers: { x: number; kind: "sunrise" | "sunset"; label: string }[] = [];
+    const { xs } = chart;
+    const solarDistinct = Math.abs(sunriseH - sunsetH) > 0.01;
+    const crossesMidnight = sunriseH > sunsetH;
+    const sunriseLabel = fmtIsoHHMM(cur?.sunrise, "SR");
+    const sunsetLabel = fmtIsoHHMM(cur?.sunset, "SS");
+    const fallbackKind: "day" | "night" = cur?.is_day ? "day" : "night";
 
-    for (let i = 0; i < slice.length; i++) {
-      const h = parseHourOfDay(slice[i].time, i % 24);
-      const xLeft = i === 0 ? padL : (xAt(i - 1) + xAt(i)) / 2;
-      const xRight = i === slice.length - 1 ? W - padR : (xAt(i) + xAt(i + 1)) / 2;
+    for (let i = 0; i < n; i++) {
+      const h = parseHourOfDay(slice[i]?.time, i % 24);
+      const xLeft = i === 0 ? padL : (xs[i - 1] + xs[i]) / 2;
+      const xRight = i === n - 1 ? W - padR : (xs[i] + xs[i + 1]) / 2;
 
-      const nearSunrise = Math.abs(h - sunriseH) <= 0.6;
-      const nearSunset = Math.abs(h - sunsetH) <= 0.6;
       let kind: "night" | "twilight" | "day";
-      if (nearSunrise || nearSunset) {
-        kind = "twilight";
-      } else if (h > sunriseH && h < sunsetH) {
-        kind = "day";
+      if (!solarDistinct) {
+        kind = fallbackKind;
       } else {
-        kind = "night";
+        const nearSunrise = circularHourDist(h, sunriseH) <= 0.6;
+        const nearSunset = circularHourDist(h, sunsetH) <= 0.6;
+        if (nearSunrise || nearSunset) {
+          kind = "twilight";
+        } else if (
+          crossesMidnight ? h > sunriseH || h < sunsetH : h > sunriseH && h < sunsetH
+        ) {
+          kind = "day";
+        } else {
+          kind = "night";
+        }
       }
 
-      const prev = bands[bands.length - 1];
-      if (prev && prev.kind === kind) {
-        prev.w = xRight - prev.x;
-      } else {
-        bands.push({ x: xLeft, w: Math.max(0, xRight - xLeft), kind });
+      if (Number.isFinite(xLeft) && Number.isFinite(xRight)) {
+        const prev = bands[bands.length - 1];
+        if (prev && prev.kind === kind) {
+          prev.w = Math.max(0, xRight - prev.x);
+        } else {
+          bands.push({ x: xLeft, w: Math.max(0, xRight - xLeft), kind });
+        }
       }
 
-      if (i > 0) {
-        const prevH = parseHourOfDay(slice[i - 1].time, (i - 1) % 24);
-        // Handle normal same-day transition (not midnight wrap)
-        if (h > prevH) {
-          if (prevH <= sunriseH && sunriseH < h) {
-            const frac = (sunriseH - prevH) / Math.max(0.01, h - prevH);
-            const mx = xAt(i - 1) + frac * (xAt(i) - xAt(i - 1));
-            markers.push({
-              x: mx,
-              kind: "sunrise",
-              label: cur?.sunrise ? cur.sunrise.slice(11, 16) : "SR",
-            });
+      if (i > 0 && solarDistinct) {
+        const prevH = parseHourOfDay(slice[i - 1]?.time, (i - 1) % 24);
+        const delta = (((h - prevH) % 24) + 24) % 24;
+        if (delta > 0 && delta <= 6) {
+          if (parsedSunrise !== null) {
+            const srOff = (((parsedSunrise - prevH) % 24) + 24) % 24;
+            if (srOff > 0 && srOff <= delta) {
+              const frac = srOff / delta;
+              const mx = xs[i - 1] + frac * (xs[i] - xs[i - 1]);
+              if (Number.isFinite(mx)) {
+                markers.push({ x: mx, kind: "sunrise", label: sunriseLabel });
+              }
+            }
           }
-          if (prevH <= sunsetH && sunsetH < h) {
-            const frac = (sunsetH - prevH) / Math.max(0.01, h - prevH);
-            const mx = xAt(i - 1) + frac * (xAt(i) - xAt(i - 1));
-            markers.push({
-              x: mx,
-              kind: "sunset",
-              label: cur?.sunset ? cur.sunset.slice(11, 16) : "SS",
-            });
+          if (parsedSunset !== null) {
+            const ssOff = (((parsedSunset - prevH) % 24) + 24) % 24;
+            if (ssOff > 0 && ssOff <= delta) {
+              const frac = ssOff / delta;
+              const mx = xs[i - 1] + frac * (xs[i] - xs[i - 1]);
+              if (Number.isFinite(mx)) {
+                markers.push({ x: mx, kind: "sunset", label: sunsetLabel });
+              }
+            }
           }
         }
       }
     }
 
     return { dayNightBands: bands, solarMarkers: markers };
-  }, [slice, sunriseH, sunsetH, cur?.sunrise, cur?.sunset, innerPlotW]);
+  }, [
+    slice,
+    chart,
+    sunriseH,
+    sunsetH,
+    parsedSunrise,
+    parsedSunset,
+    cur?.sunrise,
+    cur?.sunset,
+    cur?.is_day,
+  ]);
 
-  const totalRain24 = useMemo(
-    () => rainMms.reduce((acc, v) => acc + v, 0),
-    [rainMms]
-  );
-  const totalSnow24 = useMemo(
-    () => snowCms.reduce((acc, v) => acc + v, 0),
-    [snowCms]
-  );
+  const { totalRain24, totalSnow24 } = series;
 
-  const hovered = hoverIdx != null && slice[hoverIdx] ? slice[hoverIdx] : null;
+  const validHoverIdx =
+    hoverIdx != null && hoverIdx >= 0 && hoverIdx < slice.length ? hoverIdx : null;
+  const hovered = validHoverIdx != null ? slice[validHoverIdx] : null;
+  const hoverX = validHoverIdx != null ? chart.xs[validHoverIdx] : null;
   const hoverPct =
-    hoverIdx != null && slice.length > 1
-      ? (xAt(hoverIdx) / W) * 100
-      : 50;
+    hoverX != null && Number.isFinite(hoverX) ? (hoverX / W) * 100 : 50;
 
   return (
     <div className="panel" style={{ flex: 0.94 }}>
@@ -335,9 +554,11 @@ export const MeteogramPanel: React.FC<Props> = ({
           >
             {daily.map((d) => {
               const dt = new Date(d.date + "T12:00:00");
-              const dayName = dt
-                .toLocaleDateString("en-US", { weekday: "short" })
-                .toUpperCase();
+              const dayName = Number.isNaN(dt.getTime())
+                ? "DAY"
+                : dt
+                    .toLocaleDateString("en-US", { weekday: "short" })
+                    .toUpperCase();
               return (
                 <div
                   key={d.date}
@@ -450,10 +671,12 @@ export const MeteogramPanel: React.FC<Props> = ({
                       textOverflow: "ellipsis",
                     }}
                   >
-                    {hovered.time.slice(11, 16)} ·{" "}
+                    {fmtIsoHHMM(hovered.time)} ·{" "}
                     {fmtTemp(hovered.temp_f, hovered.temp_c, units)} ·{" "}
-                    {hovered.pressure_hpa?.toFixed(1) ?? "—"} hPa · POP{" "}
-                    {hovered.precip_prob}%
+                    {hovered.pressure_hpa != null && Number.isFinite(hovered.pressure_hpa)
+                      ? hovered.pressure_hpa.toFixed(1)
+                      : "—"}{" "}
+                    hPa · POP {Math.round(finiteOr(hovered.precip_prob, 0))}%
                   </span>
                 ) : tab === "precip" ? (
                   <span style={{ color: "var(--text-soft)", fontSize: 9.5 }}>
@@ -462,8 +685,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                   </span>
                 ) : (
                   <span style={{ color: "var(--text-mute)", fontSize: 9.5 }}>
-                    ☀ {cur?.sunrise ? cur.sunrise.slice(11, 16) : "—"}–
-                    {cur?.sunset ? cur.sunset.slice(11, 16) : "—"}
+                    ☀ {fmtIsoHHMM(cur?.sunrise)}–{fmtIsoHHMM(cur?.sunset)}
                   </span>
                 )}
               </div>
@@ -476,10 +698,12 @@ export const MeteogramPanel: React.FC<Props> = ({
                   onMouseMove={(e) => {
                     if (!slice.length) return;
                     const rect = e.currentTarget.getBoundingClientRect();
+                    if (rect.width <= 0) return;
                     const rx = ((e.clientX - rect.left) / rect.width) * W;
-                    const frac = Math.max(
+                    const frac = clamp(
+                      (rx - (padL + plotInsetX)) / Math.max(1, innerPlotW),
                       0,
-                      Math.min(1, (rx - (padL + plotInsetX)) / Math.max(1, innerPlotW))
+                      1
                     );
                     setHoverIdx(Math.round(frac * (slice.length - 1)));
                   }}
@@ -634,97 +858,75 @@ export const MeteogramPanel: React.FC<Props> = ({
 
                   {/* Precip % subtle background bars on Temp tabs */}
                   {(tab === "24h" || tab === "48h") &&
-                    slice.map((p, i) => {
-                      const barH = (p.precip_prob / 100) * plotH * 0.58;
-                      const bw = Math.max(
-                        2.5,
-                        innerPlotW / Math.max(1, slice.length) - 2
-                      );
-                      return (
-                        <rect
-                          key={i}
-                          x={xAt(i) - bw / 2}
-                          y={baseY - barH}
-                          width={bw}
-                          height={barH}
-                          rx={1}
-                          fill="rgba(56, 189, 248, 0.24)"
-                        />
-                      );
-                    })}
+                    chart.tempPopBars.map((bar, i) => (
+                      <rect
+                        key={i}
+                        x={bar.x}
+                        y={bar.y}
+                        width={bar.w}
+                        height={bar.h}
+                        rx={1}
+                        fill="rgba(56, 189, 248, 0.24)"
+                      />
+                    ))}
 
                   {/* Tab-specific curves & fills */}
                   {tab === "wind" && slice.length > 0 && (
                     <>
-                      <path
-                        d={makeAreaPath(winds, yWind)}
-                        fill="url(#meteoWindGrad)"
-                      />
-                      <path
-                        d={makePath(gusts, yWind)}
-                        fill="none"
-                        stroke="var(--warn)"
-                        strokeWidth="1.5"
-                        strokeDasharray="3 2"
-                      />
-                      <path
-                        d={makePath(winds, yWind)}
-                        fill="none"
-                        stroke="var(--accent)"
-                        strokeWidth="2.1"
-                      />
+                      {chart.windAreaPath && (
+                        <path
+                          d={chart.windAreaPath}
+                          fill="url(#meteoWindGrad)"
+                        />
+                      )}
+                      {chart.gustLinePath && (
+                        <path
+                          d={chart.gustLinePath}
+                          fill="none"
+                          stroke="var(--warn)"
+                          strokeWidth="1.5"
+                          strokeDasharray="3 2"
+                        />
+                      )}
+                      {chart.windLinePath && (
+                        <path
+                          d={chart.windLinePath}
+                          fill="none"
+                          stroke="var(--accent)"
+                          strokeWidth="2.1"
+                        />
+                      )}
                     </>
                   )}
 
                   {tab === "precip" && slice.length > 0 && (
                     <>
-                      <path
-                        d={makeAreaPath(pops, yPop)}
-                        fill="url(#meteoPopGrad)"
-                      />
-                      {slice.map((p, i) => {
-                        const slotW = Math.max(
-                          4,
-                          innerPlotW / Math.max(1, slice.length) - 2
-                        );
-                        const rainVal = Math.max(0, p.precip_mm ?? 0);
-                        const snowVal = Math.max(0, p.snowfall_cm ?? 0);
-                        const rainH = Math.max(
-                          rainVal > 0 ? 2 : 0,
-                          baseY - yPrecip(rainVal)
-                        );
-                        const snowH = Math.max(
-                          snowVal > 0 ? 2 : 0,
-                          baseY - yPrecip(snowVal)
-                        );
-                        const hasBoth = rainVal > 0 && snowVal > 0;
-                        const barW = hasBoth ? Math.max(2, slotW * 0.48) : slotW * 0.72;
+                      {chart.popAreaPath && (
+                        <path
+                          d={chart.popAreaPath}
+                          fill="url(#meteoPopGrad)"
+                        />
+                      )}
+                      {chart.precipBars.map((bar, i) => {
+                        if (!bar.rain && !bar.snow) return null;
                         return (
                           <g key={i}>
-                            {rainVal > 0 && (
+                            {bar.rain && (
                               <rect
-                                x={
-                                  hasBoth
-                                    ? xAt(i) - barW - 0.5
-                                    : xAt(i) - barW / 2
-                                }
-                                y={baseY - rainH}
-                                width={barW}
-                                height={rainH}
+                                x={bar.rain.x}
+                                y={bar.rain.y}
+                                width={bar.rain.w}
+                                height={bar.rain.h}
                                 rx={1}
                                 fill="rgba(56, 189, 248, 0.8)"
                               />
                             )}
-                            {snowVal > 0 && (
+                            {bar.snow && (
                               <rect
-                                x={
-                                  hasBoth
-                                    ? xAt(i) + 0.5
-                                    : xAt(i) - barW / 2
-                                }
-                                y={baseY - snowH}
-                                width={barW}
-                                height={snowH}
+                                x={bar.snow.x}
+                                y={bar.snow.y}
+                                width={bar.snow.w}
+                                height={bar.snow.h}
                                 rx={1}
                                 fill="rgba(196, 181, 253, 0.9)"
                                 stroke="rgba(224, 242, 254, 0.85)"
@@ -734,69 +936,75 @@ export const MeteogramPanel: React.FC<Props> = ({
                           </g>
                         );
                       })}
-                      <path
-                        d={makePath(pops, yPop)}
-                        fill="none"
-                        stroke="var(--accent)"
-                        strokeWidth="1.9"
-                      />
+                      {chart.popLinePath && (
+                        <path
+                          d={chart.popLinePath}
+                          fill="none"
+                          stroke="var(--accent)"
+                          strokeWidth="1.9"
+                        />
+                      )}
                     </>
                   )}
 
                   {(tab === "24h" || tab === "48h") && slice.length > 0 && (
                     <>
-                      <path
-                        d={makeAreaPath(temps, yTemp)}
-                        fill="url(#meteoTempGrad)"
-                      />
-                      <path
-                        d={makePath(baros, yBaro)}
-                        fill="none"
-                        stroke="var(--accent)"
-                        strokeWidth="1.5"
-                        opacity={0.9}
-                      />
-                      <path
-                        d={makePath(dewps, yTemp)}
-                        fill="none"
-                        stroke="var(--ok)"
-                        strokeWidth="1.2"
-                        strokeDasharray="3 3"
-                        opacity={0.85}
-                      />
-                      <path
-                        d={makePath(temps, yTemp)}
-                        fill="none"
-                        stroke="var(--warn)"
-                        strokeWidth="2.1"
-                      />
+                      {chart.tempAreaPath && (
+                        <path
+                          d={chart.tempAreaPath}
+                          fill="url(#meteoTempGrad)"
+                        />
+                      )}
+                      {chart.baroLinePath && (
+                        <path
+                          d={chart.baroLinePath}
+                          fill="none"
+                          stroke="var(--accent)"
+                          strokeWidth="1.5"
+                          opacity={0.9}
+                        />
+                      )}
+                      {chart.dewpLinePath && (
+                        <path
+                          d={chart.dewpLinePath}
+                          fill="none"
+                          stroke="var(--ok)"
+                          strokeWidth="1.2"
+                          strokeDasharray="3 3"
+                          opacity={0.85}
+                        />
+                      )}
+                      {chart.tempLinePath && (
+                        <path
+                          d={chart.tempLinePath}
+                          fill="none"
+                          stroke="var(--warn)"
+                          strokeWidth="2.1"
+                        />
+                      )}
                     </>
                   )}
 
                   {/* X-axis time ticks */}
-                  {slice.map((p, i) => {
-                    const step = tab === "48h" ? 8 : 4;
-                    if (i % step !== 0 && i !== slice.length - 1) return null;
-                    return (
-                      <text
-                        key={i}
-                        x={xAt(i)}
-                        y={H - 5}
-                        textAnchor="middle"
-                        fill="var(--text-dim)"
-                        fontSize="8.8"
-                      >
-                        {p.time.slice(11, 16)}
-                      </text>
-                    );
-                  })}
+                  {chart.xTicks.map((tick) => (
+                    <text
+                      key={tick.idx}
+                      x={tick.x}
+                      y={H - 5}
+                      textAnchor="middle"
+                      fill="var(--text-dim)"
+                      fontSize="8.8"
+                    >
+                      {tick.label}
+                    </text>
+                  ))}
 
                   {/* NOW vertical anchor line at offset 0 */}
-                  {slice.length > 0 && (
+                  {chart.xs.length > 0 && Number.isFinite(chart.xs[0]) && (
                     <g>
                       <line
-                        x1={xAt(0)}
-                        x2={xAt(0)}
+                        x1={chart.xs[0]}
+                        x2={chart.xs[0]}
                         y1={padT}
                         y2={baseY}
                         stroke="var(--ok)"
@@ -805,7 +1013,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                         opacity={0.75}
                       />
                       <text
-                        x={xAt(0) + 3}
+                        x={chart.xs[0] + 3}
                         y={padT + 8.5}
                         fill="var(--ok)"
                         fontSize="8"
@@ -817,11 +1025,11 @@ export const MeteogramPanel: React.FC<Props> = ({
                   )}
 
                   {/* Hover Crosshair & Value Dots */}
-                  {hoverIdx != null && slice[hoverIdx] && (
+                  {validHoverIdx != null && hoverX != null && Number.isFinite(hoverX) && (
                     <g>
                       <line
-                        x1={xAt(hoverIdx)}
-                        x2={xAt(hoverIdx)}
+                        x1={hoverX}
+                        x2={hoverX}
                         y1={padT}
                         y2={baseY}
                         stroke="var(--text-value)"
@@ -832,15 +1040,15 @@ export const MeteogramPanel: React.FC<Props> = ({
                       {tab === "wind" ? (
                         <>
                           <circle
-                            cx={xAt(hoverIdx)}
-                            cy={yWind(gusts[hoverIdx])}
+                            cx={hoverX}
+                            cy={chart.gustYs[validHoverIdx]}
                             r={2.8}
                             fill="var(--warn)"
                             stroke="var(--bg)"
                           />
                           <circle
-                            cx={xAt(hoverIdx)}
-                            cy={yWind(winds[hoverIdx])}
+                            cx={hoverX}
+                            cy={chart.windYs[validHoverIdx]}
                             r={3.5}
                             fill="var(--accent)"
                             stroke="var(--bg)"
@@ -848,8 +1056,8 @@ export const MeteogramPanel: React.FC<Props> = ({
                         </>
                       ) : tab === "precip" ? (
                         <circle
-                          cx={xAt(hoverIdx)}
-                          cy={yPop(pops[hoverIdx])}
+                          cx={hoverX}
+                          cy={chart.popYs[validHoverIdx]}
                           r={3.5}
                           fill="var(--accent)"
                           stroke="var(--bg)"
@@ -857,22 +1065,22 @@ export const MeteogramPanel: React.FC<Props> = ({
                       ) : (
                         <>
                           <circle
-                            cx={xAt(hoverIdx)}
-                            cy={yTemp(dewps[hoverIdx])}
+                            cx={hoverX}
+                            cy={chart.dewpYs[validHoverIdx]}
                             r={2.6}
                             fill="var(--ok)"
                             stroke="var(--bg)"
                           />
                           <circle
-                            cx={xAt(hoverIdx)}
-                            cy={yBaro(baros[hoverIdx])}
+                            cx={hoverX}
+                            cy={chart.baroYs[validHoverIdx]}
                             r={2.6}
                             fill="var(--accent)"
                             stroke="var(--bg)"
                           />
                           <circle
-                            cx={xAt(hoverIdx)}
-                            cy={yTemp(temps[hoverIdx])}
+                            cx={hoverX}
+                            cy={chart.tempYs[validHoverIdx]}
                             r={3.5}
                             fill="var(--warn)"
                             stroke="var(--bg)"
@@ -895,7 +1103,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                   >
                     <div className="meteo-tip-head">
                       <span>
-                        {hovered.time.slice(5, 10)} {hovered.time.slice(11, 16)}
+                        {fmtIsoMMDD(hovered.time)} {fmtIsoHHMM(hovered.time)}
                       </span>
                       <span style={{ color: "var(--accent)" }}>
                         {hovered.condition_abbr}
@@ -924,20 +1132,20 @@ export const MeteogramPanel: React.FC<Props> = ({
                       </span>
                       <span>
                         RAIN{" "}
-                        <strong>{(hovered.precip_mm ?? 0).toFixed(1)}mm</strong>
-                        {(hovered.snowfall_cm ?? 0) > 0
-                          ? ` · SN ${(hovered.snowfall_cm ?? 0).toFixed(1)}cm`
+                        <strong>{finiteOr(hovered.precip_mm, 0).toFixed(1)}mm</strong>
+                        {finiteOr(hovered.snowfall_cm, 0) > 0
+                          ? ` · SN ${finiteOr(hovered.snowfall_cm, 0).toFixed(1)}cm`
                           : ""}
                       </span>
                       <span>
                         RH{" "}
                         <strong>
-                          {hovered.humidity != null
+                          {hovered.humidity != null && Number.isFinite(hovered.humidity)
                             ? `${Math.round(hovered.humidity)}%`
                             : "—"}
                         </strong>{" "}
-                        · CLD <strong>{Math.round(hovered.cloud_cover ?? 0)}%</strong>{" "}
-                        · UV <strong>{(hovered.uv_index ?? 0).toFixed(1)}</strong>
+                        · CLD <strong>{Math.round(finiteOr(hovered.cloud_cover, 0))}%</strong>{" "}
+                        · UV <strong>{finiteOr(hovered.uv_index, 0).toFixed(1)}</strong>
                       </span>
                     </div>
                   </div>
