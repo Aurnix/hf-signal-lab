@@ -622,6 +622,19 @@ export const MeteogramPanel: React.FC<Props> = ({
   const daily = dashboard?.weather.daily ?? EMPTY_DAILY;
   const cur = dashboard?.weather.current;
   const hfRxMeta = dashboard?.hf_rx_meta ?? null;
+  const received = Boolean(hfRxMeta?.active);
+  const lastHour = hourly.at(-1)?.offset_h ?? 0;
+  const packetNotice = !received || tab === "marine" ? null
+    : !lastHour ? "Snapshot only. This packet has no usable forecast slots."
+    : tab === "7day" ? "This packet has no seven-day outlook."
+    : tab === "baro" ? "This packet has no pressure forecast."
+    : tab === "precip" ? "No precipitation totals in this packet. See the temperature chart for probability."
+    : null;
+
+  useEffect(() => {
+    setHoverIdx(null);
+    setPinnedIdx(null);
+  }, [hfRxMeta?.packet_id, dashboard?.location.id]);
   const marine = dashboard?.marine ?? null;
   const marineAvailable = Boolean(marine?.available);
   const marineCur = (marine?.current ?? null) as MarineCurrentRaw | null;
@@ -632,8 +645,9 @@ export const MeteogramPanel: React.FC<Props> = ({
   const is48Tab = tab === "48h" || tab === "baro";
   const isBaroTab = tab === "baro";
   const slice: HourlyPoint[] = useMemo(
-    () => (is48Tab ? hourly.slice(0, 48) : hourly.slice(0, 24)),
-    [hourly, is48Tab]
+    // Received offsets start at zero. Keep the endpoint available for pinning.
+    () => hourly.slice(0, (is48Tab ? 48 : 24) + (received ? 1 : 0)),
+    [hourly, is48Tab, received]
   );
 
   const marinePoints: MarinePoint[] = useMemo(() => {
@@ -1598,7 +1612,9 @@ export const MeteogramPanel: React.FC<Props> = ({
           }}
         >
           <span>
-            {tab === "7day"
+            {received && !isMarineTab
+              ? lastHour ? `HF FORECAST TO +${lastHour}h` : "HF SNAPSHOT"
+              : tab === "7day"
               ? "METEOGRAM & 7-DAY OUTLOOK"
               : tab === "marine"
               ? "METEOGRAM & MARINE SWELL"
@@ -1645,7 +1661,7 @@ export const MeteogramPanel: React.FC<Props> = ({
         <div
           style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
         >
-          {onChangeModel && (
+          {onChangeModel && !received && (
             <label
               className="model-picker-wrap"
               title="Switch NWP Forecast Model (Open-Meteo)"
@@ -1725,14 +1741,18 @@ export const MeteogramPanel: React.FC<Props> = ({
         style={{
           display: "grid",
           gridTemplateColumns:
-            tab === "7day" || (tab === "marine" && !hasMarineHourly)
+            packetNotice || tab === "7day" || (tab === "marine" && !hasMarineHourly)
               ? "1fr"
               : "1.58fr 1fr",
           gap: 8,
           overflow: "hidden",
         }}
       >
-        {tab === "marine" ? (
+        {packetNotice ? (
+          <div role="status" style={{ alignSelf: "center", textAlign: "center", color: "var(--text-soft)" }}>
+            {packetNotice}
+          </div>
+        ) : tab === "marine" ? (
           !marineAvailable ? (
             /* Inland QTH empty state */
             <div
@@ -3716,7 +3736,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                       {series.peakGust > series.peakWind + 2
                         ? ` / G${Math.round(series.peakGust)}`
                         : ""}{" "}
-                      {windUnit} (24h)
+                      {windUnit} ({received ? Math.min(24, lastHour) : 24}h)
                     </span>
                   ) : (
                     <span style={{ color: "var(--text-soft)", fontSize: 9 }}>
@@ -5018,9 +5038,9 @@ export const MeteogramPanel: React.FC<Props> = ({
                   flexShrink: 0,
                 }}
               >
-                <span>48H OUTLOOK</span>
+                <span>{received ? "RX SLOTS" : "48H OUTLOOK"}</span>
                 <span style={{ color: "var(--text-soft)", fontWeight: 600 }}>
-                  +06h..+48h
+                  {received ? "Chart interpolated" : "+06h..+48h"}
                 </span>
               </div>
               <div style={{ overflowY: "auto", flex: 1, minHeight: 0 }}>
@@ -5075,7 +5095,7 @@ export const MeteogramPanel: React.FC<Props> = ({
                               targetIdx >= 0
                                 ? targetIdx
                                 : Math.min(stepH, Math.max(0, hourly.length - 1));
-                            if (idx >= 24 && !is48Tab) {
+                            if (idx >= slice.length && !is48Tab) {
                               setTab("48h");
                             }
                             setPinnedIdx((prev) => (prev === idx ? null : idx));

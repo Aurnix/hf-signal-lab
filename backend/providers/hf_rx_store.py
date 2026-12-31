@@ -144,12 +144,24 @@ def _parse_iso_utc(raw: str | None, fallback_ts: int | None = None) -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _parse_slot_offset_h(label: str | None, idx: int) -> int:
-    if isinstance(label, str):
-        m = _OFFSET_RE.match(label.strip())
-        if m:
-            return max(0, min(72, int(m.group(1))))
-    return (idx + 1) * 6
+def _forecast_slots(rows: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
+    """Normalize display slots without changing the decoded frame or inventing times."""
+    by_hour: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        match = _OFFSET_RE.fullmatch(str(row.get("label") or "").strip())
+        if not match:
+            continue
+        hour = int(match.group(1))
+        # The current observation anchors hour zero. A label alone is not data.
+        if not 1 <= hour <= 48:
+            continue
+        has_reading = any(row.get(key) is not None for key in ("temp_c", "wind_kt", "precip_prob"))
+        if not has_reading and not str(row.get("condition_abbr") or "").strip():
+            continue
+        by_hour[hour] = row  # Last usable duplicate wins in both grid and chart.
+    return sorted(by_hour.items())
 
 
 def _load_packets_unlocked() -> list[dict[str, Any]]:
@@ -402,7 +414,11 @@ def _reconstruct_hourly_and_grid48(
     f48_raw: list[dict[str, Any]],
     base_dt: datetime,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Linearly interpolate Tier 2 forecast_48h slots into smooth hourly points (0..48h)."""
+    """Interpolate only through the last received future slot, inclusive."""
+    slots = _forecast_slots(f48_raw)
+    if not slots:
+        return [], []
+
     base_temp = cur.get("temp_c")
     base_dewp = cur.get("dewp_c")
     base_rh = cur.get("rh")
@@ -426,10 +442,7 @@ def _reconstruct_hourly_and_grid48(
     }
 
     grid_48h: list[dict[str, Any]] = []
-    for idx, slot in enumerate(f48_raw):
-        if not isinstance(slot, dict):
-            continue
-        off_h = _parse_slot_offset_h(slot.get("label"), idx)
+    for off_h, slot in slots:
         slot_temp = slot.get("temp_c")
         slot_wind = slot.get("wind_kt")
         slot_dir_16 = slot.get("wind_dir_16")
@@ -455,8 +468,8 @@ def _reconstruct_hourly_and_grid48(
 
         grid_48h.append(
             {
-                "label": slot.get("label") or f"+{off_h:02d}h",
-                "time": slot_dt.strftime("%Y-%m-%dT%H:00"),
+                "label": f"+{off_h:02d}h",
+                "time": slot_dt.strftime("%Y-%m-%dT%H:%M"),
                 "temp_f": c_to_f(slot_temp) if isinstance(slot_temp, (int, float)) else None,
                 "temp_c": round(float(slot_temp), 1) if isinstance(slot_temp, (int, float)) else None,
                 "wind_dir_card": slot_card or (compass_dir(slot_deg) if slot_deg is not None else "VRB"),
@@ -470,7 +483,7 @@ def _reconstruct_hourly_and_grid48(
 
     anchors = [anchors_by_h[h] for h in sorted(anchors_by_h)]
     hourly: list[dict[str, Any]] = []
-    for h in range(49):
+    for h in range(slots[-1][0] + 1):
         if h <= anchors[0]["offset_h"]:
             a0 = a1 = anchors[0]
             frac = 0.0
@@ -505,7 +518,7 @@ def _reconstruct_hourly_and_grid48(
         hourly.append(
             {
                 "offset_h": h,
-                "time": step_dt.strftime("%Y-%m-%dT%H:00"),
+                "time": step_dt.strftime("%Y-%m-%dT%H:%M"),
                 "temp_c": tc,
                 "temp_f": c_to_f(tc),
                 "dewp_c": dewp_c,
