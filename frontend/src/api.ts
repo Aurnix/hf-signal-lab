@@ -12,6 +12,10 @@ import type {
 async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, init);
   if (!r.ok) {
+    if (url === "/api/route/weather") {
+      const issue = await r.json().catch(() => null);
+      throw new Error(typeof issue?.detail === "string" ? issue.detail : "No route forecast. Check the waypoints and try again.");
+    }
     const txt = await r.text();
     throw new Error(`${r.status} ${r.statusText}: ${txt}`);
   }

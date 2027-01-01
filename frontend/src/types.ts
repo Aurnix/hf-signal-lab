@@ -742,6 +742,8 @@ export interface RouteWeatherPayload {
     speed_kt: number;
     departure_utc: string;
     arrival_utc: string;
+    coverage_start_utc?: string;
+    coverage_end_utc?: string;
     max_wind_kt: number;
     max_beaufort: number;
     min_pressure_hpa: number;
@@ -773,6 +775,7 @@ export interface RouteWeatherPayload {
     cumulative_nm: number;
     eta_h: number;
     eta_utc: string;
+    forecast_utc?: string;
     fhr: number;
     course_deg: number;
     pressure_hpa: number;

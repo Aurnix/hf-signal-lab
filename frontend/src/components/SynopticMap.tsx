@@ -30,7 +30,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { api } from "../api";
-import { display, fmtBaro, fmtDistance, fmtMapPressure, fmtSpeed, fmtTemp, fmtWind } from "../units";
+import { display, fmtBaro, fmtDistance, fmtMapPressure, fmtSpeed, fmtTemp, fmtWind, windValue } from "../units";
 import type {
   DashboardPayload,
   HfRxMapPin,
@@ -87,6 +87,10 @@ interface DrawnHfRx {
 
 const ROUTE_SPEED_PRESETS = [6, 8, 12, 20] as const;
 
+// Keep the route's tenths of a knot. Rounding 33.5 kt to 34 would imply a different wind band.
+function fmtRouteWind(kt: number, units: UnitSystem) {
+  return Number.isFinite(kt) ? `${windValue(kt, units).toFixed(1)} ${display(units).wind}` : "—";
+}
 
 const DEFAULT_NEXRAD_HD_URL =
   "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png";
@@ -486,11 +490,26 @@ export const SynopticMap: React.FC<Props> = ({
   const [activeRouteLabel, setActiveRouteLabel] = useWorkspaceState<string>("SynopticMap.activeRouteLabel", "");
   const [routeWaypoints, setRouteWaypoints] = useWorkspaceState<RouteWaypoint[]>("SynopticMap.routeWaypoints", []);
   const [routeSpeedKt, setRouteSpeedKt] = useWorkspaceState<number>("SynopticMap.routeSpeedKt", 8);
+  const [departInHours, setDepartInHours] = useState(0);
   const [routeAddWpMode, setRouteAddWpMode] = useState(false);
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
   const routeRequest = useRef(0);
   const [routeResult, setRouteResult] = useState<RouteWeatherPayload | null>(null);
+  const routeFeedback = useRef<HTMLDivElement>(null);
+  const speedValid = Number.isFinite(routeSpeedKt) && routeSpeedKt >= 1 && routeSpeedKt <= 60;
+  const canCompute = !routeLoading && speedValid && routeWaypoints.length >= 2;
+  const forecastGap = routeResult?.points.reduce((largest, point) => {
+    if (!point.forecast_utc) return largest;
+    const hours = Math.abs(Date.parse(point.forecast_utc) - Date.parse(point.eta_utc)) / HOUR;
+    return Number.isFinite(hours) ? Math.max(largest, hours) : largest;
+  }, 0) ?? 0;
+
+  // Scroll only the planner. On shorter maps, controls can fill the whole drawer.
+  useEffect(() => {
+    const feedback = routeFeedback.current;
+    if (feedback?.parentElement) feedback.parentElement.scrollTop = feedback.offsetTop - 8;
+  }, [routeError, routeResult]);
 
   const invalidateRoute = useCallback(() => {
     ++routeRequest.current;
@@ -2178,7 +2197,7 @@ export const SynopticMap: React.FC<Props> = ({
               midPt.y > safeTop + 10 &&
               midPt.y < safeBottom - 10
             ) {
-              const callout = `${fmtDistance(leg.distance_km, units, 0)} · ${fmtSpeed(leg.max_wind_kt, units)}`;
+              const callout = `${fmtDistance(leg.distance_km, units, 0)} · ${fmtRouteWind(leg.max_wind_kt, units)}`;
               ctx.font = '700 9px "JetBrains Mono", monospace';
               const ctw = ctx.measureText(callout).width + 8;
               const cbox: RectBox = {
@@ -2264,7 +2283,7 @@ export const SynopticMap: React.FC<Props> = ({
         ctx.fillText(String(idx + 1), p.x, p.y + 0.5);
 
         if (rPt && p.x > 24 && p.x < rect.width - 70 && p.y > safeTop + 6 && p.y < safeBottom - 6) {
-          const wpTag = `+${rPt.eta_h.toFixed(1)}h · ${fmtSpeed(rPt.wind_kt, units)}`;
+          const wpTag = `+${rPt.eta_h.toFixed(1)}h · ${fmtRouteWind(rPt.wind_kt, units)}`;
           ctx.font = '700 8.8px "JetBrains Mono", monospace';
           const tw = ctx.measureText(wpTag).width + 7;
           const tbox: RectBox = {
@@ -2534,7 +2553,8 @@ export const SynopticMap: React.FC<Props> = ({
       setRouteLoading(true);
       setRouteError(null);
       try {
-        const res = await api.routeWeather({ waypoints: wps, speed_kt: clampedSpeed });
+        const departure = departInHours ? new Date(Date.now() + departInHours * HOUR).toISOString() : undefined;
+        const res = await api.routeWeather({ waypoints: wps, speed_kt: clampedSpeed, departure_utc: departure });
         if (request !== routeRequest.current) return;
         setRouteResult(res);
         if (fitMap && mapRef.current && res.summary?.bounds) {
@@ -2580,7 +2600,7 @@ export const SynopticMap: React.FC<Props> = ({
         if (request === routeRequest.current) setRouteLoading(false);
       }
     },
-    [topBarBottom]
+    [topBarBottom, departInHours]
   );
 
   const handleSelectRoutePreset = (presetId: string) => {
@@ -2909,6 +2929,7 @@ export const SynopticMap: React.FC<Props> = ({
                     if (Number.isFinite(n)) changeSpeed(n);
                   }}
                   aria-label="Custom vessel speed in knots"
+                  aria-invalid={!speedValid}
                   style={{
                     width: 44,
                     background: "rgba(9, 14, 22, 0.92)",
@@ -2923,6 +2944,20 @@ export const SynopticMap: React.FC<Props> = ({
                 />
               </div>
             </div>
+
+            {!speedValid && <span role="alert" style={{ color: "var(--warn)" }}>Enter a speed from 1 to 60 kt.</span>}
+            <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <span>Depart</span>
+              <select
+                value={departInHours}
+                onChange={(e) => { invalidateRoute(); setDepartInHours(Number(e.target.value)); }}
+                style={{ background: "var(--panel)", color: "var(--text-value)", padding: "3px 6px", fontSize: 11 }}
+              >
+                {[0, 3, 6, 12, 24, 36, 48].map((h) => (
+                  <option key={h} value={h}>{h ? `In ${h} hours` : "Now"}</option>
+                ))}
+              </select>
+            </label>
 
             {/* Waypoint Actions */}
             <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
@@ -2979,7 +3014,8 @@ export const SynopticMap: React.FC<Props> = ({
                     <span>{wp.name || `WP${idx + 1}`}</span>
                     <button
                       onClick={() => {
-                        setRouteWaypoints((prev) => prev.filter((_, i) => i !== idx));
+                        setRouteWaypoints((prev) => prev.filter((_, i) => i !== idx).map((wp, i) =>
+                          /^WP\d+$/.test(wp.name ?? "") ? { ...wp, name: `WP${i + 1}` } : wp));
                         invalidateRoute();
                       }}
                       aria-label={`Remove waypoint ${idx + 1}`}
@@ -3002,7 +3038,7 @@ export const SynopticMap: React.FC<Props> = ({
             {/* Compute Passage CTA */}
             <button
               className="bracket-btn active"
-              disabled={routeLoading || routeWaypoints.length < 2}
+              disabled={!canCompute}
               onClick={() => void computePassage(routeWaypoints, routeSpeedKt, true)}
               style={{
                 width: "100%",
@@ -3019,8 +3055,8 @@ export const SynopticMap: React.FC<Props> = ({
                   routeWaypoints.length >= 2
                     ? "rgba(8, 51, 68, 0.72)"
                     : "rgba(15, 23, 42, 0.45)",
-                opacity: routeLoading || routeWaypoints.length < 2 ? 0.55 : 1,
-                cursor: routeLoading || routeWaypoints.length < 2 ? "not-allowed" : "pointer",
+                opacity: canCompute ? 1 : 0.55,
+                cursor: canCompute ? "pointer" : "not-allowed",
               }}
             >
               {routeLoading ? <Loader2 size={11} className="spin" /> : <Navigation size={11} />}
@@ -3030,13 +3066,16 @@ export const SynopticMap: React.FC<Props> = ({
             {/* Error Notice */}
             {routeError && (
               <div
+                ref={routeFeedback}
+                role="alert"
                 style={{
                   padding: "4px 7px",
                   borderRadius: "var(--radius-btn)",
                   background: "rgba(127, 29, 29, 0.42)",
                   border: "1px solid var(--err)",
                   color: "#fca5a5",
-                  fontSize: 9.5,
+                  fontSize: 11,
+                  lineHeight: 1.45,
                 }}
               >
                 {routeError}
@@ -3045,7 +3084,7 @@ export const SynopticMap: React.FC<Props> = ({
 
             {/* Computed Summary + Leg/Point Rows */}
             {routeResult && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div ref={routeFeedback} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <div
                   style={{
                     padding: "6px 8px",
@@ -3067,6 +3106,11 @@ export const SynopticMap: React.FC<Props> = ({
                     <span style={{ fontWeight: 800, color: "var(--text-value)", fontSize: 10 }}>
                       {fmtDistance(routeResult.summary.total_km, units)} · {routeResult.summary.total_hours.toFixed(1)}h
                     </span>
+                    <button className="bracket-btn" onClick={() => {
+                      const drawer = routeFeedback.current?.parentElement;
+                      drawer?.scrollTo(0, 0);
+                      drawer?.querySelector("select")?.focus({ preventScroll: true });
+                    }}>Edit route</button>
                     <span
                       style={{
                         fontSize: 9,
@@ -3084,27 +3128,31 @@ export const SynopticMap: React.FC<Props> = ({
                       }}
                     >
                       {routeResult.summary.hazard_level === "err"
-                        ? "HAZARD"
+                        ? "HIGH WIND"
                         : routeResult.summary.hazard_level === "warn"
-                        ? "CAUTION"
-                        : "CLEAR"}
+                        ? "WIND CAUTION"
+                        : `WIND < ${fmtRouteWind(20, units)}`}
                     </span>
                   </div>
                   <div style={{ display: "flex", gap: 10, color: "var(--text-soft)", fontSize: 9.5, flexWrap: "wrap" }}>
                     <span>
-                      MAX <strong style={{ color: "var(--text-value)" }}>{fmtSpeed(routeResult.summary.max_wind_kt, units)}</strong>
+                      MAX <strong style={{ color: "var(--text-value)" }}>{fmtRouteWind(routeResult.summary.max_wind_kt, units)}</strong>
                     </span>
                     <span>
                       BF <strong style={{ color: "var(--text-value)" }}>{routeResult.summary.max_beaufort}</strong>
                     </span>
                     <span>
-                      AVG HD <strong style={{ color: "var(--text-value)" }}>{fmtSpeed(routeResult.summary.avg_headwind_kt, units)}</strong>
+                      Avg {routeResult.summary.avg_headwind_kt < 0 ? "tailwind" : "headwind"}{" "}
+                      <strong style={{ color: "var(--text-value)" }}>{fmtSpeed(Math.abs(routeResult.summary.avg_headwind_kt), units)}</strong>
                     </span>
                   </div>
-                  <div style={{ fontSize: 9.2, color: "var(--text-soft)", lineHeight: 1.3 }}>
-                    {display(units).wind === "kt" ? routeResult.summary.hazard_summary
-                      : routeResult.summary.hazard_summary.replace(/\bpeak [\d.]+ kt\b/, "peak " + fmtSpeed(routeResult.summary.max_wind_kt, units))}
-                  </div>
+                  {routeResult.summary.coverage_start_utc && routeResult.summary.coverage_end_utc && (
+                    <div role="status" style={{ fontSize: 10.5, lineHeight: 1.45, color: "var(--text)" }}>
+                      GFS window · {formatValidShortUtc(routeResult.summary.coverage_start_utc)} – {formatValidShortUtc(routeResult.summary.coverage_end_utc)}
+                      <br />Nearest forecast for each ETA · UTC
+                      {forecastGap > 3 && <div style={{ color: "var(--warn)" }}>Largest forecast gap from ETA · {forecastGap.toFixed(1)} h</div>}
+                    </div>
+                  )}
                   {routeResult.offline_fallback && (
                     <div style={{ fontSize: 8.8, color: "var(--warn)", fontWeight: 700 }}>
                       OFFLINE FALLBACK GRID{routeResult.cycle_label ? ` · ${routeResult.cycle_label}` : ""}
@@ -3169,10 +3217,11 @@ export const SynopticMap: React.FC<Props> = ({
                           </span>
                         </div>
                         <div style={{ fontWeight: 700, color: rowColor, whiteSpace: "nowrap" }}>
-                          {pt.wind_dir_card} {fmtSpeed(pt.wind_kt, units)} · BF{pt.beaufort}
+                          {pt.wind_dir_card} {fmtRouteWind(pt.wind_kt, units)} · BF{pt.beaufort}
                         </div>
-                        <div style={{ color: "var(--text-dim)", fontSize: 8.6, whiteSpace: "nowrap" }}>
-                          +{pt.eta_h.toFixed(1)}h · {formatValidShortUtc(pt.eta_utc)}
+                        <div style={{ color: "var(--text-soft)", fontSize: 10.5 }}>
+                          ETA {formatValidShortUtc(pt.eta_utc)} (+{pt.eta_h.toFixed(1)}h)
+                          {pt.forecast_utc && <div>Forecast {formatValidShortUtc(pt.forecast_utc)}</div>}
                         </div>
                         <div style={{ color: "var(--text-soft)", fontSize: 8.6, whiteSpace: "nowrap", textAlign: "right" }}>
                           {pt.point_of_sail} · {hdTwLabel}

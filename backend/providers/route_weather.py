@@ -1,7 +1,7 @@
 """Time-Aware Marine & Expedition Passage Weather Router.
 
 Routes coastal and offshore passages along great-circle legs, inserts intermediate
-samples whenever a leg exceeds 80 nm, maps each sample's ETA to the nearest NOAA
+samples at most 80 nm or six hours apart, maps each sample's UTC ETA to the nearest NOAA
 GFS 0.25° forecast hour, fetches required forecast hours concurrently via the local
 GFS cache engine (`gfs_global`), and computes relative wind / point of sail,
 Beaufort force, and marine wind hazard ratings.
@@ -16,6 +16,8 @@ from typing import Any
 import httpx
 
 from . import gfs_global
+from .forecast_cache import disk_inventory
+from .health import parse_utc
 from .weather import compass_dir
 
 EARTH_RADIUS_NM = 3440.065
@@ -190,12 +192,8 @@ def wind_hazard_level(wind_kt: float) -> str:
     return "ok"
 
 
-def _hazard_summary(level: str, max_wind_kt: float, max_bf: int) -> str:
-    if level == "err":
-        return f"Gale Warning — peak {max_wind_kt:.1f} kt (BF {max_bf})"
-    if level == "warn":
-        return f"Small Craft Advisory — peak {max_wind_kt:.1f} kt (BF {max_bf})"
-    return f"Favorable winds — peak {max_wind_kt:.1f} kt (BF {max_bf})"
+def _hazard_summary(max_wind_kt: float, max_bf: int) -> str:
+    return f"Sampled GFS winds — peak {max_wind_kt:.1f} kt (BF {max_bf})"
 
 
 def relative_wind_analysis(
@@ -281,15 +279,67 @@ def _normalize_waypoints(waypoints: Any) -> list[dict[str, Any]]:
     return normalized
 
 
-def _nearest_fhr(eta_h: float) -> int:
-    return min(gfs_global.AVAILABLE_FHRS, key=lambda h: abs(h - eta_h))
+async def _route_grids(
+    client: httpx.AsyncClient, departure: datetime, points: list[dict[str, Any]], legs: list[dict[str, Any]],
+) -> tuple[dict[int, dict[str, Any]], datetime, datetime, bool]:
+    """Pin one run before selecting hours. Never substitute another cycle or lead."""
+    hours = gfs_global.AVAILABLE_FHRS
+    cycle = await gfs_global._ensure_active_cycle(client) if gfs_global.is_grib_decoder_available() else None
+    disk_only = cycle is None
+    if cycle is None:
+        runs = await asyncio.to_thread(disk_inventory, gfs_global.GFS_CACHE_DIR, "gfs", hours)
+        if not runs:
+            raise RuntimeError("No wind rating. No GFS forecast is available. Connect or stage a forecast first.")
+        start = datetime.fromisoformat(runs[0]["cycle_utc"])
+        cycle = (start.strftime("%Y%m%d"), start.hour)
+    else:
+        start = datetime.strptime(cycle[0], "%Y%m%d").replace(hour=cycle[1], tzinfo=timezone.utc)
+    end = start + timedelta(hours=max(hours))
+    window = f"GFS window from {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC."
+    if departure < start or departure > end:
+        raise ValueError(f"No wind rating. Departure is outside the forecast. {window} Choose a departure inside it.")
+    for leg in legs:
+        arrival = departure + timedelta(hours=leg["eta_end_h"])
+        if arrival > end:
+            raise ValueError(
+                f"No wind rating. Leg {leg['index'] + 1} ends at {arrival:%Y-%m-%d %H:%M} UTC. "
+                f"{window} Shorten the route or wait for a later run."
+            )
 
+    valid = {h: start + timedelta(hours=h) for h in hours}
+    for pt in points:
+        pt["eta"] = departure + timedelta(hours=pt["eta_h"])
+        pt["target_fhr"] = min(hours, key=lambda h: abs(valid[h] - pt["eta"]))
+    needed = sorted({pt["target_fhr"] for pt in points})
+    # Each lead already fetches four fields concurrently. Bound parallel grid loads.
+    slots = asyncio.Semaphore(2)
 
-def _is_valid_gfs_state(state: Any) -> bool:
-    return (
-        isinstance(state, dict)
-        and all(k in state for k in ("prmsl", "tmp2m", "u10", "v10"))
-    )
+    async def load(h: int):
+        async with slots:
+            if disk_only:
+                path = gfs_global._cycle_cache_path(*cycle, h)
+                return await asyncio.to_thread(gfs_global._load_npz, path)
+            return await gfs_global.ensure_global_gfs(client, fhr=h, stage_cycle=cycle)
+
+    results = await asyncio.gather(*(load(h) for h in needed), return_exceptions=True)
+    grids: dict[int, dict[str, Any]] = {}
+    for h, grid in zip(needed, results):
+        if (isinstance(grid, dict) and (grid.get("cycle_ymd"), grid.get("cycle_hour")) == cycle
+                and grid.get("fhr") == h and parse_utc(grid.get("valid_time")) == valid[h]
+                and all(getattr(grid.get(k), "shape", None) == (721, 1440) for k in ("prmsl", "tmp2m", "u10", "v10"))):
+            grids[h] = grid
+    missing = [h for h in needed if h not in grids]
+    if missing:
+        affected = [str(leg["index"] + 1) for leg in legs
+                    if any(points[i]["target_fhr"] in missing for i in leg["point_indices"])]
+        times = ", ".join(f"{valid[h]:%Y-%m-%d %H:%M}" for h in missing)
+        label = "Leg" if len(affected) == 1 else "Legs"
+        verb = "lacks" if len(affected) == 1 else "lack"
+        raise RuntimeError(
+            f"No wind rating. {label} {', '.join(affected)} {verb} forecast data for {times} UTC. "
+            f"{window} Refresh that run and try again."
+        )
+    return grids, start, end, disk_only
 
 
 async def compute_route_weather(
@@ -307,7 +357,10 @@ async def compute_route_weather(
     if not math.isfinite(spd_raw):
         raise ValueError("speed_kt must be a finite number")
     spd = max(MIN_SPEED_KT, min(MAX_SPEED_KT, spd_raw))
-    dep_dt = _parse_departure_utc(departure_utc)
+    try:
+        dep_dt = _parse_departure_utc(departure_utc)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("Enter a valid UTC departure time.") from exc
 
     # Build great-circle sample track and leg metadata
     raw_points: list[dict[str, Any]] = []
@@ -339,7 +392,10 @@ async def compute_route_weather(
         else:
             leg_point_indices.append(len(raw_points) - 1)
 
-        n_segments = max(1, math.ceil(leg_nm / MAX_LEG_SAMPLE_NM)) if leg_nm > MAX_LEG_SAMPLE_NM else 1
+        # Slow trips can cross several forecast hours within 80 nm. The horizon
+        # bounds subdivision even for trips that will fail the coverage check.
+        span_h = min(leg_nm / spd, max(gfs_global.AVAILABLE_FHRS))
+        n_segments = max(1, math.ceil(leg_nm / MAX_LEG_SAMPLE_NM), math.ceil(span_h / 6))
         for seg_i in range(1, n_segments):
             frac = seg_i / n_segments
             ilat, ilon = _interpolate_gc(w1["lat"], w1["lon"], w2["lat"], w2["lon"], frac)
@@ -369,7 +425,8 @@ async def compute_route_weather(
                 "lon": w2["lon"],
                 "cumulative_nm": cumulative_nm,
                 "eta_h": eta_end_h,
-                "course_deg": leg_bearing,
+                "course_deg": (initial_bearing_deg(w2["lat"], w2["lon"], w1["lat"], w1["lon"]) + 180) % 360
+                if leg_nm else leg_bearing,
             }
         )
         leg_point_indices.append(end_idx)
@@ -387,73 +444,29 @@ async def compute_route_weather(
             }
         )
 
-    for pt in raw_points:
-        pt["target_fhr"] = _nearest_fhr(pt["eta_h"])
-
-    needed_fhrs = sorted({pt["target_fhr"] for pt in raw_points})
-
-    # Load all required GFS forecast hours concurrently
     close_client = client is None
     active_client = client or httpx.AsyncClient(timeout=20.0, headers=gfs_global.HEADERS)
-    loaded_states: dict[int, dict[str, Any]] = {}
-    offline_fallback = False
-
     try:
-        results = await asyncio.gather(
-            *(gfs_global.ensure_global_gfs(active_client, fhr=h) for h in needed_fhrs),
-            return_exceptions=True,
+        loaded_states, start, end, offline_fallback = await _route_grids(
+            active_client, dep_dt, raw_points, leg_specs,
         )
-        for h, res in zip(needed_fhrs, results):
-            if _is_valid_gfs_state(res):
-                loaded_states[h] = res
-                if int(res.get("fhr", h)) != h:
-                    offline_fallback = True
-            else:
-                offline_fallback = True
-
-        # Ensure f000 fallback is attempted if any requested forecast hour failed
-        if offline_fallback and 0 not in loaded_states:
-            try:
-                f0 = await gfs_global.ensure_global_gfs(active_client, fhr=0)
-                if _is_valid_gfs_state(f0):
-                    loaded_states[0] = f0
-            except Exception:
-                pass
     finally:
         if close_client:
             await active_client.aclose()
 
-    if not loaded_states:
-        disk_f0 = gfs_global._load_newest_disk_cache(0)
-        if _is_valid_gfs_state(disk_f0):
-            loaded_states[0] = disk_f0
-            offline_fallback = True
-        else:
-            raise RuntimeError(
-                "NOAA GFS 0.25° global grid unavailable (no network access and no cached grid)."
-            )
-
-    available_loaded_fhrs = sorted(loaded_states.keys())
-
     # Sample GFS fields and compute marine telemetry for each point
     points_out: list[dict[str, Any]] = []
-    used_fhrs_set: set[int] = set()
-    cycle_label = ""
 
     for idx, pt in enumerate(raw_points):
         target_fhr = pt["target_fhr"]
-        if target_fhr in loaded_states:
-            state = loaded_states[target_fhr]
-        else:
-            fallback_h = min(available_loaded_fhrs, key=lambda h: abs(h - target_fhr))
-            state = loaded_states[fallback_h]
-            offline_fallback = True
-
+        state = loaded_states[target_fhr]
         sample = gfs_global.sample_gfs_point(state, pt["lat"], pt["lon"])
-        actual_fhr = int(sample.get("fhr", state.get("fhr", target_fhr)))
-        used_fhrs_set.add(actual_fhr)
-        if not cycle_label:
-            cycle_label = str(state.get("cycle_label") or "")
+        if not all(math.isfinite(sample[k]) for k in ("wind_kt", "wind_dir_deg", "pressure_hpa", "temp_c", "temp_f")):
+            leg = next(spec for spec in leg_specs if idx in spec["point_indices"])
+            valid_at = start + timedelta(hours=target_fhr)
+            raise RuntimeError(
+                f"No wind rating. Leg {leg['index'] + 1} has incomplete GFS data for {valid_at:%Y-%m-%d %H:%M} UTC."
+            )
 
         pressure_hpa = _finite_round(sample.get("pressure_hpa"), 1)
         temp_c = _finite_round(sample.get("temp_c"), 1)
@@ -465,8 +478,6 @@ async def compute_route_weather(
         bf = beaufort_force(wind_kt)
         hz = wind_hazard_level(wind_kt)
         rel = relative_wind_analysis(pt["course_deg"], wind_dir_deg, wind_kt)
-        eta_dt = dep_dt + timedelta(hours=pt["eta_h"])
-
         points_out.append(
             {
                 "index": idx,
@@ -476,8 +487,9 @@ async def compute_route_weather(
                 "lon": _finite_round(pt["lon"], 4),
                 "cumulative_nm": _finite_round(pt["cumulative_nm"], 1),
                 "eta_h": _finite_round(pt["eta_h"], 2),
-                "eta_utc": eta_dt.isoformat(),
-                "fhr": actual_fhr,
+                "eta_utc": pt["eta"].isoformat(),
+                "forecast_utc": state["valid_time"],
+                "fhr": target_fhr,
                 "course_deg": _finite_round(pt["course_deg"], 1) % 360.0,
                 "pressure_hpa": pressure_hpa,
                 "temp_c": temp_c,
@@ -531,10 +543,17 @@ async def compute_route_weather(
     # Distance-weighted trapezoidal average headwind across the passage
     if cumulative_nm > 0.0 and len(points_out) >= 2:
         weighted_sum = 0.0
-        for i in range(len(points_out) - 1):
-            seg_dist = points_out[i + 1]["cumulative_nm"] - points_out[i]["cumulative_nm"]
-            avg_seg_hw = 0.5 * (points_out[i]["headwind_kt"] + points_out[i + 1]["headwind_kt"])
-            weighted_sum += avg_seg_hw * seg_dist
+        for leg in leg_specs:
+            indices = leg["point_indices"]
+            first = points_out[indices[0]]
+            # A shared waypoint displays its arrival course. Reproject the same
+            # wind along the outgoing course for this leg's first segment.
+            previous = relative_wind_analysis(leg["bearing_deg"], first["wind_dir_deg"], first["wind_kt"])["headwind_kt"]
+            for i, j in zip(indices, indices[1:]):
+                distance = raw_points[j]["cumulative_nm"] - raw_points[i]["cumulative_nm"]
+                current = points_out[j]["headwind_kt"]
+                weighted_sum += (previous + current) * 0.5 * distance
+                previous = current
         avg_headwind_kt = weighted_sum / cumulative_nm
     else:
         avg_headwind_kt = (
@@ -543,8 +562,8 @@ async def compute_route_weather(
 
     return {
         "offline_fallback": offline_fallback,
-        "cycle_label": cycle_label,
-        "used_fhrs": sorted(used_fhrs_set),
+        "cycle_label": f"{start:%Y-%m-%d %H}Z",
+        "used_fhrs": sorted(loaded_states),
         "summary": {
             "total_nm": _finite_round(cumulative_nm, 1),
             "total_km": _finite_round(cumulative_nm * NM_TO_KM, 1),
@@ -552,13 +571,15 @@ async def compute_route_weather(
             "speed_kt": _finite_round(spd, 1),
             "departure_utc": dep_dt.isoformat(),
             "arrival_utc": arrival_dt.isoformat(),
+            "coverage_start_utc": start.isoformat(),
+            "coverage_end_utc": end.isoformat(),
             "max_wind_kt": _finite_round(max_wind_kt, 1),
             "max_beaufort": max_bf,
             "min_pressure_hpa": _finite_round(min_pressure, 1),
             "max_pressure_hpa": _finite_round(max_pressure, 1),
             "avg_headwind_kt": _finite_round(avg_headwind_kt, 1),
             "hazard_level": hazard_level,
-            "hazard_summary": _hazard_summary(hazard_level, max_wind_kt, max_bf),
+            "hazard_summary": _hazard_summary(max_wind_kt, max_bf),
             "bounds": {
                 "lat_min": _finite_round(min(lats), 4),
                 "lat_max": _finite_round(max(lats), 4),
