@@ -1,6 +1,6 @@
 # Skywave
 
-Skywave is a desktop workstation for local weather, HF propagation, off-grid forecasts and simulated communications. It continues HF Signal Lab on the same settings and packet formats. Existing installations still use `~/.hf-signal-lab` and the original browser storage keys. Browser data belongs to a particular host and port.
+Skywave is a desktop workstation for local weather, HF propagation, off-grid forecasts and simulated communications. It continues HF Signal Lab on the same station files in `~/.hf-signal-lab` and the same packet formats. See [Local storage](#local-storage) for browser profiles and notebook upgrades.
 
 ## Mail & Channels
 
@@ -24,15 +24,33 @@ npm.cmd --prefix frontend run build
 
 For the native WebView2 window run `.\launch.bat`. For a local server use `.\launch.bat --server-only --host 127.0.0.1 --port 18767`. See [CODEX_HANDOFF.md](CODEX_HANDOFF.md) for tests, Fireball setup and Winlink workflows.
 
+## Local storage
+
+- The native Windows app uses separate browser profiles in `~/.hf-signal-lab/webview/station` and `~/.hf-signal-lab/webview/mail`. WebView2 offers Save As for downloads. With `--web`, your browser handles storage and downloads. Browser data belongs to the current profile, host and port.
+- Run `.\launch.bat --private` for a temporary embedded browser profile. Native practice uses one automatically. This leaves ordinary station files, mail, backend caches and saved downloads in place.
+- Each browser origin shares one DX notebook across station callsigns. The first successful edit copies the existing v1 book into v2, including the edit. Older builds keep using v1. Later edits to those two copies stay separate. Save important notes before clearing browser data.
+
+## Compare Dispatch bulletins
+
+Press **K**, search for **Bulletin reader** and choose **Try example** to compare two fictional issues offline. Select a change to see it in context, or use **Next change**. **Latest** and **Previous** show the full, unmodified texts. Copy and Pop out use the displayed original, or the latest one while comparing.
+
+For a real bulletin, select a NOAA catalog product. Under **Compare**, select an available section or zone and choose **Star section**. A star in the catalog identifies the product. **Refresh** after the next update. The reader keeps the last two distinct copies and one star per product in this browser. A failed refresh keeps the last available text. A storage warning means changes may last only for this session.
+
+The comparison ignores rewrapping and separates recognized timestamps from changes to the text. It can flag missing or repeated headings. The displayed times are retrieval times in UTC. Check coverage, issue times and validity in the originals.
+
 ## Explore Skywave
 
+- **Weather → Overview** shows conditions, alerts, the age of each source and 12 or 24 hours of forecast highlights. Select a highlight to jump to its hour. Switch to **Easy mode** or **Full controls** for the map. On the detailed forecast chart, use arrow keys, Space to pin and Esc to release.
+- **Weather → Route** lets you choose when to depart and compare each estimated arrival with the nearest available forecast time. Check for missing legs and gaps. The result samples model winds only.
+- **Briefing → Draft from briefing** previews the text for the selected station. If conditions change, choose **Review latest**. **Open draft in Mail** starts a separate unsent draft with a blank recipient. The Mail overview surfaces unread items, messages needing attention, drafts and queued mail.
 - **Briefing (B)** shows the source, condition changes, storm signals and coverage for 6 to 48 hours. Select a trend and scrub the chart. Ask built-in questions offline. Under Cached forecasts and space weather, read the selected GFS cycle at the station from disk. A packet briefing uses the packet’s own readings.
 - **Optional local AI** uses an existing [Ollama](https://docs.ollama.com/api/generate) service on 127.0.0.1:11434. Choose Find local models, select an installed model, then ask a question. Skywave sends the question and briefing snapshot to that local service. It does not install models or execute generated instructions. Verify outputs against observations and official advisories.
 - **Weather → History** opens 24 completed UTC hours of [AviationWeather](https://aviationweather.gov/data/api/) airport observations for up to five stations. The map shows the latest report per hour. Forward playback skips elapsed model leads. Analysis exits replay. The last four locations can be replayed from browser storage. Historical radar imagery is outside this view.
 - **Space → Band planner** compares ten HF bands over 24 hours for the chosen destination. Compare short and long paths or change the solar flux and Kp scenario, then save a UTC plan to the DX notebook. Scores are relative estimates under fixed inputs. They do not predict contact probability.
+- **Space → DX notebook** lets you select a saved plan and **Record attempt**. Choose Heard, No reception or Skipped. Skipped entries remain in the log and do not count as attempts.
 - **Dispatch → Smart fit** compares centered areas in 5% increments, supported resolutions and subsets of selected times against estimated reply capacity. Balanced favors coverage and timing. Choose a hard constraint to retain the entire area, current detail or every hour. All fields stay selected. Review a crop before applying it. Restore area undoes the change. The fixed local WX2 preview and Saildocs GRIB reply are different products.
 - **Radio → Read radio** requests one [Hamlib rigctld](https://manpages.debian.org/testing/libhamlib-utils/rigctld.1.en.html) snapshot over 127.0.0.1:4532 in default mode. Use the production UI on localhost. Only frequency, mode with passband and signal relative to S9 are queried. No automatic polling, tuning or PTT. The simulator and waterfall remain independent.
-- **Settings** contains locations, PWS, units, themes and the X6100 preview. Press ? for the bundled manual or F1 over a supported control.
+- **Settings** contains locations, PWS, units, themes and the X6100 preview. Confirm the current location result with **Add & set Home**. Turn off **Single-key shortcuts** in Settings or the focused Mail window's Station tools. F1 for help and Esc remain available.
 
 ## Fireball session timing
 

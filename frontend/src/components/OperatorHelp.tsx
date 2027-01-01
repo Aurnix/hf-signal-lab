@@ -22,6 +22,7 @@ const guides = {
   weather: {
     title: "Weather",
     steps: [
+      ["Get an overview", "Choose Overview to check source ages, alerts and forecast highlights. Select a highlight to jump to that hour."],
       ["Start with Easy mode", "Choose 7-day forecast and select a day for precipitation, gusts and daylight hours."],
       ["Inspect a place", "Click an empty spot on the map. Save QTH adds it to the directory without moving Home."],
       ["Compare hours", "Pick a forecast hour below the map. Valid is the time the forecast describes. Z means UTC."],
@@ -82,6 +83,7 @@ const guides = {
   dispatch: {
     title: "WX Dispatch",
     steps: [
+      ["Compare bulletins", "Open Bulletin reader and choose Try example, or select a catalog product. Star a section and refresh after a revision to see what changed."],
       ["Build a request", "Select an area, forecast hours and fields. Copy query copies the Saildocs text. Review in Comms stages it. Neither sends email."],
       ["Prepare a message", "Mail draft exports a Winlink Express template. Review the recipient and command in Express."],
       ["Budget airtime", "Set a time limit and reserve. If using Measured throughput, reserve only time outside the sample."],
