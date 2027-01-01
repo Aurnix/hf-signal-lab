@@ -427,8 +427,9 @@ export interface SynopticPayload {
     lon: number;
     temp_c: number | null;
     temp_f: number | null;
-    wind_kt: number;
-    wind_dir: number;
+    wind_kt: number | null;
+    wind_dir: number | null;
+    wind_dir_card?: string;
     flt_cat: string;
     raw: string;
   }[];

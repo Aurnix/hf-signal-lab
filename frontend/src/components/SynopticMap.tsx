@@ -2087,7 +2087,8 @@ export const SynopticMap: React.FC<Props> = ({
           if (p.x < 16 || p.x > rect.width - 54 || p.y < safeTop + 4 || p.y > safeBottom - 6)
             continue;
           const temp = fmtTemp(m.temp_f, m.temp_c, units);
-          const label = temp === "—" ? m.icao : `${m.icao} ${temp}`;
+          const stationLabel = m.flt_cat === "UNK" ? `${m.icao} ?` : m.icao;
+          const label = temp === "—" ? stationLabel : `${stationLabel} ${temp}`;
           const tw = ctx.measureText(label).width;
           const box: RectBox = {
             x0: p.x - 4,
@@ -2106,7 +2107,9 @@ export const SynopticMap: React.FC<Props> = ({
               ? errColor
               : m.flt_cat === "MVFR"
               ? accent
-              : okColor;
+              : m.flt_cat === "VFR"
+              ? okColor
+              : "#a8b0bd";
           ctx.fillStyle = col;
           ctx.beginPath();
           ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
@@ -2483,12 +2486,13 @@ export const SynopticMap: React.FC<Props> = ({
       for (const entry of drawnMetarsRef.current) {
         if (Math.hypot(entry.x - mx, entry.y - my) < 12) {
           const m = entry.metar;
+          const direction = m.wind_dir == null || m.wind_kt === 0 ? m.wind_dir_card ?? "" : `${m.wind_dir}°`;
           setHover({
             x: mx,
             y: my,
             title: `${m.icao} — ${m.name} [${m.flt_cat}]`,
             lines: [
-              `Temp: ${fmtTemp(m.temp_f, m.temp_c, units)} · Wind: ${m.wind_dir}° @ ${fmtSpeed(m.wind_kt, units)}`,
+              `Temp: ${fmtTemp(m.temp_f, m.temp_c, units)} · Wind: ${fmtWind(direction, m.wind_kt, null, null, null, units)}`,
               m.raw,
             ],
           });

@@ -12,7 +12,7 @@ import httpx
 
 from . import gfs_global, hrrr_conus
 from .maidenhead import grayline_terminator
-from .weather import c_to_f, kmh_to_kt
+from .weather import c_to_f, decode_metar_conditions, kmh_to_kt
 
 HEADERS = {"User-Agent": "Aurnix-Skywave/1.0"}
 USE_GLOBAL_GFS = True
@@ -840,6 +840,7 @@ async def fetch_bbox_metars(
             if any(abs(slat_f - p["lat"]) < min_dlat and abs(slon_f - p["lon"]) < min_dlon for p in picked):
                 continue
             temp_c = row.get("temp")
+            conditions = decode_metar_conditions(row)
             picked.append(
                 {
                     "icao": str(icao).upper(),
@@ -848,9 +849,10 @@ async def fetch_bbox_metars(
                     "lon": round(slon_f, 3),
                     "temp_c": temp_c,
                     "temp_f": c_to_f(temp_c) if isinstance(temp_c, (int, float)) else None,
-                    "wind_kt": row.get("wspd") or 0,
-                    "wind_dir": row.get("wdir") if isinstance(row.get("wdir"), (int, float)) else 0,
-                    "flt_cat": row.get("fltCat") or "VFR",
+                    "wind_kt": conditions["wind_kt"],
+                    "wind_dir": conditions["wind_dir_deg"],
+                    "wind_dir_card": conditions["wind_dir_card"],
+                    "flt_cat": conditions["flight_cat"],
                     "raw": row.get("rawOb") or "",
                 }
             )

@@ -172,7 +172,7 @@ _OBSCURATION_CODES = {"BR", "HZ", "FU", "DU", "SA", "VA"}
 
 
 def _decode_metar_ceiling(clouds: list[dict[str, Any]] | None) -> tuple[int | None, str]:
-    if not clouds:
+    if not isinstance(clouds, list) or not clouds:
         return (None, "")
     best_base = None
     best_cover = ""
@@ -181,10 +181,10 @@ def _decode_metar_ceiling(clouds: list[dict[str, Any]] | None) -> tuple[int | No
         if not isinstance(layer, dict):
             continue
         cover = str(layer.get("cover") or "").upper()
-        base = layer.get("base")
+        base = number(layer.get("base"))
         rank = _COVER_RANK.get(cover, -1)
         if cover in ("BKN", "OVC", "OVX", "VV"):
-            if base is not None:
+            if base is not None and base >= 0:
                 base_i = int(base)
                 if best_base is None or base_i < best_base:
                     best_base = base_i
@@ -302,6 +302,35 @@ def _flight_category(ceiling_ft: int | None, vis_sm: float | None) -> str:
     if (ceiling_ft is not None and ceiling_ft <= 3000) or (vis_sm is not None and vis_sm <= 5.0):
         return "MVFR"
     return "VFR"
+
+
+def decode_metar_conditions(row: dict[str, Any]) -> dict[str, Any]:
+    """Apply the same missing-data rules to map pins and station observations."""
+    ceiling, cover = _decode_metar_ceiling(row.get("clouds"))
+    vis = _parse_vis_sm(row.get("visib"))
+    if vis is not None and vis < 0:
+        vis = None
+    reported = str(row.get("fltCat") or "").strip().upper()
+    sky_known = ceiling is not None or cover in ("CLR", "SKC", "CAVOK", "FEW", "SCT")
+    category = reported if reported in ("VFR", "MVFR", "IFR", "LIFR") else "UNK"
+    if not reported and sky_known and vis is not None:
+        category = _flight_category(ceiling, vis)
+
+    speed = number(row.get("wspd"))
+    if speed is not None and speed < 0:
+        speed = None
+    direction = number(row.get("wdir"))
+    if direction is not None and not 0 <= direction <= 360:
+        direction = None
+    card = compass_dir(direction) if direction is not None else "—"
+    if speed == 0:
+        card = "CALM"
+    elif row.get("wdir") == "VRB":
+        card = "VRB"
+    return {
+        "ceiling_ft": ceiling, "cloud_cover": cover, "visibility_sm": vis, "flight_cat": category,
+        "wind_kt": speed, "wind_dir_deg": direction, "wind_dir_card": card,
+    }
 
 
 def _valid_forecast(data: Any) -> bool:
@@ -554,21 +583,12 @@ async def fetch_metar_taf(
         if any(metar_row.get(k) is not None and not isinstance(metar_row[k], str)
                for k in ("rawOb", "wxString", "fltCat", "name", "reportTime", "receiptTime")):
             return stale
-        ceil_ft, cover = _decode_metar_ceiling(metar_row.get("clouds"))
-        vis_sm = _parse_vis_sm(metar_row.get("visib"))
-        sky_known = ceil_ft is not None or cover in ("CLR", "SKC", "CAVOK", "FEW", "SCT")
-        flt_cat = metar_row.get("fltCat") or (
-            _flight_category(ceil_ft, vis_sm) if sky_known and vis_sm is not None else "UNK"
-        )
         temp_c = metar_row.get("temp")
         dewp_c = metar_row.get("dewp")
         altim_hpa = metar_row.get("altim")
         slp_hpa = metar_row.get("slp")
         baro_hpa = slp_hpa if slp_hpa is not None else altim_hpa
-        wspd_kt = metar_row.get("wspd")
         wgst_kt = metar_row.get("wgst")
-        wdir = metar_row.get("wdir")
-        wdir_num = number(wdir)
 
         out = {
             "icao": resolved_icao,
@@ -584,15 +604,9 @@ async def fetch_metar_taf(
             "dewp_f": c_to_f(dewp_c) if isinstance(dewp_c, (int, float)) else None,
             "baro_hpa": round(float(baro_hpa), 1) if isinstance(baro_hpa, (int, float)) else None,
             "altim_inhg": hpa_to_inhg(float(altim_hpa)) if isinstance(altim_hpa, (int, float)) else None,
-            "wind_dir_deg": wdir_num,
-            "wind_dir_card": compass_dir(wdir_num) if wdir_num is not None else ("CALM" if wspd_kt == 0 else "VRB" if wdir == "VRB" else "—"),
-            "wind_kt": float(wspd_kt) if isinstance(wspd_kt, (int, float)) else None,
+            **decode_metar_conditions(metar_row),
             "gust_kt": float(wgst_kt) if isinstance(wgst_kt, (int, float)) else None,
-            "ceiling_ft": ceil_ft,
-            "cloud_cover": cover,
             "clouds": metar_row.get("clouds") or [],
-            "visibility_sm": vis_sm,
-            "flight_cat": flt_cat,
             "wx_string": metar_row.get("wxString") or "",
         }
         return _cache_set(cache_key, out)
@@ -603,10 +617,16 @@ async def fetch_metar_taf(
             await client.aclose()
 
 
+def _nws_point_and_key(lat: float, lon: float) -> tuple[str, str]:
+    """Cache alert data and health at exactly the requested point precision."""
+    y, x = f"{lat:.4f}", f"{lon:.4f}"
+    return f"{y},{x}", f"nws:{y}:{x}"
+
+
 async def fetch_nws_alerts(
     lat: float, lon: float, client: httpx.AsyncClient | None = None
 ) -> list[dict[str, Any]]:
-    cache_key = f"nws:{lat:.2f}:{lon:.2f}"
+    point, cache_key = _nws_point_and_key(lat, lon)
     cached = _cache_get(cache_key, 240.0)
     if cached is not None:
         return cached
@@ -616,7 +636,7 @@ async def fetch_nws_alerts(
     try:
         r = await client.get(
             "https://api.weather.gov/alerts/active",
-            params={"point": f"{lat:.4f},{lon:.4f}"},
+            params={"point": point},
             timeout=8.0,
         )
         if r.status_code != 200:
@@ -769,6 +789,7 @@ async def get_station_weather(
     aqi = aqi_res if isinstance(aqi_res, dict) else None
 
     domestic = (location.get("country_code") or "US").upper() == "US"
+    _, nws_key = _nws_point_and_key(lat, lon)
     om_entry = _CACHE.get(f"om:{lat:.3f}:{lon:.3f}:{forecast_model}") if om else None
     station = (metar or {}).get("icao")
     health = {
@@ -777,7 +798,7 @@ async def get_station_weather(
             station or "METAR", _CACHE.get(f"metar:{station}") if metar else None, 300,
             observed=parse_utc((metar or {}).get("obs_time")), max_age=5400,
         ),
-        "alerts": cached_status("NWS", _CACHE.get(f"nws:{lat:.2f}:{lon:.2f}"), 240, supported=domestic),
+        "alerts": cached_status("NWS", _CACHE.get(nws_key), 240, supported=domestic),
         "air": cached_status("Air quality", _CACHE.get(f"aqi:{lat:.2f}:{lon:.2f}") if aqi else None, 900),
     }
     if pws_reading:

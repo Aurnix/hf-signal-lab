@@ -284,7 +284,7 @@ def test_bounded_cache_eviction_and_stale_fallbacks(monkeypatch):
         return httpx.Response(429, json={"error": True})
 
     # 3. weather.fetch_nws_alerts stale-on-503 (must not overwrite with [])
-    nws_key = "nws:40.79:-77.86"
+    nws_key = "nws:40.7900:-77.8600"
     nws_stale = [{"id": "a1", "event": "Winter Weather Advisory"}]
     weather._CACHE[nws_key] = (time.monotonic() - 999.0, nws_stale)
 
