@@ -2,12 +2,14 @@ import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { ArrowUpRight, Search, X } from "lucide-react";
 import { findTools, type ToolId } from "../tools";
 import "./toolFinder.css";
+import { useStationShortcuts } from "../shortcuts";
 
 export function ToolFinder({ launch, select }: {
   launch: RefObject<HTMLButtonElement>;
   select: (tool: ToolId) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const shortcuts = useStationShortcuts();
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -30,7 +32,7 @@ export function ToolFinder({ launch, select }: {
   }
   return <>
     <button type="button" className="chrome-btn" ref={launch} onClick={open} aria-haspopup="dialog"
-      aria-keyshortcuts="K" aria-label="Find tools" title="Find tools (K)"><Search size={16}/></button>
+      aria-keyshortcuts={shortcuts ? "K" : undefined} aria-label="Find tools" title={shortcuts ? "Find tools (K)" : "Find tools"}><Search size={16}/></button>
     <dialog className="sky-finder" ref={dialog} aria-label="Find tools">
       <header>
         <Search size={18} aria-hidden/>

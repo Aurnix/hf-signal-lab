@@ -2135,7 +2135,7 @@ export const CommsView: React.FC<Props> = ({
                   style={{ padding: "5px 6px", marginBottom: 3 }}
                   onClick={() => { setActivePeer(c.callsign); setPeerOnly(true); setSentNotice(""); }}
                 >
-                  <button className="comms-peer" aria-label={"Select " + c.callsign} aria-pressed={isActive}>
+                  <button className="comms-peer" aria-description="Select station" aria-pressed={isActive}>
                     <span className="list-title" style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 5 }}>
                       <span>{c.callsign}</span>
                       {drafts[c.callsign]?.trim() && <small>Draft</small>}
@@ -2148,7 +2148,7 @@ export const CommsView: React.FC<Props> = ({
                     <span className="list-sub" style={{ fontSize: 9.5 }}>
                       {(c.freq_hz / 1e6).toFixed(3)} MHz · {c.mode}
                     </span>
-                    <span className="list-sub" style={{ fontSize: 8.5, color: "var(--text-mute)" }}>
+                    <span className="list-sub" style={{ fontSize: 8.5, color: "var(--text-soft)" }}>
                       {st ? `${st.lastTs} · ${st.totalBytes} B · ${st.count} frm` : "No frames yet"}
                     </span>
                   </button>
@@ -2263,7 +2263,7 @@ export const CommsView: React.FC<Props> = ({
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "auto 1fr 1fr", gap: 4 }}>
               <button className="btn-ghost" style={{ padding: "3px 5px", fontSize: 10 }} onClick={sendPosBeacon}
-                aria-label={`Simulate position beacon from Home · ${view.homeLabel}`}
+                aria-description={`Simulate position beacon from Home · ${view.homeLabel}`}
                 title={`Simulate position beacon from Home · ${view.homeLabel}\n${beaconText}`}>
                 Home BCN {homeLocation.grid}
               </button>
@@ -2539,7 +2539,7 @@ export const CommsView: React.FC<Props> = ({
                     gap: 4,
                     background: clearArmed ? "var(--err-bg)" : "transparent",
                     border: `1px ${clearArmed ? "solid var(--err)" : "dashed var(--border)"}`,
-                    color: clearArmed ? "#ffd0cc" : "var(--text-mute)",
+                    color: clearArmed ? "#ffd0cc" : "var(--text-soft)",
                     fontFamily: "var(--font-mono)",
                     fontSize: 9.5,
                     fontWeight: clearArmed ? 700 : 500,
@@ -3849,7 +3849,7 @@ export const CommsView: React.FC<Props> = ({
             >
               <span className="kv-label" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                 <span>Nominal L4 estimate</span>
-                <span style={{ fontSize: 8.5, color: "var(--text-mute)" }}>
+                <span style={{ fontSize: 8.5, color: "var(--text-soft)" }}>
                   4.07k × ratio · simulated
                 </span>
               </span>

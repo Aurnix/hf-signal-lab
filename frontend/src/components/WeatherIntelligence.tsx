@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Bot, CloudLightning, Droplets, Gauge, Send, Thermometer, Wind, X } from "lucide-react";
+import { Bot, CloudLightning, Droplets, Gauge, Mail, Send, Thermometer, Wind, X } from "lucide-react";
+import { draftReview, reviewIssue, type DraftReview } from "../briefing";
 import type { DashboardPayload, UnitSystem } from "../types";
 import { answerLocally, brief, fields, metrics, reading, series, snapshot, type Briefing, type CachedPoints, type Metric } from "../briefing";
 import { windows, type WindowHours } from "../mission";
@@ -153,11 +154,16 @@ interface Props {
   dashboard: DashboardPayload | null;
   units?: UnitSystem;
   syncFailed?: boolean;
+  profile: string;
+  onDraft: (draft: DraftReview["draft"]) => void;
   onClose: () => void;
 }
 
-export function WeatherIntelligence({ dashboard, units = "imperial", syncFailed = false, onClose }: Props) {
+export function WeatherIntelligence({ dashboard, units = "imperial", syncFailed = false, onClose, profile, onDraft }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const preview = useRef<HTMLDialogElement>(null);
+  const [review, setReview] = useState<DraftReview | null>(null);
+  const previewTitle = useRef<HTMLHeadingElement>(null);
   const title = useId();
   const [hours, setHours] = useState<WindowHours>(24);
   const [metric, setMetric] = useState<Metric>("temp_c");
@@ -166,7 +172,21 @@ export function WeatherIntelligence({ dashboard, units = "imperial", syncFailed 
   const cycle = dashboard?.offline_readiness?.gfs_cycle_utc;
   const source = JSON.stringify([dashboard?.location.lat, dashboard?.location.lon, cycle, dashboard?.hf_rx_meta?.packet_id]);
   const cached = disk?.source === source ? disk : undefined;
-  const report = dashboard && brief(dashboard, units, hours, Date.now(), syncFailed, cached?.data);
+  const readReport = () => dashboard && brief(dashboard, units, hours, Date.now(), syncFailed, cached?.data);
+  const report = readReport();
+  const latest = report && dashboard && draftReview(report, dashboard.location, profile);
+  const issue = review && reviewIssue(review, latest);
+  function openReviewedDraft() {
+    if (!review || issue || !dashboard) return;
+    // A feed or warning can expire between the last render and this click.
+    const current = readReport();
+    if (!current || reviewIssue(review, draftReview(current, dashboard.location, profile))) {
+      setReview({ ...review }); // Recompute the warning, preserving the reviewed text.
+      return;
+    }
+    preview.current?.close();
+    onDraft(review.draft);
+  }
   async function readDisk() {
     if (!dashboard || !cycle || report?.packet) return;
     const { lat, lon } = dashboard.location;
@@ -189,7 +209,7 @@ export function WeatherIntelligence({ dashboard, units = "imperial", syncFailed 
     return () => { active.current?.abort(); el.close(); };
   }, []);
   return <dialog className="display-dialog sky-brief" data-help="briefing" aria-labelledby={title} ref={dialog}
-    onCancel={e => { e.preventDefault(); onClose(); }}>
+    onCancel={e => { if (e.target === e.currentTarget) { e.preventDefault(); onClose(); } }}>
     <header>
       <div>
         <span className="sky-kicker">Weather briefing</span>
@@ -198,6 +218,13 @@ export function WeatherIntelligence({ dashboard, units = "imperial", syncFailed 
       <div className="sky-windows" role="group" aria-label="Forecast horizon">
         {windows.map(h => <button key={h} aria-pressed={hours === h} onClick={() => setHours(h)}>{h}h</button>)}
       </div>
+      {latest && <button type="button" aria-haspopup="dialog"
+        onClick={() => {
+          setReview(latest);
+          preview.current?.showModal();
+        }}>
+        <Mail size={16}/> Draft from briefing
+      </button>}
       <button aria-label="Close weather briefing" onClick={onClose}><X size={17}/></button>
     </header>
     {!report || !dashboard ? <p>Load a dashboard or open a WX2 packet for a briefing.</p> : <>
@@ -237,5 +264,33 @@ export function WeatherIntelligence({ dashboard, units = "imperial", syncFailed 
         <Assistant report={report} key={report.packet?.packet_id ?? dashboard.location.id}/>
       </div>
     </>}
+    <dialog ref={preview} className="display-dialog sky-draft" aria-label="Review weather draft"
+      onClose={() => setReview(null)}>
+      <header>
+        <h2 tabIndex={-1} ref={previewTitle}>Review weather draft</h2>
+        <button type="button" aria-label="Close draft preview" onClick={() => preview.current?.close()}><X size={16}/></button>
+      </header>
+      {review && <>
+        <p>From <strong>{review.from || "No profile selected"}</strong> · Text only · Includes the location grid</p>
+        <h3>{review.draft.subject}</h3>
+        <pre>{review.draft.body}</pre>
+        {issue === "profile" ? <p role="alert">Choose a station profile in Mail, then reopen this preview.</p> :
+          issue === "unavailable" ? <p role="alert">The briefing is unavailable. Return to the briefing to check for updates.</p> :
+          issue ? <p role="alert">{issue === "location" ? "Location changed to " + latest?.name + "." : "Weather changed."}
+            {" "}This preview shows the previous briefing. Review the latest version before opening Mail.</p> :
+          <p>Opening the draft lets you edit it and choose a recipient. Nothing is queued.</p>}
+        <footer>
+          <button type="button" onClick={() => preview.current?.close()}>Back to briefing</button>
+          {latest && (issue === "location" || issue === "weather") && <button type="button" onClick={() => {
+            setReview(latest);
+            preview.current?.scrollTo(0, 0);
+            previewTitle.current?.focus();
+          }}>Review latest</button>}
+          <button className="sky-open-draft" type="button" disabled={!!issue} onClick={openReviewedDraft}>
+            <Mail size={16}/> Open draft in Mail
+          </button>
+        </footer>
+      </>}
+    </dialog>
   </dialog>;
 }

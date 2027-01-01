@@ -15,12 +15,15 @@ export const tools = [
   ["winlink-reader", "Read or reply to saved mail", "Comms", "email b2f b2 winlink messages grib files attachments"],
   ["fireball", "Fireball loopback", "Comms", "airtime modem compact receipt one second timing speed test wx2"],
   ["briefing", "Weather briefing", "Weather", "offline assistant forecast conditions"],
-  ["dispatch", "Plan a weather request", "Dispatch", "saildocs grib winlink query airtime budget"],
-  ["offline", "Off-grid toolkit", "Station", "saved wx2 inbox offline cache packets hf-rx"],
-  ["space", "Space weather and propagation", "Space", "bands twilight solar paths radio muf"],
-  ["weather", "Synoptic map and forecast", "Weather", "weather radar outlook conditions pressure"],
-  ["locations", "Home and saved locations", "Station", "grid locator qth coordinates"],
-  ["settings", "Station settings", "Station", "display units themes pressure devices pws"],
+  ["overview", "Station overview", "Weather", "glance forecast highlights hourly temperature rain gusts sources freshness"],
+  ["dispatch", "Plan a weather request", "Dispatch", "saildocs grib winlink query airtime budget smart fit gfs"],
+  ["offline", "Off-grid toolkit", "Station", "saved wx2 inbox offline cache packets hf-rx field toolkit mission checklist gfs hrrr"],
+  ["space", "Space weather and propagation", "Space", "bands twilight solar paths radio muf dx notebook"],
+  ["weather", "Synoptic map and forecast", "Weather", "weather radar outlook conditions pressure metar history alerts layers gfs route planner passage"],
+  ["locations", "Home and saved locations", "Station", "grid locator qth coordinates maidenhead icao city"],
+  ["pws", "Personal weather station", "Station", "pws local sensor setup readings"],
+  ["guide", "Quick start", "Help", "guide tour learn practice beginner setup"],
+  ["settings", "Station settings", "Station", "display units themes pressure devices"],
   ["preview", "X6100 display preview", "Station", "radio simulator screen"],
 ] as const;
 
@@ -32,10 +35,38 @@ export const networkPages = {
 } as const;
 export type NetworkPage = typeof networkPages[keyof typeof networkPages];
 
+// Names operators see in the app, including tools inside an existing workspace.
+// Keep these separate from internal IDs (e.g. "mail" is a Winlink draft).
+const names: Partial<Record<ToolId, string[]>> = {
+  mailbox: ["mail", "mailbox", "inbox"],
+  fireball: ["fireball"],
+  dispatch: ["airtime", "airtime planner"],
+  offline: ["wx2", "wx2 inbox"],
+  space: ["band", "band planner"],
+  weather: ["weather", "forecast", "gfs"],
+  pws: ["pws"],
+};
+
+const normalize = (text: string) => text.toLowerCase().replace(/[\s-]+/g, " ").trim();
+
 export function findTools(query: string) {
-  const words = query.trim().toLowerCase().split(/\s+/);
-  return tools.filter(([, label, group, synonyms]) => {
-    const text = [label, group, synonyms].join(" ").toLowerCase();
-    return words.every(word => text.includes(word));
-  });
+  const phrase = normalize(query);
+  if (!phrase) return [...tools];
+  const words = phrase.split(" ");
+  function rank([id, label, group, synonyms]: typeof tools[number]) {
+    const title = normalize(label);
+    const aliases = names[id] ?? [];
+    if (title === phrase) return 5;
+    if (aliases.includes(phrase)) return 4;
+    if ((" " + title + " ").includes(" " + phrase + " ")) return 3;
+    const text = normalize([title, group, synonyms, ...aliases].join(" "));
+    if (!words.every(word => text.includes(word))) return 0;
+    const tokens = text.split(" ");
+    return words.every(word => tokens.includes(word)) ? 2 : 1;
+  }
+  // Stable sort preserves catalog order when relevance is equal.
+  return tools.map(tool => ({ tool, score: rank(tool) }))
+    .filter(match => match.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map(match => match.tool);
 }

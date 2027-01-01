@@ -323,7 +323,8 @@ export function OfflineFieldModal({
               </div>
             </div>
 
-            <div className="readiness-bar-track" aria-label={`Cache inventory ${readyPct}%`}>
+            <div className="readiness-bar-track" role="meter" aria-label="Cache inventory"
+              aria-valuemin={0} aria-valuemax={100} aria-valuenow={readyPct}>
               <div
                 className={`readiness-bar-fill ${readyTone}`}
                 style={{ width: `${readyPct}%` }}

@@ -13,7 +13,8 @@ function utc(value?: string | null) {
   return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 16).replace("T", " ") + "Z" : "—";
 }
 
-export function FeedStatus({ data, now, failed, loading, retry }: {
+export function FeedStatus({ data, now, failed, loading, retry, prefix }: {
+  prefix?: string;
   data: DashboardPayload | null; now: number; failed: boolean; loading: boolean; retry: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -24,7 +25,7 @@ export function FeedStatus({ data, now, failed, loading, retry }: {
     <>
       <button type="button" className={`pill freshness-pill ${tone}`} onClick={() => ref.current?.showModal()}
         title="Inspect feed status, source and last successful retrieval" aria-haspopup="dialog">
-        <span className={`freshness-dot ${tone}`} />{label}
+        <span className={`freshness-dot ${tone}`} />{prefix}{label}
       </button>
       <dialog className="source-dialog" ref={ref} aria-label="Feed status">
         <div className="panel-head">

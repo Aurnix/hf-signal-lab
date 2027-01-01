@@ -11,6 +11,14 @@ export function effectiveState(h: FeedHealth | undefined, now = Date.now()) {
   return Number.isFinite(deadline) && deadline > now ? "fresh" : "stale";
 }
 
+// This indicator is computed from model MSLP. It cannot issue a weather watch.
+export function modelPressureDrop(d: DashboardPayload | null, now = Date.now()) {
+  if (!d || d.hf_rx_meta?.active || effectiveState(d.weather.health?.model, now) !== "fresh") return null;
+  const change = d.weather.current.baro_trend_3h;
+  if (change == null || !Number.isFinite(change) || change > -3) return null;
+  return { change, rapid: change <= -6 };
+}
+
 export function feedRows(d: DashboardPayload) {
   const waves = d.marine?.available && d.marine.wave_health;
   return Object.entries({ ...d.weather.health, ...d.space_weather.health, ...(waves ? { waves } : {}) });
@@ -47,10 +55,14 @@ export function feedSummary(d: DashboardPayload | null, failed = false, now = Da
     ? "PARTIAL" : "LIVE";
 }
 
-export function alertStatus(d: DashboardPayload | null, now = Date.now()) {
+export function alertStatus(d: DashboardPayload | null, now = Date.now(), failed = false) {
   const packet = d?.hf_rx_meta?.active;
   const state = effectiveState(d?.weather.health?.alerts, now);
   const count = d?.weather.alerts.length ?? 0;
+  if (!packet && state === "fresh" && (failed ||
+      d?.weather.alerts.some(a => a.expires && Date.parse(a.expires) <= now))) {
+    return { clear: false, label: "RECHECK", text: "Current alert status unknown. Refresh to check." };
+  }
   const clear = !packet && state === "fresh" && count === 0;
   const label = packet ? "PACKET" : state === "unsupported" ? "REGIONAL" :
     state === "stale" ? "STALE" : state !== "fresh" ? "UNKNOWN" : count ? count + " ACTIVE" : "CLEAR";

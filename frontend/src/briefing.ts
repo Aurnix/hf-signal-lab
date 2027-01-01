@@ -3,6 +3,7 @@ import { effectiveState, packetLabel, simulatedPws } from "./feeds.ts";
 import { formatUtc } from "./inbox.ts";
 import { inspectRun, type WindowHours } from "./mission.ts";
 import { fmtBaro, fmtSpeed, fmtTemp } from "./units.ts";
+import { conditionAt, expiredAlert, hasPoint, orderedAlerts, surfaceState } from "./readingStatus.ts";
 
 type Point = Pick<Grid48Row, "time" | "temp_c" | "wind_kt" | "precip_prob" | "condition_abbr">
   & Partial<Pick<HourlyPoint, "pressure_hpa" | "gust_kt" | "weather_code">> & { offset_h: number };
@@ -13,7 +14,9 @@ export type Metric = keyof typeof metrics;
 export const fields = Object.keys(metrics) as Metric[];
 const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
 function valid(k: Metric | "gust_kt", n: unknown): n is number {
-  return finite(n) && (k !== "precip_prob" || (n >= 0 && n <= 100));
+  if (!finite(n)) return false;
+  if (k === "wind_kt" || k === "gust_kt") return n >= 0;
+  return k !== "precip_prob" || (n >= 0 && n <= 100);
 }
 
 export function reading(k: Metric, n: number, u: UnitSystem) {
@@ -33,7 +36,7 @@ function forecast(d: DashboardPayload, horizon: WindowHours) {
   const values: Point[] = d.hf_rx_meta?.active
     ? d.weather.grid_48h.map(row => ({ ...row, offset_h: Number(/^\+(\d+)h$/.exec(row.label)?.[1]) }))
     : d.weather.hourly;
-  return values.filter(row => Number.isInteger(row.offset_h) && row.offset_h > 0 && row.offset_h <= horizon)
+  return values.filter(row => Number.isInteger(row.offset_h) && row.offset_h > 0 && row.offset_h <= horizon && hasPoint(row))
     .sort((a,b) => a.offset_h - b.offset_h);
 }
 
@@ -59,6 +62,7 @@ function forecastSummary(rows: Point[], u: UnitSystem) {
   const temp = series(rows, "temp_c").sort((a,b) => a.n - b.n);
   const low = temp[0], high = temp.at(-1);
   const wind = peak(rows, "wind_kt"), gust = peak(rows, "gust_kt"), precip = peak(rows, "precip_prob");
+  const gustCount = rows.filter(p => valid("gust_kt", p.gust_kt)).length;
   const pressure = series(rows, "pressure_hpa");
   const first = pressure[0], last = pressure.at(-1);
   const storm = rows.find(p => [95,96,99].includes(p.weather_code ?? -1) || /^[-+]?TS/.test(p.condition_abbr));
@@ -70,7 +74,8 @@ function forecastSummary(rows: Point[], u: UnitSystem) {
       : high.n === low.n ? "Only " + fmtTemp(null, low.n, u) + " in the available readings."
       : "Low of " + fmtTemp(null, low.n, u) + " at " + low.at + ". High of " + fmtTemp(null, high.n, u) + " at " + high.at + ".",
     wind_kt: (wind ? "Strongest wind " + fmtSpeed(wind.n, u) + " at " + wind.at + "." : "No wind forecast.")
-      + (gust ? " Gusts peak at " + fmtSpeed(gust.n, u) + " at " + gust.at + "." : " No gust data."),
+      + (gust ? " Gusts peak at " + fmtSpeed(gust.n, u) + " at " + gust.at + "." : " No gust data.")
+      + (gust && gustCount < rows.length ? " Gust data at " + gustCount + " of " + rows.length + " points." : ""),
     precip_prob: !precip ? "No precipitation probabilities."
       : precip.n === 0 ? "All available precipitation probabilities are 0%."
       : "Highest precipitation chance " + reading("precip_prob", precip.n, u) + " at " + precip.at + ".",
@@ -83,14 +88,16 @@ function forecastSummary(rows: Point[], u: UnitSystem) {
 function alertSummary(d: DashboardPayload, now: number, failed: boolean) {
   const packet = !!d.hf_rx_meta?.active;
   const state = effectiveState(d.weather.health?.alerts, now);
-  const alerts = d.weather.alerts;
+  const alerts = orderedAlerts(d.weather.alerts,now);
   const label = packet ? "Packet alerts only. Current status unknown."
     : state === "unsupported" ? "No NWS coverage. Any advisories shown are model estimates."
     : failed || state !== "fresh" ? "Current alert status unknown. Check official alerts."
     : !alerts.length ? "No active NWS advisories at last check." : "NWS alerts at last check.";
-  return label + (alerts.length ? " " + alerts.slice(0,3).map(a =>
-    a.event + (a.expires && Date.parse(a.expires) <= now ? " (expired)" : "")).join(", ") +
-    (alerts.length > 3 ? " and " + (alerts.length - 3) + " more." : ".") : "");
+  const visible = alerts.filter(a => !expiredAlert(a,now));
+  const expired = alerts.length - visible.length;
+  const names = [...new Set(visible.map(a => a.event))];
+  return label + (names.length ? " " + names.join(", ") + "." : "")
+    + (expired ? " Expired entries omitted (" + expired + "). Refresh to recheck." : "");
 }
 
 export interface CachedPoints {
@@ -101,11 +108,11 @@ export interface CachedPoints {
 export function brief(d: DashboardPayload, units: UnitSystem, horizon: WindowHours, now = Date.now(), failed = false,
                       disk?: CachedPoints) {
   const w = d.weather, c = w.current, packet = d.hf_rx_meta?.active ? d.hf_rx_meta : null;
-  const status = effectiveState(w.health?.surface, now);
-  const forecastStatus = effectiveState(w.health?.forecast, now);
+  const status = failed ? "last known" : surfaceState(d,now);
+  const forecastStatus = failed ? "last known" : effectiveState(w.health?.forecast, now);
   const stamp = formatUtc(Date.parse(w.fetched_at ?? ""));
   const origin = packet ? packetLabel(packet) + " · WX2 " + packet.crc32_hex
-    : simulatedPws(d) ? "Simulated surface" : "Home · surface " + status;
+    : simulatedPws(d) ? "Simulated surface" : "Station · surface " + status;
   const sources = [...new Set(Object.values(c.sources).filter(Boolean).map(s => s.split(":")[0]))];
   const model = w.model?.replaceAll("_", " ") || "unspecified model";
   const source = origin + (failed && !packet ? " · Sync failed" : "") + " · " + stamp;
@@ -164,6 +171,42 @@ export function brief(d: DashboardPayload, units: UnitSystem, horizon: WindowHou
 
 export type Briefing = ReturnType<typeof brief>;
 
+// Build the editable text from the reviewed station facts only. No recipient,
+// assistant conversation, coordinates beyond the visible grid, or attached files.
+export function briefingDraft(b: Briefing, grid: string) {
+  const { facts, horizon, summary } = b;
+  const place = /^[A-R]{2}\d{2}(?:[A-X]{2}(?:\d{2})?)?$/i.test(grid) ? grid : "Grid unknown";
+  const subject = "Weather · " + place + " · " + horizon + "h";
+  const body = [
+    place + " · " + facts.source,
+    facts.surface,
+    facts.alerts,
+    "",
+    "Forecast · " + horizon + "h · " + facts.timezone,
+    facts.coverage,
+    summary.wind_kt,
+    summary.precip_prob,
+    summary.temp_c,
+    ...(summary.storm ? [summary.thunder] : []),
+  ].join("\n");
+  return { subject, body };
+}
+
+// Keep identity checks local to the preview. Only draft.subject and draft.body go to Mail.
+export function draftReview(report: Briefing, location: DashboardPayload["location"], from: string) {
+  const { id, name, grid, lat, lon } = location;
+  return { from, name, locationKey: JSON.stringify([id, name, grid, lat, lon]), draft: briefingDraft(report, grid) };
+}
+export type DraftReview = ReturnType<typeof draftReview>;
+
+export function reviewIssue(review: DraftReview, latest: DraftReview | null) {
+  if (!review.from || (latest && review.from !== latest.from)) return "profile";
+  if (!latest) return "unavailable";
+  if (review.locationKey !== latest.locationKey) return "location";
+  if (review.draft.subject !== latest.draft.subject || review.draft.body !== latest.draft.body) return "weather";
+  return null;
+}
+
 // Keep model input small and explicit. Never include config, keys, location coordinates,
 // raw packets, alert descriptions, or unrelated messages from the inbox.
 export function snapshot(b: Briefing) {
@@ -172,6 +215,8 @@ export function snapshot(b: Briefing) {
       const n = p[k];
       return valid(k,n) ? [reading(k,n,b.units)] : [];
     });
+    if (valid("gust_kt",p.gust_kt)) values.push("gusts " + fmtSpeed(p.gust_kt,b.units));
+    if (conditionAt(p)) values.push(conditionAt(p));
     return "+" + p.offset_h + "h " + values.join(" ");
   });
   return JSON.stringify({ ...b.facts, leads });
@@ -190,7 +235,12 @@ export function answerLocally(question: string, b: Briefing) {
     const p = b.rows.find(r => r.offset_h === h);
     if (!p) return "No direct reading at +" + h + "h in this window. " + f.coverage;
     const values = fields.flatMap(k => valid(k,p[k]) ? [metrics[k] + " " + reading(k,p[k],b.units)] : []);
-    return at(p) + " " + f.timezone + " · " + (values.join(", ") || "No values available.");
+    if (valid("gust_kt",p.gust_kt)) values.push("Gusts " + fmtSpeed(p.gust_kt,b.units));
+    else if (/gust/.test(q)) values.push("Gusts unknown");
+    if (conditionAt(p)) values.push(conditionAt(p));
+    else if (/storm|condition|thunder/.test(q)) values.push("Sky condition unknown");
+    return at(p) + " " + f.timezone + " · " + (values.join(", ") || "No values available.") +
+      ". " + (b.caution ? f.source + ". " : "") + f.coverage;
   }
   const answers = [];
   if (/warning|alert|advis|storm|lightning|thunder/.test(q)) answers.push(f.alerts, s.thunder);

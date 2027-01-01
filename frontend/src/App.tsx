@@ -1,4 +1,5 @@
 import { normalizeUnits } from "./units";
+import { useStationShortcuts } from "./shortcuts";
 import type { CommsTool } from "./tools";
 import { createInbox, formatUtc, packetTime } from "./inbox";
 import { InboxContext } from "./inboxContext";
@@ -15,6 +16,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { WeatherIntelligence } from "./components/WeatherIntelligence";
 import { HeaderBar } from "./components/HeaderBar";
+import { StationOverview } from "./components/StationOverview";
 import {
   LocationModal,
   PayloadModal,
@@ -24,7 +26,6 @@ import {
 } from "./components/Modals";
 import { OfflineFieldModal } from "./components/OfflineFieldModal";
 import { WaterfallStrip } from "./components/WaterfallStrip";
-import { WeatherView } from "./components/WeatherView";
 import type { StagedRequest } from "./dispatch";
 import type {
   AppConfig,
@@ -40,6 +41,8 @@ import type {
   UnitSystem,
 } from "./types";
 
+// Overview can start without loading the map renderer or the full instrument panels.
+const WeatherView = React.lazy(() => import("./components/WeatherView").then(m => ({ default: m.WeatherView })));
 const CommsView = React.lazy(() => import("./components/CommsView").then(m => ({ default: m.CommsView })));
 const SpaceWeatherView = React.lazy(() => import("./components/SpaceWeatherView").then(m => ({ default: m.SpaceWeatherView })));
 const WxDispatchView = React.lazy(() => import("./components/WxDispatchView").then(m => ({ default: m.WxDispatchView })));
@@ -81,6 +84,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export default function App() {
   const desk = useWeatherLayout();
+  const shortcuts = useStationShortcuts();
   const field = useFieldDisplay();
   const inField = field.display !== "desk";
   const [guideRun, setGuideRun] = useState(0);
@@ -595,7 +599,7 @@ export default function App() {
         return;
       }
 
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!shortcuts || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
 
       const k = e.key.toLowerCase();
@@ -672,6 +676,7 @@ export default function App() {
     activeTheme,
     mode,
     desk.setFocus,
+    shortcuts,
     inField,
     pushToast,
     anyModalOpen,
@@ -735,8 +740,10 @@ export default function App() {
     <FieldContext.Provider value={inField}>
     <RedFilter />
     <div className={inField ? "app-shell field field-" + field.display : "app-shell"}
-      data-workspace={mode}>
-      {briefing && <WeatherIntelligence dashboard={dashboard} units={config.units} syncFailed={syncFailed} onClose={() => setBriefing(false)} />}
+      data-workspace={mode} data-overview={mode === "weather" && desk.overview}>
+      {briefing && <WeatherIntelligence dashboard={dashboard} units={config.units} syncFailed={syncFailed}
+        onClose={() => setBriefing(false)} profile={network.profile}
+        onDraft={draft => { setBriefing(false); stageMail({kind:"mail", ...draft}); }} />}
       <HeaderBar
         network={network}
         findTools={findTools}
@@ -747,6 +754,8 @@ export default function App() {
         }}
         onCommsTool={tool => { setMode("comms"); setCommsTool(tool); }}
         onBriefing={() => setBriefing(true)}
+        onOverview={() => { setMode("weather"); desk.startOverview(); }}
+        onWeatherDesk={() => { setMode("weather"); if (desk.overview) desk.setEasy(desk.easy); }}
         field={field}
         onGuide={() => setGuideRun(n => n + 1)}
         mode={mode}
@@ -924,14 +933,21 @@ export default function App() {
 
       <FirstRun run={guideRun} home={activeLocation.grid} viewed={viewing.grid} summary={summary}
         packet={!!activeHfRxId} onLocations={() => setShowLocations(true)}
+        onOverview={() => { setMode("weather"); desk.startOverview(); }}
         onEasy={() => { setMode("weather"); desk.startEasy(); }}
         onDispatch={() => setMode("dispatch")} onOffline={() => setShowOffline(true)} />
       <WorkspaceProvider>
       <div className="workspace">
         <React.Suspense fallback={<div className="sky-loading" role="status">Opening {mode}…</div>}>
-        {mode === "weather" && (
+        {mode === "weather" && desk.overview && (
+          <StationOverview desk={desk} dashboard={dashboard} location={viewing} homeId={activeLocation.id} units={config.units} now={clock}
+            failed={syncFailed} loading={loading} onRefresh={refresh} onBriefing={() => setBriefing(true)}
+            onLocations={() => setShowLocations(true)} onOffline={() => setShowOffline(true)} />
+        )}
+        {mode === "weather" && !desk.overview && (
           <WeatherView
             desk={desk}
+            syncFailed={syncFailed}
             config={config}
             activeLocation={viewing}
             activeStation={activeStation}
@@ -1000,7 +1016,7 @@ export default function App() {
 
       </WorkspaceProvider>
 
-      {!inField && mode !== "mail" && mode !== "channels" && !(mode === "weather" && (desk.focus || desk.easy)) && desk.prefs.dock !== "hidden" && (
+      {!inField && mode !== "mail" && mode !== "channels" && !(mode === "weather" && (desk.focus || desk.easy || desk.overview)) && desk.prefs.dock !== "hidden" && (
         <WaterfallStrip station={activeStation} theme={activeTheme} bwHz={rfChips.bwHz}
           compact={desk.prefs.dock === "compact"}
           setCompact={value => desk.update({ dock: value ? "compact" : "expanded" })} />

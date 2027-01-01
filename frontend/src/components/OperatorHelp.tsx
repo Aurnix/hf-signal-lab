@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleHelp, X } from "lucide-react";
+import { ShortcutSetting, useStationShortcuts } from "../shortcuts";
 import type { AppMode } from "../types";
 import "./operatorHelp.css";
 import { helpFor, manual, matchingTopics } from "../manual";
@@ -113,6 +114,7 @@ function sourceHint({ summary, packet, testStation }: Props) {
 }
 
 export function OperatorHelp(props: Props) {
+  const enabled = useStationShortcuts();
   const { mode, summary, home, viewed, packet, onLocations, onPws, onOffline } = props;
   const guide = packet && mode === "weather" ? guides.packet
     : packet && mode === "space" ? guides.packetSpace
@@ -161,7 +163,7 @@ export function OperatorHelp(props: Props) {
         return;
       }
       pointed = null;
-      if (e.key !== "?" || e.repeat || e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (!enabled || e.key !== "?" || e.repeat || e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input, select, textarea, [role=textbox]"))) return;
       if (document.querySelector("dialog[open], .modal-backdrop")) return;
       e.preventDefault();
@@ -176,7 +178,7 @@ export function OperatorHelp(props: Props) {
       window.removeEventListener("pointermove", point);
       window.removeEventListener("keydown", shortcut, true);
     };
-  }, []);
+  }, [enabled]);
 
   const shortcuts = [
     ["K", "Find tools, mail and Fireball"],
@@ -194,7 +196,7 @@ export function OperatorHelp(props: Props) {
   ];
 
   return <>
-    <button type="button" className="chrome-btn help-launch" aria-haspopup="dialog" aria-keyshortcuts="?"
+    <button type="button" className="chrome-btn help-launch" aria-haspopup="dialog" aria-keyshortcuts={enabled ? "?" : undefined}
       aria-label="Help and keyboard shortcuts" title="Help (?) · Point at a control and press F1" onClick={() => open()}>
       <CircleHelp size={14} aria-hidden="true" /><span>Help</span>
     </button>
@@ -244,7 +246,9 @@ export function OperatorHelp(props: Props) {
         </ol>
         <details>
           <summary>Keyboard shortcuts</summary>
+          <ShortcutSetting/>
           <p>Close help before using a shortcut. When typing, shortcuts leave your text alone.</p>
+          <p>On a forecast chart, use the arrow keys to choose an hour and Space to pin it. Esc releases the pin.</p>
           <dl>{shortcuts.map(([key, text]) =>
             <div key={key}><dt><kbd>{key}</kbd></dt><dd>{text}</dd></div>
           )}</dl>

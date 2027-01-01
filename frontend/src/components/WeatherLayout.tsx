@@ -1,4 +1,5 @@
 import { FieldContext } from "./FieldMode";
+import { useStationShortcuts } from "../shortcuts";
 import React, { useEffect, useRef, useState } from "react";
 import { Maximize2, Minimize2, PanelLeft, PanelRight, RotateCcw } from "lucide-react";
 import { clamp, geometry, presets, restoreLayout, standard, weatherLayout, type Dock, type Layout } from "../layout";
@@ -6,8 +7,10 @@ import "./easyWeather.css";
 
 const key = "hf-signal-lab.weather-layout.v1";
 const easyKey = "hf-signal-lab.weather-easy.v1";
+const overviewKey = "hf-signal-lab.weather-overview.v1";
 
 export function useWeatherLayout() {
+  const shortcuts = useStationShortcuts();
   const [prefs, setPrefs] = useState<Layout>(() => {
     try { return restoreLayout(localStorage.getItem(key), localStorage.getItem("hf_waterfall_compact")); }
     catch { return standard; }
@@ -15,6 +18,12 @@ export function useWeatherLayout() {
   const [easy, setEasy] = useState(() => {
     try { return localStorage.getItem(easyKey) === "1"; } catch { return false; }
   });
+  const [preferOverview, setPreferOverview] = useState(() => {
+    try { return localStorage.getItem(overviewKey) === "1"; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(overviewKey, preferOverview ? "1" : "0"); } catch { /* session only */ }
+  }, [preferOverview]);
   useEffect(() => {
     try { localStorage.setItem(easyKey, easy ? "1" : "0"); } catch { /* session only */ }
   }, [easy]);
@@ -46,10 +55,32 @@ export function useWeatherLayout() {
     if (!easy) update({ [side]: value });
     else if (side !== "left") setEasySizes(p => ({ ...p, [side]: value }));
   };
-  return { startEasy: () => { setEasy(true); setEasyFocus(false); }, prefs, update, resize, split: layout.split, easy, setEasy, focus, setFocus, ...geometry(layout, width, focus) };
+  // Map focus is temporary. Restoring panels returns to the same view, even from Overview.
+  const startOverview = () => { setFocus(false); setPreferOverview(true); };
+  const chooseLayout = (simple: boolean) => {
+    if (preferOverview) { setFullFocus(false); setEasyFocus(false); }
+    setPreferOverview(false);
+    setEasy(simple);
+  };
+  return { startEasy: () => { chooseLayout(true); setEasyFocus(false); }, shortcuts, prefs, update, resize, split: layout.split,
+    overview: preferOverview && !focus, startOverview, easy, setEasy: chooseLayout, focus, setFocus, ...geometry(layout, width, focus) };
 }
 
 export type Desk = ReturnType<typeof useWeatherLayout>;
+
+export function WeatherModes({ desk }: { desk: Desk }) {
+  return <div className="desk-modes" role="group" aria-label="Weather controls">
+    <button type="button" className="chrome-btn" aria-pressed={desk.overview}
+      title="See current readings, forecast highlights and the age of each source"
+      onClick={desk.startOverview}>Overview</button>
+    <button type="button" className="chrome-btn" aria-pressed={desk.easy && !desk.overview}
+      title="Focus on conditions, forecasts and alerts. Your full layout stays saved."
+      onClick={() => desk.setEasy(true)}>Easy mode</button>
+    <button type="button" className="chrome-btn" aria-pressed={!desk.easy && !desk.overview}
+      title="Use your saved panels and waterfall"
+      onClick={() => desk.setEasy(false)}>Full controls</button>
+  </div>;
+}
 
 type DividerProps = { desk: Desk; side: "left" | "right" | "split" };
 export function Divider({ desk, side }: DividerProps) {
@@ -104,14 +135,7 @@ export function WeatherLayout({ desk, children, easyActions }: {
   const reset = () => { update(standard); setFocus(false); };
   return <>
     <div className="desk-controls" role="group" aria-label="Weather layout">
-      <div className="desk-modes" role="group" aria-label="Weather controls">
-        <button type="button" className="chrome-btn" aria-pressed={desk.easy}
-          title="Focus on conditions, forecasts and alerts. Your full layout stays saved."
-          onClick={() => desk.setEasy(true)}>Easy mode</button>
-        <button type="button" className="chrome-btn" aria-pressed={!desk.easy}
-          title="Use your saved panels and waterfall"
-          onClick={() => desk.setEasy(false)}>Full controls</button>
-      </div>
+      <WeatherModes desk={desk} />
       <span className="desk-rule" />
       {desk.easy ? easyActions : <>
       <button type="button" className="chrome-btn" title="Show locations, stations and packets"
@@ -139,10 +163,10 @@ export function WeatherLayout({ desk, children, easyActions }: {
         <RotateCcw size={12} />
       </button>
       </>}
-      <button type="button" aria-pressed={focus} className="chrome-btn desk-focus" aria-keyshortcuts="M"
+      <button type="button" aria-pressed={focus} className="chrome-btn desk-focus" aria-keyshortcuts={desk.shortcuts ? "M" : undefined}
         onClick={() => setFocus(!focus)}>
         {focus ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-        {focus ? "Restore panels" : "Focus map"} · M
+        {focus ? "Restore panels" : "Focus map"}{desk.shortcuts && " · M"}
       </button>
     </div>
     <div className="grid-3col weather-desk" data-focus={focus} data-left={directory} data-right={conditions}

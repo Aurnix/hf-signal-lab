@@ -108,3 +108,11 @@ td,
   outline: 1.5px solid var(--accent);
   outline-offset: 1px;
 }
+
+:is(.sd-guide, .operator-help, .sky-settings > section) label.sky-shortcut-setting {
+  display:flex; align-items:center; gap:10px; justify-content:start; padding:9px 6px;
+  font:14px/1.35 "Segoe UI",system-ui,sans-serif; color:var(--text-value); cursor:pointer;
+}
+label.sky-shortcut-setting small { display:block; color:var(--text-soft); font-size:13px; }
+label.sky-shortcut-setting input { width:18px; height:18px; flex:none; accent-color:var(--accent); }
+label.sky-shortcut-setting:focus-within { outline:2px solid var(--accent); outline-offset:1px; }

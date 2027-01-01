@@ -1,6 +1,7 @@
 import { UnitPicker } from "./UnitPicker";
 import type { Counts } from "../network/useNetwork";
 import { ToolFinder } from "./ToolFinder";
+import { ShortcutSetting, useStationShortcuts } from "../shortcuts";
 import { networkPages, type NetworkPage, type CommsTool } from "../tools";
 import { RadioSnapshot } from "./RadioSnapshot";
 import { fmtTemp, fmtSpeed, fmtBaro } from "../units";
@@ -8,7 +9,7 @@ import { FeedStatus } from "./FeedStatus";
 import { OperatorHelp } from "./OperatorHelp";
 import { FieldPicker, type useFieldDisplay } from "./FieldMode";
 import { stationView } from "../station";
-import { feedSummary, simulatedPws } from "../feeds";
+import { feedSummary, modelPressureDrop, simulatedPws } from "../feeds";
 import React, { useEffect, useState } from "react";
 import {
   HardDrive,
@@ -35,6 +36,8 @@ export interface Props {
   network: {profile:string; counts:Counts};
   field: ReturnType<typeof useFieldDisplay>;
   onBriefing: () => void;
+  onOverview: () => void;
+  onWeatherDesk: () => void;
   findTools: React.RefObject<HTMLButtonElement>;
   onCommsTool: (tool: CommsTool) => void;
   onNetworkTool: (page: NetworkPage) => void;
@@ -79,7 +82,7 @@ function formatModelLabel(model: string): string {
 }
 
 export const HeaderBar: React.FC<Props> = ({
-  field, onGuide, onBriefing, findTools, onCommsTool, onNetworkTool, onCompose, network,
+  field, onGuide, onBriefing, onOverview, onWeatherDesk, findTools, onCommsTool, onNetworkTool, onCompose, network,
   mode,
   setMode,
   config,
@@ -105,6 +108,7 @@ export const HeaderBar: React.FC<Props> = ({
   onExitHfRx,
 }) => {
   const [now, setNow] = useState(() => new Date());
+  const shortcuts = useStationShortcuts();
   const [editingCall, setEditingCall] = useState(false);
   const [callDraft, setCallDraft] = useState(config.callsign);
 
@@ -152,9 +156,7 @@ export const HeaderBar: React.FC<Props> = ({
   const view = stationView(homeLocation, activeLocation, hfRxMeta);
   const viewDetails = `${activeLocation.name} · ${activeLocation.grid} · ${fmtCoords(activeLocation.lat, activeLocation.lon)}`;
   const offlineReadyPct = dashboard?.offline_readiness?.ready_score_pct ?? 0;
-  const baroTrend3h = dashboard?.weather?.current?.baro_trend_3h ?? 0;
-  const baroDropActive = baroTrend3h <= -3.0;
-  const baroDropSevere = baroTrend3h <= -6.0;
+  const pressureDrop = failed ? null : modelPressureDrop(dashboard, now.getTime());
 
   // IARU-calibrated S-meter: S9 = -73 dBm, 6 dB per S-unit below S9
   const baseS =
@@ -204,7 +206,7 @@ export const HeaderBar: React.FC<Props> = ({
             const n = id === "mail" || id === "channels" ? network.counts[id] : 0;
             return <button key={id}
             aria-pressed={mode === id} className={"mode-tab" + (mode === id ? " active" : "")}
-            onClick={() => setMode(id)} title={title + " (" + (index + 1) + ")" + (n ? " · " + n + " unread at " + network.profile : "")}>
+            onClick={() => setMode(id)} title={title + (shortcuts ? " (" + (index + 1) + ")" : "") + (n ? " · " + n + " unread at " + network.profile : "")}>
             <Icon size={16} />{label}
             {n > 0 && <span className="sky-unread" aria-label={n+" unread"}>{n > 99 ? "99+" : n}</span>}
           </button>;})}
@@ -220,6 +222,10 @@ export const HeaderBar: React.FC<Props> = ({
               return onNetworkTool(networkPages[tool]);
             case "mail": case "winlink-reader": case "fireball": return onCommsTool(tool);
             case "briefing": return onBriefing();
+            case "overview": return onOverview();
+            case "weather": return onWeatherDesk();
+            case "pws": return onOpenPws();
+            case "guide": return onGuide();
             case "settings": return settings.current?.showModal();
             case "offline": return onOpenOffline?.();
             case "locations": return onOpenLocations();
@@ -346,25 +352,23 @@ export const HeaderBar: React.FC<Props> = ({
                 {activeLocation.icao ? ` · ${activeLocation.icao}` : ""}
               </span>
             </button>
-            {baroDropActive && (
+            {pressureDrop && (
               <span
-                className={`pill storm-alarm-pill ${baroDropSevere ? "severe" : "watch"}`}
-                role="alert"
-                title={`Rapid barometric pressure fall: ${fmtBaro(baroTrend3h, null, config.units)} over 3 hours (${
-                  baroDropSevere ? `Storm threshold ≤ ${fmtBaro(-6, null, config.units)}/3h` : `Gale watch threshold ≤ ${fmtBaro(-3, null, config.units)}/3h`
-                })`}
+                className={`pill storm-alarm-pill ${pressureDrop.rapid ? "severe" : "watch"}`}
+                role="status"
+                title="Model sea-level pressure change over three hours. Check the alerts panel for official advisories."
               >
-                ⚠ BARO DROP {fmtBaro(baroTrend3h, null, config.units)}/3h ·{" "}
-                {baroDropSevere ? "SEVERE" : "GALE WATCH"}
+                MODEL PRESSURE {fmtBaro(pressureDrop.change, null, config.units)}/3h
               </span>
             )}
       </div>
-      {current && <div className="sky-conditions" title={summary + " · " + viewDetails}>
-        <Thermometer size={14}/>{fmtTemp(current.temp_f,current.temp_c,config.units)}
-        <Wind size={14}/>{current.wind_dir_card} {fmtSpeed(current.wind_kt, config.units)}
+      {current && (current.temp_c != null || current.temp_f != null || current.wind_kt != null) && <div className="sky-conditions" title={summary + " · " + viewDetails}>
+        {(current.temp_c != null || current.temp_f != null) && <><Thermometer size={14}/>{fmtTemp(current.temp_f,current.temp_c,config.units)}</>}
+        {current.wind_kt != null && <><Wind size={14}/>{current.wind_kt ? current.wind_dir_card : ""} {fmtSpeed(current.wind_kt, config.units)}</>}
       </div>}
       <div className="sky-side">
-          <FeedStatus data={dashboard} now={now.getTime()} failed={failed} loading={loading} retry={onRefresh} />
+          <FeedStatus data={dashboard} now={now.getTime()} failed={failed} loading={loading} retry={onRefresh}
+            prefix={mode === "mail" || mode === "channels" ? "Weather · " : ""} />
 
         <button className="chrome-btn sky-sync" onClick={onRefresh} disabled={loading}
             title={hfRxMeta ? "Manage packet (O)" : "Refresh feeds (R)"} aria-label={hfRxMeta ? "Manage packet" : "Refresh feeds"}>
@@ -413,6 +417,7 @@ export const HeaderBar: React.FC<Props> = ({
       </section>
       <section>
         <strong>Display</strong>
+        <ShortcutSetting/>
         <UnitPicker value={config.units} save={onSelectUnits} />
         {field.display === "desk" ? <>
           <label>Theme <select className="chrome-select" value={activeTheme.id} onChange={e => onSelectTheme(e.target.value)}>

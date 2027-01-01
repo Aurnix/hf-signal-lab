@@ -2,6 +2,7 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, ChevronRight, FlaskConical, Hash, Mail, Search, X } from "lucide-react";
 import "./base.css";
+import { ShortcutSetting, useStationShortcuts } from "./shortcuts";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { InboxContext } from "./inboxContext";
 import { WorkspaceProvider } from "./workspace";
@@ -53,7 +54,8 @@ function Guide({config,close,open,ready,focusSearch}:{
         <p>Queue mail or DMs by callsign. Two local profiles can exchange directly or through the simulated modem. For separate computers, carry an exchange file or choose a trusted IP node.</p>
         <p>Local profiles can issue receipts. Check each message’s last hop. Radio and file traffic are readable, and a relay can read forwarded mail.</p>
       </>}
-      <p>Press 5 for Mail, 6 for Channels or K for tools.</p>
+      <ShortcutSetting/>
+      <p>With shortcuts on, press 5 for Mail, 6 for Channels or K for tools.</p>
     </section>}
     {ready && <nav aria-label="Matching network tools">{matches.map(([key,title])=>
       <button key={key} onClick={()=>open(networkPages[key as keyof typeof networkPages])}>{title}<ChevronRight size={15}/></button>)}
@@ -63,6 +65,7 @@ function Guide({config,close,open,ready,focusSearch}:{
 }
 
 function StationDesk({config}:{config:Desk}) {
+  const shortcuts = useStationShortcuts();
   const network=useNetwork(config.callsign,true);
   const [mode,changeView]=useState<View>(config.practice?"channels":"mail");
   const [guide,showGuide]=useState<"search"|"guide"|null>(null);
@@ -82,6 +85,7 @@ function StationDesk({config}:{config:Desk}) {
         document.querySelector("dialog[open]") ||
         (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input,textarea,select")))) return;
       const value=event.key.toLowerCase();
+      if (!shortcuts && value !== "f1") return;
       if (value==="5" || value==="6") changeView(value==="5"?"mail":"channels");
       else if (value==="k" || value==="f1" || value==="?") showGuide(value==="k"?"search":"guide");
       else return;
@@ -89,7 +93,7 @@ function StationDesk({config}:{config:Desk}) {
     };
     window.addEventListener("keydown",key);
     return ()=>window.removeEventListener("keydown",key);
-  },[]);
+  },[shortcuts]);
   function open(page:NetworkPage) {
     showGuide(null);
     network.setDialog(page);
@@ -105,8 +109,8 @@ function StationDesk({config}:{config:Desk}) {
               {!!network.counts[view] && <b aria-label={network.counts[view]+" unread"}>{network.counts[view]}</b>}
             </button>)}
         </nav>
-        <button className="sd-search" title="Station tools · K" aria-label="Station tools" onClick={()=>showGuide("search")}>
-          <Search size={16}/><span>Station tools</span><kbd>K</kbd>
+        <button className="sd-search" title={shortcuts ? "Station tools · K" : "Station tools"} aria-label="Station tools" onClick={()=>showGuide("search")}>
+          <Search size={16}/><span>Station tools</span>{shortcuts && <kbd>K</kbd>}
         </button>
       </header>
       {config.practice && <aside className="sd-practice">

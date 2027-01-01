@@ -10,6 +10,7 @@ interface Props {
   summary: string;
   packet: boolean;
   onLocations: () => void;
+  onOverview: () => void;
   onEasy: () => void;
   onDispatch: () => void;
   onOffline: () => void;
@@ -63,6 +64,7 @@ export function FirstRun(props: Props) {
       <Compass size={16} aria-hidden="true" />
       <b>New here?</b>
       <span>Read your first weather report and practice fitting a request into one minute.</span>
+      <button className="chrome-btn" type="button" onClick={() => { dismiss(); props.onOverview(); }}>Try overview</button>
       <button className="chrome-btn" type="button" aria-haspopup="dialog" onClick={start}>
         Quick start <ArrowRight size={14} aria-hidden="true" />
       </button>

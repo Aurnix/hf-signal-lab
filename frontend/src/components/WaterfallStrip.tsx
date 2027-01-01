@@ -703,7 +703,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
               className="wf-sparkline"
               width={156}
               height={18}
-              aria-label="Live HF activity sparkline"
+              aria-label="Simulated HF activity sparkline"
             />
             {notchOffsetHz != null ? (
               <button
@@ -728,7 +728,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
               BW {(bwHz / 1000).toFixed(1)} kHz
             </span>
             <span
-              className="wf-sim-tag wf-hide-narrow"
+              className="wf-sim-tag"
               title="Simulated spectrum · independent of radio snapshots"
             >
               SIM RF

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { answerLocally, brief, series, snapshot } from "../src/briefing.ts";
+import { answerLocally, brief, briefingDraft, draftReview, reviewIssue, series, snapshot } from "../src/briefing.ts";
 
 const now = Date.parse("2026-12-31T07:00:00Z");
 const fresh = { state: "fresh", expires_at: "2026-12-31T07:05:00Z" };
@@ -38,6 +38,30 @@ test("briefings honor zero, selected units, horizon, storm timing and the statio
   assert.match(answerLocally("Space weather?", b), /Kp 0/);
   assert.match(answerLocally("What does the forecast say?", b), /thunderstorm/);
   assert.match(brief(dashboard(), "imperial", 24, now).summary.wind_kt, /60 kt/);
+});
+
+test("review drafts only the displayed grid and weather, with no address or attachments", () => {
+  const d = dashboard();
+  d.location.lat = 40.79001;
+  const b = brief(d,"metric",6,now);
+  const draft = briefingDraft(b,"FN10bt");
+  assert.deepEqual(Object.keys(draft),["subject","body"]);
+  assert.equal(draft.subject,"Weather · FN10bt · 6h");
+  for (const text of ["FN10bt","2026-12-31 06:59Z","Europe/Paris","80%","0.0°C","37 km/h","2/6"]) {
+    assert.ok(draft.body.includes(text),text);
+  }
+  assert.doesNotMatch(draft.body,/40\.79001|Private station name|solar flux|on disk/);
+  assert.doesNotMatch(briefingDraft(b,"arbitrary\nsubject").subject,/arbitrary|\n/);
+});
+
+test("briefing text retains failed sync and simulated report warnings", () => {
+  const d = dashboard();
+  assert.match(briefingDraft(brief(d,"imperial",24,now,true),"CM96bo").body,/Sync failed/);
+  d.hf_rx_meta = {active:true,origin:"simulation",crc32_hex:"00000001"};
+  const text = briefingDraft(brief(d,"imperial",24,now),"CM96bo").body;
+  assert.match(text,/SIMULATED/);
+  assert.match(text,/Current status unknown/);
+  assert.match(text,/Gaps can hide changes/);
 });
 
 test("saved WX2 uses only transmitted forecast points, with a separate cache inventory", () => {
@@ -116,4 +140,70 @@ test("a new disk read replaces out-of-date lead coverage after map playback", ()
   assert.match(b.facts.cache,/Frames on disk/);
   assert.doesNotMatch(b.facts.cache,/Missing frames/);
   assert.deepEqual(d.offline_readiness.gfs_runs[0].cached_fhrs,[0]);
+});
+
+test("a time-only hour is a gap, a gust and condition answer is usable even when other fields are missing", () => {
+  const d = dashboard();
+  d.weather.hourly = [{ offset_h:1, time:"2027-01-01T08:00", weather_code:-1, condition_abbr:"UNK" },
+    {offset_h:6, wind_kt:15, gust_kt:60, weather_code:95}];
+  const b = brief(d, "imperial", 6, now);
+  assert.match(b.facts.coverage,/1\/6 hourly points/);
+  const answer = answerLocally("Thunderstorms and gusts at +6h?", b);
+  assert.match(answer,/Gusts 60 kt/);
+  assert.match(answer,/Thunderstorm/);
+  assert.match(snapshot(b),/60 kt Thunderstorm/);
+  assert.match(answerLocally("+1h", b),/No direct reading/);
+});
+
+test("later unexpired alerts precede expired entries and are retained in the draft", () => {
+  const d = dashboard();
+  const old = {event:"Ended",severity:"Minor",expires:new Date(now-200).toISOString()};
+  d.weather.alerts = [old,old,old,{event:"New advisory",severity:"Minor"},{event:"Urgent",severity:"Extreme"}];
+  const b = brief(d,"metric",6,now);
+  assert.match(b.facts.alerts,/Urgent, New advisory/);
+  assert.doesNotMatch(b.facts.alerts,/Ended/);
+  assert.match(briefingDraft(b,"CM96bo").body,/Urgent/);
+  assert.equal(d.weather.alerts[0],old);
+});
+
+test("a review stays frozen when an advisory arrives or the last check expires", () => {
+  const d = dashboard();
+  const location = { ...d.location, id:"a", grid:"FN10bt", lat:40.79, lon:-77.9 };
+  const prepare = (time = now) => draftReview(brief(d,"imperial",24,time), location, "FIELD1");
+  const old = prepare();
+  assert.equal(reviewIssue(old,prepare()),null);
+  assert.equal(reviewIssue(old,prepare(now+301000)),"weather");
+  d.weather.alerts = [{event:"New warning",severity:"Extreme"}];
+  const latest = prepare();
+  assert.equal(reviewIssue(old,latest),"weather");
+  assert.match(old.draft.body,/No active NWS/);
+  assert.match(latest.draft.body,/New warning/);
+  assert.equal(reviewIssue(latest,prepare()),null);
+  assert.equal(reviewIssue(latest,{...latest,draft:{...latest.draft,subject:"Updated"}}),"weather");
+  assert.deepEqual(Object.keys(latest.draft),["subject","body"]);
+  assert.doesNotMatch(JSON.stringify(latest.draft),/FIELD1|Private station|40\.79/);
+});
+
+test("a different location in the same grid needs review and profile changes block handoff", () => {
+  const report = brief(dashboard(),"metric",12,now);
+  const location = {id:"a",name:"Ridge",grid:"FN10bt",lat:40.79,lon:-77.90};
+  const review = draftReview(report,location,"FIELD1");
+  const moved = draftReview(report,{...location,lat:40.791},"FIELD1");
+  assert.deepEqual(review.draft,moved.draft);
+  assert.equal(reviewIssue(review,moved),"location");
+  assert.equal(reviewIssue(review,draftReview(report,{...location,id:"b"},"FIELD1")),"location");
+  assert.equal(reviewIssue(review,null),"unavailable");
+  assert.equal(reviewIssue(review,{...moved,from:"FIELD2"}),"profile");
+  assert.equal(reviewIssue(review,{...review,from:""}),"profile");
+  assert.equal(reviewIssue({...review,from:""},review),"profile");
+});
+
+test("sparse gust coverage stays explicit beside the stronger sustained wind", () => {
+  const d = dashboard();
+  d.weather.hourly = [{offset_h:1,wind_kt:0,gust_kt:0},{offset_h:7,wind_kt:55,gust_kt:null}];
+  const b = brief(d,"imperial",24,now);
+  const text = briefingDraft(b,"FN10bt").body;
+  assert.match(text,/Strongest wind 55 kt at \+7h/);
+  assert.match(text,/0 kt at \+1h\. Gust data at 1 of 2 points/);
+  assert.match(answerLocally("Gusts at +7h?",b),/Gusts unknown/);
 });

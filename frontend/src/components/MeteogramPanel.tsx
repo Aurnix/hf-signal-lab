@@ -1473,6 +1473,44 @@ export const MeteogramPanel: React.FC<Props> = ({
   const pinX = validPinnedIdx != null ? activeXs[validPinnedIdx] : null;
   const pinPct = pinX != null && Number.isFinite(pinX) ? (pinX / W) * 100 : 50;
 
+  // Keep chart navigation local. The map's capture handler already leaves sliders alone.
+  const chartIndex = validHoverIdx ?? validPinnedIdx ?? 0;
+  const wave = isMarineTab ? marinePoints[chartIndex] : undefined;
+  const hour = !isMarineTab ? slice[chartIndex] : undefined;
+  const timeAtCursor = activeInstants[chartIndex];
+  const reading = [
+    Number.isFinite(timeAtCursor) ? utc(timeAtCursor) : "+" + (hour?.offset_h ?? wave?.offset_h ?? chartIndex) + "h",
+    wave ? "Waves " + (wave.waveDisp == null ? "unknown" : wave.waveDisp.toFixed(1) + " " + marineHeightUnit) : "",
+    wave?.periodS != null ? "Period " + wave.periodS + " s" : "",
+    hour ? fmtTemp(hour.temp_f,hour.temp_c,units) : "",
+    hour ? "Wind " + fmtSpeed(hour.wind_kt,units) : "",
+    hour?.precip_prob != null ? "Precipitation " + hour.precip_prob + "%" : "",
+    hour?.pressure_hpa != null ? fmtBaroVal(hour.pressure_hpa,units) : "",
+    validPinnedIdx === chartIndex ? "Pinned" : "",
+  ].filter(Boolean).join(", ");
+  const chartKeys: React.SVGProps<SVGSVGElement> = {
+    tabIndex: activeLen ? 0 : -1, role: activeLen ? "slider" : "img",
+    "aria-label": (isMarineTab ? "Marine" : "Forecast") + " chart" + (activeLen ? " · Arrows inspect, Space pins" : " · unavailable"),
+    "aria-valuemin": activeLen ? 0 : undefined,
+    "aria-valuemax": activeLen ? activeLen - 1 : undefined,
+    "aria-valuenow": activeLen ? chartIndex : undefined,
+    "aria-valuetext": activeLen ? reading : undefined,
+    onFocus: () => { if (activeLen) setHoverIdx(chartIndex); },
+    onBlur: () => setHoverIdx(null),
+    onKeyDown: e => {
+      if (!activeLen || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+      const next = e.key === "Home" ? 0 : e.key === "End" ? activeLen - 1 :
+        ["ArrowLeft","ArrowDown"].includes(e.key) ? Math.max(0,chartIndex-1) :
+        ["ArrowRight","ArrowUp"].includes(e.key) ? Math.min(activeLen-1,chartIndex+1) : null;
+      if (next != null) setHoverIdx(next);
+      else if (e.key === " " || e.key === "Enter") { if (!e.repeat) togglePin(chartIndex); }
+      else if (e.key === "Escape" && pin) setPin(null);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+  };
+
   const buildMarineDeltaVsNow = (pt: MarinePoint | null, idx: number | null) => {
     if (!pt || idx === null || !marineRefNow) return null;
     const offsetLbl =
@@ -2215,13 +2253,12 @@ export const MeteogramPanel: React.FC<Props> = ({
                 <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
                   <svg
                     viewBox={`0 0 ${W} ${H}`}
-                    tabIndex={0}
+                    {...chartKeys}
                     style={{
                       width: "100%",
                       height: "100%",
                       display: "block",
                       cursor: "crosshair",
-                      outline: "none",
                     }}
                     onMouseLeave={() => setHoverIdx(null)}
                     onMouseMove={(e) => {
@@ -3512,13 +3549,12 @@ export const MeteogramPanel: React.FC<Props> = ({
               <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
                 <svg
                   viewBox={`0 0 ${W} ${H}`}
-                  tabIndex={0}
+                  {...chartKeys}
                   style={{
                     width: "100%",
                     height: "100%",
                     display: "block",
                     cursor: slice.length ? "crosshair" : "default",
-                    outline: "none",
                   }}
                   onMouseLeave={() => setHoverIdx(null)}
                   onMouseMove={(e) => {

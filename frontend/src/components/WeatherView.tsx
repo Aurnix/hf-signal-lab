@@ -4,7 +4,7 @@ import { PacketInbox } from "./PacketInbox";
 import { chartTime, matchesPoint, modelRun, frameHours } from "../mapForecast";
 import { Divider, WeatherLayout, type Desk } from "./WeatherLayout";
 import { useWorkspaceState } from "../workspace";
-import { alertStatus, feedSummary, localComfortInputs, marineSafety, packetLabel, simulatedPws } from "../feeds";
+import { alertStatus, effectiveState, feedSummary, localComfortInputs, marineSafety, modelPressureDrop, packetLabel, simulatedPws } from "../feeds";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CalendarDays, Compass, FileText, Home, Plus, Radio, Search, Thermometer, Tv, Waves, X } from "lucide-react";
 import { fmtBaro, fmtFreqMHz, fmtTemp, fmtVis, fmtWind } from "../api";
@@ -26,6 +26,7 @@ import { SynopticMap } from "./SynopticMap";
 
 interface Props {
   desk: Desk;
+  syncFailed: boolean;
   config: AppConfig;
   activeLocation: SavedLocation;
   activeStation: HFStation;
@@ -335,6 +336,7 @@ function buildMarineInspectorText(
 }
 
 export const WeatherView: React.FC<Props> = ({
+  syncFailed,
   desk,
   config,
   activeLocation,
@@ -408,7 +410,7 @@ export const WeatherView: React.FC<Props> = ({
   const stationInputs = localComfortInputs(cur);
   const metar = dashboard?.weather.metar;
   const aqi = dashboard?.weather.aqi;
-  const alertInfo = alertStatus(dashboard, nowMs);
+  const alertInfo = alertStatus(dashboard, nowMs, syncFailed);
   const viewed = dashboard?.location ?? activeLocation;
   const alerts: WeatherAlert[] = dashboard?.weather.alerts ?? [];
   const swx = dashboard?.space_weather;
@@ -504,6 +506,9 @@ export const WeatherView: React.FC<Props> = ({
   }, [stations, activeLocation, activeStation]);
 
   // Live Feed / Decode Queue artifacts (payloads serialized lazily on click)
+  const status = feedSummary(dashboard, syncFailed, nowMs);
+  const surfaceFresh = !syncFailed && effectiveState(dashboard?.weather.health?.surface, nowMs) === "fresh";
+  const kpFresh = !syncFailed && effectiveState(swx?.health?.kp, nowMs) === "fresh";
   const queueItems = useMemo(() => {
     const modelLabel = formatModelTier(liveSyn);
     const isoCount = liveSyn?.isobars.length ?? 0;
@@ -521,7 +526,7 @@ export const WeatherView: React.FC<Props> = ({
           ? `HF_RX_${rxCall}_OBS.txt`
           : `METAR_${metar?.icao || activeLocation.icao || "OBS"}_OBS.txt`,
         tag: isHfRx ? "HF-RX" : metar ? "METAR" : cur?.sources.temp || "—",
-        tone: isHfRx ? "warn" : "ok",
+        tone: isHfRx || !surfaceFresh || simulatedPws(dashboard) ? "warn" : "ok",
         detail: isHfRx
           ? `Decoded from ${rxCall} · ${dashboard?.location?.name || displayGrid}`
           : metar
@@ -561,7 +566,7 @@ export const WeatherView: React.FC<Props> = ({
           : bundle
           ? `${bundle.metrics.effective_ratio}x`
           : "—",
-        tone: "ok",
+        tone: v2 ? "ok" : "info",
         detail: v2
           ? `CRC ${v2.crc32_hex} · ${v2.tx_time_s_4kbps}s @ 4.07 kbps nominal · ${v2.grid_dims[0]}×${v2.grid_dims[1]}`
           : bundle
@@ -583,17 +588,17 @@ export const WeatherView: React.FC<Props> = ({
       {
         name: `SWPC_SOLAR_${swx?.xray_class || "XRAY"}.json`,
         tag: swx ? `SFI ${swx.sfi == null ? "—" : Math.round(swx.sfi)}` : "SYNC",
-        tone: swx?.kp != null && swx.kp >= 5 ? "err" : swx?.kp != null && swx.kp >= 4 ? "warn" : "ok",
+        tone: !kpFresh || swx?.kp == null ? "warn" : swx.kp >= 5 ? "err" : swx.kp >= 4 ? "warn" : "ok",
         detail: swx ? `Kp ${swx.kp ?? "—"} · MUF ${swx.propagation.muf_mhz ?? "—"} MHz` : "NOAA SWPC",
         getPayload: () => JSON.stringify(swx ?? {}, null, 2),
       },
     ];
-  }, [activeFhr, activeLocation.grid, activeLocation.icao, bundle, cur, liveSyn, metar, swx]);
+  }, [activeFhr, activeLocation.grid, activeLocation.icao, bundle, cur, liveSyn, metar, swx, dashboard, surfaceFresh, kpFresh]);
 
   const kpTone = swx?.kp == null ? "" : swx.kp >= 5 ? "err" : swx.kp >= 4 ? "warn" : "ok";
-  const isSevereBaroDrop = cur?.baro_trend_3h != null && cur.baro_trend_3h <= -6.0;
-  const isGaleBaroDrop =
-    cur?.baro_trend_3h != null && cur.baro_trend_3h <= -3.0 && !isSevereBaroDrop;
+  const drop = syncFailed ? null : modelPressureDrop(dashboard, nowMs);
+  const isSevereBaroDrop = drop?.rapid === true;
+  const isModerateBaroDrop = drop?.rapid === false;
   const nextTide = useMemo(
     () => getNextTide(marine?.tides, nowMs),
     [marine?.tides, nowMs]
@@ -814,7 +819,7 @@ export const WeatherView: React.FC<Props> = ({
                         className={`list-row ${isHome ? "active" : ""}`}
                         onClick={() => onSelectLocation(loc.id)}
                         role="button"
-                        aria-label={`${action} · ${loc.name} (${loc.grid})`}
+                        aria-description={action}
                         tabIndex={0}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
@@ -1011,6 +1016,7 @@ export const WeatherView: React.FC<Props> = ({
                 </div>
                 <select
                   className="chrome-select"
+                  aria-label="Filter BW · simulated receiver bandwidth"
                   style={{ width: "100%" }}
                   value={bwHz}
                   onChange={(e) => onChangeBw(Number(e.target.value))}
@@ -1111,8 +1117,8 @@ export const WeatherView: React.FC<Props> = ({
         <div className="panel" style={{ flex: "0 1 auto", maxHeight: "45%", minHeight: 0 }}>
           <div className="panel-head">
             <span>DECODE &amp; SYNC QUEUE</span>
-            <span style={{ color: activeFhr > 0 ? "var(--warn)" : "var(--ok)" }}>
-              {activeFhr > 0 ? `MAP +${activeFhr}H` : feedSummary(dashboard, false, nowMs)}
+            <span style={{ color: activeFhr === 0 && status === "LIVE" ? "var(--ok)" : "var(--warn)" }}>
+              {activeFhr > 0 ? `MAP +${activeFhr}H` : status}
             </span>
           </div>
           <div className="panel-body tight">
@@ -1336,7 +1342,7 @@ export const WeatherView: React.FC<Props> = ({
                       style={{
                         color: isSevereBaroDrop
                           ? "var(--err)"
-                          : isGaleBaroDrop
+                          : isModerateBaroDrop
                           ? "var(--warn)"
                           : cur.baro_trend_3h == null
                           ? "var(--text-dim)"
@@ -1346,7 +1352,7 @@ export const WeatherView: React.FC<Props> = ({
                           ? "var(--ok)"
                           : "var(--text-dim)",
                         fontSize: 10.5,
-                        fontWeight: isSevereBaroDrop || isGaleBaroDrop ? 700 : undefined,
+                        fontWeight: drop ? 700 : undefined,
                       }}
                     >
                       (
@@ -1366,10 +1372,10 @@ export const WeatherView: React.FC<Props> = ({
                         }}
                         title={`Severe rapid barometric drop (${fmtBaro(cur.baro_trend_3h, null, units)} / 3h ≤ ${fmtBaro(-6, null, units)})`}
                       >
-                        SEVERE DROP
+                        MODEL ↓↓
                       </span>
                     )}
-                    {isGaleBaroDrop && (
+                    {isModerateBaroDrop && (
                       <span
                         className="pill warn"
                         style={{
@@ -1380,7 +1386,7 @@ export const WeatherView: React.FC<Props> = ({
                         }}
                         title={`Rapid barometric drop (${fmtBaro(cur.baro_trend_3h, null, units)} / 3h ≤ ${fmtBaro(-3, null, units)})`}
                       >
-                        GALE DROP
+                        MODEL ↓
                       </span>
                     )}
                     <span className={`src-tag ${srcBadge(cur.sources?.baro).cls}`}>
