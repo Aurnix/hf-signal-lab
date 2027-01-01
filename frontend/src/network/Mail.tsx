@@ -9,7 +9,7 @@ import { MailReader } from "./MailReader";
 import { copyMailFiles, readMailFile, type MailImport } from "./mailFiles";
 import { MailImportReview } from "./MailTransfer";
 import { stationRequest } from "./api";
-import { draftSession, filterMail, filters, folderFor, folders, groupMail, isDraft, isUnread, label,
+import { composeRequests, draftSession, filterMail, filters, folderFor, folders, groupMail, isDraft, isUnread, label,
   needsAttention, newMail, openDraft, peer, queueError, statusNames, type DraftSession, type Filter, type Folder, type Letter } from "./mailModel";
 import { lastLink, newId, validCall } from "./shared";
 import { useStation } from "./station";
@@ -59,6 +59,7 @@ function StationMail() {
   const lock = useRef(false);
   const mounted = useRef(true);
   const currentRequest = useRef(api);
+  const [requests] = useState(composeRequests);
   useLayoutEffect(() => { currentRequest.current = api; }, [api]);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const importer = useRef<HTMLInputElement>(null);
@@ -141,17 +142,17 @@ function StationMail() {
   }
 
   useEffect(() => {
-    if (!api.target || busy || review || lock.current || needsRecovery || editor?.get().closed) return;
+    if (!requests.pending(api) || busy || review || lock.current || needsRecovery || editor?.get().closed) return;
     // Keep an incoming weather draft staged until the open editor is safe.
     void perform(async () => {
       await editor?.flush();
-      if (!mounted.current || currentRequest.current.target !== api.target ||
-          currentRequest.current.stagedMail !== api.stagedMail) return;
-      const input = newMail(api.target === ":compose" ? api.stagedMail : {to:api.target});
+      if (!mounted.current) return;
+      const input = requests.take(api, currentRequest.current);
+      if (!input) return;
       api.clearTarget();
       start(input);
     });
-  }, [api.target, api.stagedMail, editor, busy, review, needsRecovery]);
+  }, [api.target, api.stagedMail, editor, busy, review, needsRecovery, requests]);
 
   function open(row: Letter, source = folder) {
     if (row.id === editor?.id) return;

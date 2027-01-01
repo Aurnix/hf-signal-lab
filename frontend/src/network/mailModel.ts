@@ -80,6 +80,25 @@ export function newMail(input: Partial<Content> = {}): Content {
   return { kind: "mail", to: "", subject: "", body: "", priority: 1, files: [], ...input };
 }
 
+// Releasing the old editor's busy flag can render it again before React has
+// cleared the parent request. Claim each request once, after a successful save.
+type MailRequest = Pick<StationActions, "target" | "stagedMail">;
+export function composeRequests() {
+  let opened: MailRequest | undefined;
+  const same = (a: MailRequest, b?: MailRequest) => a.target === b?.target && a.stagedMail === b.stagedMail;
+  function pending(request: MailRequest) {
+    if (!request.target) opened = undefined;
+    return !!request.target && !same(request, opened);
+  }
+  function take(request: MailRequest, current: MailRequest) {
+    if (!same(request, current) || !pending(request)) return;
+    const { target, stagedMail } = request;
+    opened = { target, stagedMail };
+    return newMail(target === ":compose" ? stagedMail : { to: target });
+  }
+  return { pending, take };
+}
+
 // Before first-run station setup there is no owner yet. Claim that request
 // once, before opening an editor, even if that profile has a draft conflict.
 export type StagedMail = ReadonlyMap<string, Content>;

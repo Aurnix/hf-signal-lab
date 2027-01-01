@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  conversation, draftDifferences, draftSession, fileError, fileSize, filterMail, folderFor, groupMail, isDraftSaveKey,
+  composeRequests, conversation, draftDifferences, draftSession, fileError, fileSize, filterMail, folderFor, groupMail, isDraftSaveKey,
   bindMailProfile, finishStagedMail, newMail, openDraft, queueError, respond, statusNames,
 } from "../src/network/mailModel.ts";
 import { weatherMail } from "../src/network/weather.ts";
@@ -16,6 +16,23 @@ const tx = { ...rx, id: "b", sender: "K1ME", to: "N0RX", parent: "a", created: 2
 const draft = { ...newMail({ to: "N0RX", subject: "Saved" }), id: "d", updated: 500, version: 7 };
 const station = { callsign: "K1ME", messages: [rx, tx, { ...rx, kind: "dm", id: "dm" }],
   drafts: [draft, { ...draft, kind: "post" }], contacts: [{ call: "N0RX", name: "Morgan" }] };
+
+test("an editor becoming idle before its parent re-renders opens the reviewed draft only once", () => {
+  const requests = composeRequests();
+  const request = { target: ":compose", stagedMail: newMail({ body: "Reviewed conditions" }) };
+  const newer = { ...request, stagedMail: { ...request.stagedMail } };
+  assert.ok(requests.pending(request));
+  assert.equal(requests.take(request, newer), undefined);
+  assert.deepEqual(requests.take(request, { ...request }), request.stagedMail);
+  assert.equal(requests.pending({ ...request }), false);
+  assert.equal(requests.take(request, request), undefined);
+  assert.deepEqual(requests.take(newer, newer), newer.stagedMail);
+  const direct = { target: "N0RX" };
+  assert.equal(requests.take(direct, direct).to, "N0RX");
+  assert.equal(requests.pending(direct), false);
+  assert.equal(requests.pending({ target: "" }), false);
+  assert.equal(requests.take(direct, direct).to, "N0RX");
+});
 
 test("weather mail waits for a first station and stays with that station across profile changes", () => {
   const weather = weatherMail({ title: "Grid", crc: "cafe", wire: "AQI=", simulated: true });
