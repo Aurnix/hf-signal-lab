@@ -1,15 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Archive, CircleAlert, FilePenLine, Inbox, MailOpen, MailPlus, Paperclip, Search, Send,
+import { Archive, CircleAlert, FilePenLine, Inbox, MailPlus, Paperclip, Search, Send,
   SquarePen, Star, Trash2, Upload, Users, X, type LucideIcon } from "lucide-react";
 import { useWorkspaceState } from "../workspace";
 import { MailContacts } from "./MailContacts";
 import { MailEditor } from "./MailEditor";
+import { MailOverview, MailTime } from "./MailOverview";
 import { MailReader } from "./MailReader";
 import { copyMailFiles, readMailFile, type MailImport } from "./mailFiles";
 import { MailImportReview } from "./MailTransfer";
 import { stationRequest } from "./api";
-import { dateLabel, draftSession, filterMail, filters, folderFor, folders, groupMail, isDraft, isUnread, label,
-  needsAttention, newMail, openDraft, peer, queueError, statusNames, when, type DraftSession, type Filter, type Folder, type Letter } from "./mailModel";
+import { draftSession, filterMail, filters, folderFor, folders, groupMail, isDraft, isUnread, label,
+  needsAttention, newMail, openDraft, peer, queueError, statusNames, type DraftSession, type Filter, type Folder, type Letter } from "./mailModel";
 import { lastLink, newId, validCall } from "./shared";
 import { useStation } from "./station";
 import type { Content, Message } from "./types";
@@ -63,6 +64,7 @@ function StationMail() {
   const importer = useRef<HTMLInputElement>(null);
   const groups = useMemo(() => groupMail(station), [station]);
   const rows = useMemo(() => filterMail(groups[folder], query, filter, station), [groups, folder, query, filter, station]);
+  const filtered = !!query.trim() || filter !== "All";
   const active = groups[folder].find(row => row.id === selected);
   const reading = active && !isDraft(active) ? active : null;
   const unread = groups.Inbox.filter(isUnread).length;
@@ -92,10 +94,13 @@ function StationMail() {
       action();
     });
   }
-  function changeFolder(next: Folder) {
-    setFolder(next);
+  function clearFilters() {
     setFilter("All");
     setQuery("");
+  }
+  function changeFolder(next: Folder) {
+    setFolder(next);
+    clearFilters();
     setSelected("");
   }
   // If a queue response was lost, resolve the exact send before the editor
@@ -148,9 +153,10 @@ function StationMail() {
     });
   }, [api.target, api.stagedMail, editor, busy, review, needsRecovery]);
 
-  function open(row: Letter) {
+  function open(row: Letter, source = folder) {
     if (row.id === editor?.id) return;
     navigate(() => {
+      if (source !== folder) changeFolder(source);
       if (isDraft(row)) {
         setEditor(draftSession(row.id, openDraft(row), api.saveDraft, row.version));
         setSelected("");
@@ -210,7 +216,8 @@ function StationMail() {
     });
   }
 
-  return <main className="sm-mail" aria-label="Skywave Mail" data-open={!!editor || !!reading}>
+  return <main className="sm-mail" aria-label="Skywave Mail" data-open={!!editor || !!reading}
+    data-empty-inbox={folder === "Inbox" && !rows.length && !filtered}>
     <aside className="sm-folders">
       <h1>Mail</h1>
       <button className="sm-primary" disabled={busy} onClick={() => compose()}><SquarePen/>Compose</button>
@@ -254,10 +261,10 @@ function StationMail() {
       </div>
       <div className="sm-rows">
         {!rows.length && <div className="sm-empty-list">
-          <strong>{groups[folder].length ? "No matches" : folder + " is empty"}</strong>
-          {groups[folder].length ? <button onClick={() => { setQuery(""); setFilter("All"); }}>Clear filters</button>
+          <strong>{filtered ? "No matches" : folder + " is empty"}</strong>
+          {filtered ? <button onClick={clearFilters}>Clear filters</button>
             : <p>{empty[folder]}</p>}
-          {!groups[folder].length && (folder === "Inbox" || folder === "Outbox") &&
+          {!filtered && (folder === "Inbox" || folder === "Outbox") &&
             <button onClick={() => api.sync()}>Open exchange</button>}
         </div>}
         {rows.map(row => {
@@ -267,7 +274,7 @@ function StationMail() {
             <button className="sm-preview" disabled={busy} onClick={() => open(row)}>
               <span className="sm-row-top">
                 <strong>{draft || row.sender === me ? "To " : ""}<bdi>{label(station.contacts, call) || "No recipient"}</bdi></strong>
-                <time title={dateLabel(when(row), true)}>{dateLabel(when(row))}</time>
+                <MailTime row={row}/>
               </span>
               <span className="sm-row-subject">
                 {row.priority === 2 && <CircleAlert className="sm-important" aria-label="High priority"/>}
@@ -291,12 +298,8 @@ function StationMail() {
       onCopy={keepBoth} onDiscard={discard}/>
       : reading ? <MailReader key={reading.id} message={reading} onBack={() => setSelected("")}
         onCompose={composeFromReader} onContact={setContacts} perform={perform} busy={busy}/>
-      : <section className="sm-welcome">
-        <div><MailOpen strokeWidth={1.45}/></div>
-        <h2>{groups[folder].length ? "Select a message" : "Station mail"}</h2>
-        <p>Write to another callsign, then exchange queued mail with a peer. Delivery receipts appear in Sent.</p>
-        <button className="sm-primary" disabled={busy} onClick={() => compose()}><SquarePen/>New message</button>
-      </section>}
+      : <MailOverview groups={groups} folder={folder} rows={rows} filtered={filtered}
+        busy={busy} open={open} compose={() => compose()} clearFilters={clearFilters}/>}
     {contacts !== null && <MailContacts initial={contacts} close={() => setContacts(null)}
       write={call => compose(newMail({ to: call }))}/>}
     {review && <MailImportReview value={review} close={() => setReview(null)}

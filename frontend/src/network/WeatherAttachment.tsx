@@ -34,7 +34,7 @@ export function AttachWeather({add,disabled,compact=false}:{
         {!choices.length && <p>{loading?"Loading saved packets…":"No WX2 packets available. Preview a forecast in Dispatch or save a weather packet first."}</p>}
         {error && <p role="alert">{error}</p>}
       </fieldset></div>
-    </dialog>,document.body)}
+    </dialog>,document.querySelector(".app-shell") ?? document.body)}
   </>;
 }
 
@@ -105,6 +105,6 @@ export function WeatherAttachment({message,index}:{message: Message; index: numb
           </>}
         </>}
       </fieldset></div>
-    </dialog>,document.body)}
+    </dialog>,document.querySelector(".app-shell") ?? document.body)}
   </>;
 }

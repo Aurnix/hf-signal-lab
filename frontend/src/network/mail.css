@@ -101,13 +101,51 @@
 .sm-empty-list p { margin-block: 6px; max-width: 30ch; }
 .sm-mail .sm-empty-list button { color: var(--accent); border-color: var(--border); }
 .sm-welcome {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
-  padding: 22px; overflow-y: auto; text-align: center; background: radial-gradient(ellipse at 50% 35%, var(--panel-alt), transparent 68%);
+  display: flex; overflow-y: auto; padding: clamp(18px, 3vw, 44px);
+  background: radial-gradient(ellipse at 50% 30%, var(--panel-alt), transparent 73%);
 }
-.sm-welcome > div { display: grid; place-items: center; width: 70px; height: 70px; border-radius: 22px; color: var(--accent); background: var(--sel-bg); }
-.sm-welcome > div svg { width: 36px; height: 36px; }
-.sm-welcome h2 { font-size: 22px; }
-.sm-welcome p { max-width: 36ch; line-height: 1.6; color: var(--text-soft); margin-bottom: 6px; }
+.sm-overview { margin: auto; width: min(100%, 438px); min-width: 0; overflow-wrap: anywhere; }
+.sm-local, .sm-next-meta, .sm-from { display: flex; align-items: center; gap: 7px; color: var(--text-soft); font-size: 13px; }
+.sm-local { color: var(--accent); font-weight: 600; }
+.sm-local::after { content: ""; flex: 1; height: 1px; margin-inline-start: 7px; background: var(--border); }
+.sm-local bdi, .sm-next-meta > bdi, .sm-from bdi {
+  font: 650 13px var(--font-mono, monospace); color: var(--text-value); letter-spacing: .025em;
+}
+.sm-local bdi, .sm-from bdi { border-radius: 5px; padding: 3px 7px; background: var(--sel-bg); }
+.sm-overview h2 { display: flex; align-items: center; gap: 9px; margin: 16px 0 7px; font-size: clamp(21px, 2vw, 27px); line-height: 1.22; }
+.sm-overview p { margin: 0 0 20px; line-height: 1.55; color: var(--text-soft); }
+.sm-next, .sm-start {
+  margin-top: 18px; border: 1px solid var(--border-strong, var(--border));
+  background: var(--bar); border-radius: 12px; overflow: hidden;
+}
+.sm-mail .sm-start > * {
+  display: flex; width: 100%; gap: 14px; align-items: center; text-align: start;
+  border: 0; border-radius: 0; justify-content: flex-start; padding: 17px 19px;
+}
+.sm-mail .sm-start > * + * { border-top: 1px solid var(--border); }
+.sm-start span { display: grid; gap: 3px; min-width: 0; }
+.sm-start strong { font-size: 15px; }
+.sm-start small { font-size: 13px; font-weight: 400; }
+.sm-start svg, .sm-next-meta svg { color: var(--accent); }
+.sm-start button svg:last-child, .sm-mail .sm-also svg:last-child { margin-inline-start: auto; }
+.sm-start > div svg { color: var(--text-soft); }
+.sm-next { padding: clamp(14px, 1.8vw, 23px); }
+.sm-next-meta { flex-wrap: wrap; }
+.sm-next-meta time { margin-inline-start: auto; }
+.sm-next[data-kind=issue] .sm-next-meta svg { color: var(--warn); }
+.sm-next h3 svg { margin-inline-end: 7px; vertical-align: -1px; }
+.sm-alias { margin-top: 5px; font-size: 13px; color: var(--text-soft); }
+.sm-next h3, .sm-alias {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.sm-next h3 { font-size: 19px; line-height: 1.3; margin: 13px 0 20px; }
+.sm-mail .sm-also {
+  width: 100%; margin-top: 6px; padding: 11px 12px; gap: 11px; color: var(--text-soft);
+}
+.sm-row-top time, .sm-next-meta time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sm-from { margin-inline: 7px auto; }
+.sm-editor .sm-pane-top h2 { margin-right: 0; }
 .sm-pane-top { padding: 10px 14px; gap: 4px; border-bottom: 1px solid var(--border); flex: none; }
 .sm-mail .sm-pane-top button { padding-inline: 8px; }
 .sm-read-scroll { overflow-y: auto; padding: clamp(16px, 2.2vw, 36px); overflow-wrap: anywhere; }
@@ -214,6 +252,16 @@
   .sm-mail { display: flex; flex-direction: column; }
   .sm-mail .sm-welcome, .sm-mail[data-open=true] :is(.sm-list,.sm-folders) { display: none; }
   .sm-mail :is(.sm-list,.sm-reader,.sm-editor) { flex: 1; }
+  /* In single-column Mail, the empty Inbox has space for the overview.
+     Once there are messages, keep the list and search in their usual places. */
+  .sm-mail[data-empty-inbox=true] .sm-list { flex: none; }
+  .sm-mail[data-empty-inbox=true] .sm-empty-list { display: none; }
+  .sm-mail[data-empty-inbox=true] .sm-welcome { display: flex; flex: 1; padding: 15px; }
+  .sm-overview h2 { margin-top: 8px; font-size: 19px; }
+  .sm-overview p { margin-bottom: 10px; }
+  .sm-next, .sm-start { margin-top: 10px; }
+  .sm-next h3 { font-size: 17px; margin: 8px 0 12px; }
+  .sm-mail .sm-start > * { padding: 12px; gap: 9px; }
   .sm-extras span { display: none; }
   .sm-folders { gap: 5px; flex-wrap: wrap; }
   .sm-mail .sm-folders button { padding-inline: 8px; }
@@ -233,6 +281,14 @@
   .sm-mail .sm-actions { padding: 10px; }
   .sm-mail .sm-actions button { flex: auto; padding-inline: 8px; }
   .sm-mail .sm-actions small { margin-inline-start: 0; }
+}
+@media (max-height: 580px) {
+  .sm-mail[data-empty-inbox=true] .sm-welcome { padding-block: 9px; }
+  .sm-overview h2 { margin-block: 5px; }
+  .sm-overview > p { margin-bottom: 6px; }
+  .sm-start { margin-top: 6px; }
+  .sm-start span { gap: 1px; }
+  .sm-mail .sm-start > * { padding-block: 6px; }
 }
 @media (max-width: 740px) and (min-height: 600px) {
   .sm-editor { scroll-padding-block-end: 100px; }

@@ -189,6 +189,7 @@ export function MailEditor({ session, busy, onBusy, onQueue, onClose, onCopy, on
         title={blocked && dirty ? "Review unsaved edits" : "Save and return to mail"}
         aria-label={blocked && dirty ? "Review unsaved edits" : "Close composer"}><ChevronLeft/></button>
       <h2>{mail.parent ? "Reply" : "Compose"}</h2>
+      <span className="sm-from">From <bdi>{station.callsign}</bdi></span>
       <button className={"sm-save-state" + (blocked || error ? " sm-danger" : "")}
         disabled={busy} aria-keyshortcuts="Control+s Meta+s"
         title={blocked || error ? "Review draft recovery" : "Save draft now (Ctrl+S or ⌘S)"}
