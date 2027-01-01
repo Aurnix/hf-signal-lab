@@ -26,7 +26,7 @@ import {
 } from "./components/Modals";
 import { OfflineFieldModal } from "./components/OfflineFieldModal";
 import { WaterfallStrip } from "./components/WaterfallStrip";
-import type { StagedRequest } from "./dispatch";
+import type { DispatchTask, StagedRequest } from "./dispatch";
 import type {
   AppConfig,
   AppMode,
@@ -90,6 +90,11 @@ export default function App() {
   const [guideRun, setGuideRun] = useState(0);
   const [stagedRequest, setStagedRequest] = useState<StagedRequest | null>(null);
   const [mode, setMode] = useState<AppMode>("weather");
+  const [dispatchTask, setDispatchTask] = useState<DispatchTask>("compose");
+  function openDispatch(task: DispatchTask) {
+    setDispatchTask(task);
+    setMode("dispatch");
+  }
   const findTools = useRef<HTMLButtonElement>(null);
   const [commsTool, setCommsTool] = useState<CommsTool | null>(null);
   useEffect(() => { if (mode !== "comms") setCommsTool(null); }, [mode]);
@@ -753,6 +758,7 @@ export default function App() {
           if (mode!=="channels" && mode!=="mail") setMode("mail");
         }}
         onCommsTool={tool => { setMode("comms"); setCommsTool(tool); }}
+        onDispatchTask={openDispatch}
         onBriefing={() => setBriefing(true)}
         onOverview={() => { setMode("weather"); desk.startOverview(); }}
         onWeatherDesk={() => { setMode("weather"); if (desk.overview) desk.setEasy(desk.easy); }}
@@ -935,7 +941,7 @@ export default function App() {
         packet={!!activeHfRxId} onLocations={() => setShowLocations(true)}
         onOverview={() => { setMode("weather"); desk.startOverview(); }}
         onEasy={() => { setMode("weather"); desk.startEasy(); }}
-        onDispatch={() => setMode("dispatch")} onOffline={() => setShowOffline(true)} />
+        onDispatch={() => openDispatch("compose")} onOffline={() => setShowOffline(true)} />
       <WorkspaceProvider>
       <div className="workspace">
         <React.Suspense fallback={<div className="sky-loading" role="status">Opening {mode}…</div>}>
@@ -980,7 +986,7 @@ export default function App() {
           <CommsView
             tool={commsTool} onToolOpened={() => setCommsTool(null)}
             homeLocation={activeLocation}
-            onOpenDispatch={() => setMode("dispatch")}
+            onOpenDispatch={() => openDispatch("compose")}
             stagedRequest={stagedRequest}
             onClearRequest={() => setStagedRequest(null)}
             config={config}
@@ -998,6 +1004,7 @@ export default function App() {
 
         {mode === "dispatch" && (
           <WxDispatchView
+            task={dispatchTask} setTask={setDispatchTask}
             onStageRequest={command => {
               setStagedRequest({ command, created: new Date().toISOString() });
               setMode("comms");

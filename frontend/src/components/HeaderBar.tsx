@@ -1,6 +1,7 @@
 import { UnitPicker } from "./UnitPicker";
 import type { Counts } from "../network/useNetwork";
 import { ToolFinder } from "./ToolFinder";
+import type { DispatchTask } from "../dispatch";
 import { ShortcutSetting, useStationShortcuts } from "../shortcuts";
 import { networkPages, type NetworkPage, type CommsTool } from "../tools";
 import { RadioSnapshot } from "./RadioSnapshot";
@@ -37,6 +38,7 @@ export interface Props {
   field: ReturnType<typeof useFieldDisplay>;
   onBriefing: () => void;
   onOverview: () => void;
+  onDispatchTask: (task: DispatchTask) => void;
   onWeatherDesk: () => void;
   findTools: React.RefObject<HTMLButtonElement>;
   onCommsTool: (tool: CommsTool) => void;
@@ -82,7 +84,7 @@ function formatModelLabel(model: string): string {
 }
 
 export const HeaderBar: React.FC<Props> = ({
-  field, onGuide, onBriefing, onOverview, onWeatherDesk, findTools, onCommsTool, onNetworkTool, onCompose, network,
+  field, onGuide, onBriefing, onOverview, onDispatchTask, onWeatherDesk, findTools, onCommsTool, onNetworkTool, onCompose, network,
   mode,
   setMode,
   config,
@@ -223,6 +225,8 @@ export const HeaderBar: React.FC<Props> = ({
             case "mail": case "winlink-reader": case "fireball": return onCommsTool(tool);
             case "briefing": return onBriefing();
             case "overview": return onOverview();
+            case "dispatch": return onDispatchTask("compose");
+            case "bulletins": return onDispatchTask("bulletins");
             case "weather": return onWeatherDesk();
             case "pws": return onOpenPws();
             case "guide": return onGuide();

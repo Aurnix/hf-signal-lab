@@ -1,6 +1,15 @@
 import type { HfRxPacketRecord } from "./types";
 
 export type StagedRequest = { command: string; created: string };
+export type DispatchTask = "compose" | "bulletins";
+
+export function fmtAirtime(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec < 0) return "—";
+  if (sec < 0.1) return "<0.1s";
+  if (sec < 10) return sec.toFixed(1) + "s";
+  const seconds = Math.round(sec);
+  return seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + String(seconds % 60).padStart(2, "0") + "s";
+}
 
 export function reviewRequest(draft: string, command: string) {
   const bytes = new TextEncoder().encode(command).length;

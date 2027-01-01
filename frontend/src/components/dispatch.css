@@ -360,20 +360,6 @@
   }
 }
 
-.wxd-reader-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 3px 8px;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 60%, var(--panel) 40%);
-  font-size: 9.5px;
-  color: var(--text-soft);
-  flex-shrink: 0;
-}
-
 .wxd-reader-pre {
   margin: 0;
   padding: 8px 10px;

@@ -29,6 +29,7 @@ test("Enter favors the visible title and the tool named by a phrase", () => {
     ["weather", "weather"], ["forecast", "weather"], ["weather briefing", "briefing"],
     ["band", "space"], ["band planner", "space"], ["bandwidth", "speed"],
     ["airtime", "dispatch"], ["modem airtime", "fireball"],
+    ["compare bulletins", "bulletins"], ["NOAA catalog", "bulletins"], ["bulletin comparison", "bulletins"],
     ["wx2", "offline"], ["wx2 inbox", "offline"], ["wx2 modem", "fireball"],
   ]) assert.equal(first(query), id, query);
 });

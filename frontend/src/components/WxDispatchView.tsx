@@ -5,16 +5,17 @@ import { AirtimePlanner } from "./AirtimePlanner";
 import "./dispatch.css";
 import { DispatchSetups } from "./DispatchSetups";
 import { WxImport } from "./WxImport";
-import { extractErrorMessage } from "../dispatch";
-import { bulletinBody, filterBulletins, updateBulletinCache } from "../bulletin";
+import { extractErrorMessage, fmtAirtime, type DispatchTask } from "../dispatch";
+import { filterBulletins } from "../bulletin";
+import { BulletinReader } from "./BulletinReader";
+import { useBulletinCatalog } from "./useBulletinCatalog";
 import { useWorkspaceState } from "../workspace";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
-  ExternalLink,
   FileText,
   HardDrive,
   Radio,
@@ -31,12 +32,12 @@ import type {
   HfRxPacketRecord,
   SavedLocation,
   UnitSystem,
-  WinlinkCatalogItem,
-  WinlinkProductPayload,
   WxGridV2Info,
 } from "../types";
 
 export interface WxDispatchViewProps {
+  task: DispatchTask;
+  setTask: (task: DispatchTask) => void;
   config: AppConfig;
   location: SavedLocation;
   dashboard: DashboardPayload | null;
@@ -260,14 +261,6 @@ function parseSaildocsEstimate(raw: Record<string, unknown>): SaildocsEstimate {
   };
 }
 
-function fmtAirtime(sec: number | undefined): string {
-  if (!sec || !Number.isFinite(sec) || sec < 0) return "—";
-  if (sec < 0.1) return "<0.1s";
-  if (sec < 10) return sec.toFixed(1) + "s";
-  const seconds = Math.round(sec);
-  return seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + String(seconds % 60).padStart(2, "0") + "s";
-}
-
 function fmtUtcAge(iso: string | null | undefined, nowMs: number): string {
   if (!iso) return "—";
   const parsed = Date.parse(iso);
@@ -399,6 +392,8 @@ function getSvgRectsForBox(box: BoxCoords): { x: number; y: number; w: number; h
 
 
 export function WxDispatchView({
+  task,
+  setTask,
   dashboard,
   config,
   location,
@@ -407,27 +402,15 @@ export function WxDispatchView({
   onOpenOffline,
   onStageRequest,
 }: WxDispatchViewProps) {
-  const [task, setTask] = useWorkspaceState<"compose" | "bulletins">("dispatch.task", "compose");
   const [inboxSearch, setInboxSearch] = useWorkspaceState("dispatch.inboxSearch", "");
   const [importOpen, setImportOpen] = useWorkspaceState("dispatch.importOpen", false);
   const { store, packets, draftWeather } = useInbox();
   const [copyFailed, setCopyFailed] = useState(false);
   // --- Left: NOAA Catalog + Peer Sim ---
-  const [catalog, setCatalog] = useState<WinlinkCatalogItem[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogErr, setCatalogErr] = useState<string | null>(null);
+  const { catalog, catalogLoading, catalogErr, loadCatalog, selectedId, loadProduct, reader, pinSection, stars } = useBulletinCatalog();
   const [category, setCategory] = useWorkspaceState<CatalogCategory>("WxDispatchView.category", "ALL");
 
   const [search, setSearch] = useWorkspaceState("dispatch.bulletinSearch", "");
-  const [selectedId, setSelectedId] = useWorkspaceState<string | null>("dispatch.bulletinId", null);
-  const initialSelection = useRef(selectedId);
-  const catalogReqSeq = useRef(0);
-  const copySeq = useRef(0);
-  const [product, setProduct] = useState<WinlinkProductPayload | null>(null);
-  const [productLoading, setProductLoading] = useState(false);
-  const [productErr, setProductErr] = useState<string | null>(null);
-  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
-  const productReqSeq = useRef(0);
 
   const [simBusyPreset, setSimBusyPreset] = useState<string | null>(null);
   const [simErr, setSimErr] = useState<string | null>(null);
@@ -473,54 +456,6 @@ export function WxDispatchView({
       cancelled = true;
     };
   }, [coastPaths.length]);
-
-  const loadProduct = useCallback(async (productId: string, forceRefresh = false) => {
-    const seq = ++productReqSeq.current;
-    setSelectedId(productId);
-    setProductLoading(true);
-    setProductErr(null);
-    setProduct(null);
-    copySeq.current++;
-    setCopyStatus("idle");
-    try {
-      const res = await api.winlinkProduct(productId, forceRefresh);
-      if (seq !== productReqSeq.current) return;
-      if (res.id !== productId) throw new Error("Unexpected bulletin returned. Refresh to retry.");
-      setCatalog(items => updateBulletinCache(items, res));
-      if (!bulletinBody(productId, res)) throw new Error(res.error || "No bulletin text available.");
-      setProduct(res);
-    } catch (e) {
-      if (seq !== productReqSeq.current) return;
-      setProductErr(extractErrorMessage(e));
-    } finally {
-      if (seq === productReqSeq.current) setProductLoading(false);
-    }
-  }, []);
-
-  const loadCatalog = useCallback(async () => {
-    const seq = ++catalogReqSeq.current;
-    setCatalogLoading(true);
-    setCatalogErr(null);
-    try {
-      const res = await api.winlinkCatalog();
-      if (seq !== catalogReqSeq.current) return;
-      setCatalog(res.products || []);
-      // Fetch only an explicit selection, including one restored from this session.
-      if (initialSelection.current) {
-        void loadProduct(initialSelection.current);
-        initialSelection.current = null;
-      }
-    } catch (e) {
-      if (seq === catalogReqSeq.current) setCatalogErr(extractErrorMessage(e));
-    } finally {
-      if (seq === catalogReqSeq.current) setCatalogLoading(false);
-    }
-  }, [loadProduct]);
-
-  useEffect(() => {
-    void loadCatalog();
-    return () => { catalogReqSeq.current++; productReqSeq.current++; copySeq.current++; };
-  }, [loadCatalog]);
 
   // --- Parsed bounding box & debounced Saildocs estimate ---
   const parsedBox = useMemo(
@@ -633,18 +568,6 @@ export function WxDispatchView({
   };
 
   const selectedItem = catalog.find(item => item.id === selectedId);
-  const readerText = productLoading || productErr ? "" : bulletinBody(selectedId, product);
-  const readerTitle = product?.title || selectedItem?.title || selectedId || "NOAA Bulletin Reader";
-  const handleCopyReader = async () => {
-    if (!readerText) return;
-    const seq = ++copySeq.current;
-    const ok = await copyText(readerText);
-    if (seq !== copySeq.current) return;
-    setCopyStatus(ok ? "copied" : "failed");
-    window.setTimeout(() => {
-      if (seq === copySeq.current) setCopyStatus("idle");
-    }, 2200);
-  };
 
   const handleLocal = async (preview?: LocalResult) => {
     if (!parsedBox.box) {
@@ -807,10 +730,14 @@ export function WxDispatchView({
                       type="button"
                       className={`wxd-cat-item ${isActive ? "active" : ""}`}
                       aria-current={isActive ? "true" : undefined}
-                      onClick={() => { initialSelection.current = null; setTask("bulletins"); void loadProduct(item.id); }}
+                      onClick={() => { setTask("bulletins"); void loadProduct(item.id); }}
                       title={item.summary}
                     >
-                      <span className="wxd-cat-title">{item.title}</span>
+                      <span className="wxd-cat-title">
+                        {stars[item.id] && <span role="img" aria-label={"Starred section " + stars[item.id]?.title}
+                          title={stars[item.id]?.title} className="wxb-catalog-star">★ </span>}
+                        {item.title}
+                      </span>
                       <span className="wxd-cat-meta">
                         <span className="wxd-cat-region">{item.region}</span>
                         <span className="wxd-cat-badges">
@@ -1333,131 +1260,15 @@ export function WxDispatchView({
           </div>
         </section>}
 
-        {task === "bulletins" && <section className="panel wxd-panel-grow">
-          <div className="panel-head">
-            <span className="wxd-head-group">
-              <FileText size={12} color="var(--accent)" />
-              <span
-                className="wxd-head-title"
-                title={readerTitle}
-              >
-                {readerTitle}
-              </span>
-              {product && (
-                product.stale ? (
-                  <span className="pill warn wxd-mini-pill">STALE · OFFLINE CACHE</span>
-                ) : product.from_cache ? (
-                  <span className="pill info wxd-mini-pill">CACHED</span>
-                ) : product.ok ? (
-                  <span className="pill ok wxd-mini-pill">LIVE</span>
-                ) : (
-                  <span className="pill err wxd-mini-pill">OFFLINE</span>
-                )
-              )}
-            </span>
-
-            <span className="wxd-head-actions">
-              <button
-                type="button"
-                className="bracket-btn wxd-chip"
-                onClick={() => selectedId && void loadProduct(selectedId, true)}
-                disabled={!selectedId || productLoading}
-                title="Force refresh bulletin from NOAA"
-              >
-                <RefreshCw
-                  size={9}
-                  className={productLoading ? "spin" : ""}
-                  style={{ verticalAlign: "-1px", marginRight: 3 }}
-                />
-                [REFRESH]
-              </button>
-              <button
-                type="button"
-                className={`bracket-btn wxd-chip ${copyStatus === "copied" ? "ok-active" : ""}`}
-                onClick={() => void handleCopyReader()}
-                disabled={!readerText}
-                style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
-              >
-                {copyStatus === "copied" ? <Check size={9} /> : <Copy size={9} />}
-                <span>{copyStatus === "copied" ? "COPIED ✓" : copyStatus === "failed" ? "COPY FAILED" : "[COPY]"}</span>
-              </button>
-              <button
-                type="button"
-                className="bracket-btn wxd-chip"
-                onClick={() => {
-                  if (readerText) onInspectPayload(readerTitle, readerText);
-                }}
-                disabled={!readerText}
-                style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
-              >
-                <ExternalLink size={9} />
-                <span>[POP OUT]</span>
-              </button>
-            </span>
-          </div>
-
-          {product && (
-            <div className="wxd-reader-meta">
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                <span>{product.region}</span>
-                <span style={{ color: "var(--border)" }}>|</span>
-                <span>{fmtUtcStamp(product.fetched_at)}</span>
-                {product.raw_bytes != null && product.raw_bytes > 0 && (
-                  <>
-                    <span style={{ color: "var(--border)" }}>|</span>
-                    <span className="pill wxd-mini-pill">
-                      {product.raw_bytes.toLocaleString()} B →{" "}
-                      {(product.zlib_bytes ?? 0).toLocaleString()} B
-                      {product.compression_ratio ? ` (${product.compression_ratio.toFixed(1)}×)` : ""}
-                    </span>
-                  </>
-                )}
-              </span>
-
-              {product.raw_bytes != null && product.raw_bytes > 0 && (
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
-                  <span className="pill ok wxd-mini-pill">
-                    4.07k {fmtAirtime(product.tx_time_s_4kbps)}
-                  </span>
-                  <span className="pill info wxd-mini-pill">
-                    2.4k {fmtAirtime(product.tx_time_s_2400bps)}
-                  </span>
-                  <span className="pill wxd-mini-pill">
-                    1.2k {fmtAirtime(product.tx_time_s_1200bps)}
-                  </span>
-                </span>
-              )}
-            </div>
-          )}
-
-          {product?.stale && product.error && (
-            <div className="wxd-inline-err" style={{ margin: "4px 8px 0", flexShrink: 0 }}>
-              <AlertTriangle size={10} style={{ flexShrink: 0, marginTop: 1 }} />
-              <span>Serving cached copy: {product.error}</span>
-            </div>
-          )}
-
-          {productLoading ? (
-            <div className="panel-body">
-              <div role="status" className="wxd-empty">Fetching NOAA bulletin…</div>
-            </div>
-          ) : productErr ? (
-            <div className="panel-body">
-              <div className="wxd-inline-err">
-                <AlertTriangle size={11} style={{ flexShrink: 0, marginTop: 1 }} />
-                <span>{productErr}</span>
-              </div>
-            </div>
-          ) : product ? (
-            <pre className="wxd-reader-pre">
-              {readerText}
-            </pre>
-          ) : (
-            <div className="panel-body">
-              <div className="wxd-empty">Select a NOAA marine, tropical, or space-wx product.</div>
-            </div>
-          )}
-        </section>}
+        {task === "bulletins" && <BulletinReader
+          key={selectedId}
+          selectedTitle={selectedItem?.title || selectedId || undefined}
+          reader={reader}
+          onRefresh={() => { if (selectedId) void loadProduct(selectedId, true); }}
+          onPin={pinSection}
+          onCopy={copyText}
+          onInspect={onInspectPayload}
+        />}
       </div>
 
       {/* ==================== RIGHT COLUMN ==================== */}
