@@ -198,11 +198,11 @@ def test_invalid_launcher_options(args):
     assert error.value.code == 2
 
 
-def test_browser_never_opens_a_different_server_on_occupied_port(monkeypatch):
+@pytest.mark.parametrize("mode", [[], ["--mail"], ["--network-lab"]])
+def test_browser_never_opens_a_different_server_on_occupied_port(monkeypatch, mode):
     monkeypatch.setattr(launcher.uvicorn.Server, "run", lambda server: None)
-    monkeypatch.setattr(launcher, "_wait_for_server", lambda *a: pytest.fail("Unexpected external probe"))
     monkeypatch.setattr(launcher.webbrowser, "open", lambda *a: pytest.fail("Unexpected browser launch"))
-    assert launcher.main(["--network-lab", "--web"]) == 1
+    assert launcher.main([*mode, "--web"]) == 1
 
 
 @pytest.mark.parametrize("web", [False, True])
@@ -224,9 +224,9 @@ def test_desk_windows_use_the_bound_url_and_wait_for_cleanup(monkeypatch, web):
         servers[0].should_exit = True
 
     monkeypatch.setattr(launcher.uvicorn.Server, "run", run)
-    monkeypatch.setattr(launcher, "_wait_for_server", lambda *a: pytest.fail("Unexpected proxy probe"))
     monkeypatch.setattr(launcher.webbrowser, "open", browser)
     monkeypatch.setitem(sys.modules, "webview", SimpleNamespace(
+        settings={},
         create_window=lambda **kw: events.append(kw["url"]),
         start=lambda **kw: events.append("native"),
     ))

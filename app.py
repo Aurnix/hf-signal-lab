@@ -10,22 +10,18 @@ import argparse
 import sys
 import threading
 import time
-import urllib.request
+from pathlib import Path
 import webbrowser
 
 import uvicorn
 
 
-def _wait_for_server(url: str, timeout_s: float = 15.0) -> bool:
+def _wait_for_server(server: uvicorn.Server, thread: threading.Thread, timeout_s: float = 30.0) -> bool:
+    """Only open a window if this process completed startup and bound its port."""
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=1.0) as resp:
-                if resp.status == 200:
-                    return True
-        except Exception:
-            time.sleep(0.15)
-    return False
+    while thread.is_alive() and not server.started and time.monotonic() < deadline:
+        thread.join(0.1)
+    return server.started and thread.is_alive()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,13 +36,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--web", action="store_true", help="Open in default browser instead of native window")
     parser.add_argument("--server-only", action="store_true", help="Run backend server only (no UI window)")
     parser.add_argument("--debug", action="store_true", help="Enable WebView DevTools")
+    parser.add_argument("--private", action="store_true",
+                        help="Discard native browser storage on exit (always on in practice). "
+                             "Does not remove station files, settings or saved downloads.")
     args = parser.parse_args(argv)
     desk = args.mail or args.network_lab
     if desk and args.host != "127.0.0.1":
         parser.error("Mail & Channels modes require --host 127.0.0.1")
     if args.port is None:
         args.port = 8767 if args.network_lab else 8766 if args.mail else 8765
-    if desk and not 1 <= args.port <= 65535:
+    if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
 
     application = "backend.main:app"
@@ -79,16 +78,9 @@ def main(argv: list[str] | None = None) -> int:
 
     url = f"http://127.0.0.1:{args.port}"
     try:
-        if desk:
-            # Wait for this process to finish its lifespan setup and bind.
-            # A probe could follow a proxy or open an unrelated server on a busy port.
-            while t.is_alive() and not server.started:
-                t.join(0.1)
-            ready = server.started and t.is_alive()
-        else:
-            ready = _wait_for_server(f"{url}/api/health")
-        if not ready:
-            print("ERROR: Aurnix Skywave backend failed to start.", file=sys.stderr)
+        if not _wait_for_server(server, t):
+            print(f"ERROR: Skywave could not start on port {args.port}. "
+                  "Check the server log or choose a different --port.", file=sys.stderr)
             return 1
 
         if args.web:
@@ -103,6 +95,14 @@ def main(argv: list[str] | None = None) -> int:
 
         import webview
 
+        # WebView2 shows Save As for the same user-initiated exports as --web.
+        webview.settings["ALLOW_DOWNLOADS"] = True
+        private = args.network_lab or args.private
+        # Never point a disposable webview at a persistent directory. The
+        # renderer may delete the entire private profile on shutdown.
+        storage = None if private else str(
+            Path.home() / ".hf-signal-lab" / "webview" / ("mail" if args.mail else "station")
+        )
         webview.create_window(
             title=title,
             url=url,
@@ -112,11 +112,10 @@ def main(argv: list[str] | None = None) -> int:
             background_color="#0b0e14",
             resizable=True,
         )
-        webview.start(debug=args.debug)
+        webview.start(debug=args.debug, private_mode=private, storage_path=storage)
     finally:
         server.should_exit = True
-        if desk:
-            t.join()  # Shut down the optional local practice hub and remove its files.
+        t.join(None if desk else 5)  # Always finish cleanup of the disposable practice hub.
     return 0
 
 
