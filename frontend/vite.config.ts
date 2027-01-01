@@ -21,7 +21,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
-      input: ["index.html", "mail.html"],
+      input: ["index.html", "mail.html", "hf.html"],
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) return;

@@ -11,6 +11,7 @@ export const tools = [
   ["profiles", "Station profiles", "Network", "new callsign create local switch"],
   ["node", "Courier node health", "Network", "worker relay status folder"],
   ["speed", "Wideband speed lab", "Network", "iq bandwidth bitrate simulation benchmark"],
+  ["hf-bench", "2.7 kHz HF bench", "Comms", "fireball radio 10 kbps simulation channel fading wav audio capture waveform modem ofdm single carrier bpsk reply receipt calibrate calibration tones passband binary payload local file endurance sustained paced"],
   ["mail", "Winlink email draft", "Comms", "winlink template compose message check-in supplies"],
   ["winlink-reader", "Read or reply to saved mail", "Comms", "email b2f b2 winlink messages grib files attachments"],
   ["fireball", "Fireball loopback", "Comms", "airtime modem compact receipt one second timing speed test wx2"],

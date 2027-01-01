@@ -2,6 +2,10 @@
 
 Skywave is a desktop workstation for local weather, HF propagation, off-grid forecasts and simulated communications. It continues HF Signal Lab on the same settings and packet formats. Existing installations still use `~/.hf-signal-lab` and the original browser storage keys. Browser data belongs to a particular host and port.
 
+## 2.7 kHz HF bench
+
+Run `python app.py --hf-bench --web` to open the standalone [Fireball bench and field log](HF_BENCH.md) on port 8768. From the workstation or focused desk, press **K** and search **HF WAV**. Compare four waveforms, time a sustained transfer, inspect a return window, check the audio passband and recover missing data from a second recording. The local bench requires the matching Fireball modem. It never plays audio, keys a transmitter or changes the mailbox.
+
 ## Mail & Channels
 
 Open **Mail (5)** and **Channels (6)** to use [Fireball Network](NETWORK.md). Queue callsign mail, chat in threads, send a photo preview, carry a file between stations and collect delivery receipts without a Winlink account. Open **K → Trusted IP mailbox** for a one-time exchange or an optional 15-minute live link with an approved node.

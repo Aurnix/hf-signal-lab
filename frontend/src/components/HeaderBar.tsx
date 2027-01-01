@@ -2,6 +2,7 @@ import { UnitPicker } from "./UnitPicker";
 import type { Counts } from "../network/useNetwork";
 import { ToolFinder } from "./ToolFinder";
 import { networkPages, type NetworkPage, type CommsTool } from "../tools";
+import { useHFBench } from "../hfBench/Host";
 import { RadioSnapshot } from "./RadioSnapshot";
 import { fmtTemp, fmtSpeed, fmtBaro } from "../units";
 import { FeedStatus } from "./FeedStatus";
@@ -105,6 +106,7 @@ export const HeaderBar: React.FC<Props> = ({
   onExitHfRx,
 }) => {
   const [now, setNow] = useState(() => new Date());
+  const openBench = useHFBench();
   const [editingCall, setEditingCall] = useState(false);
   const [callDraft, setCallDraft] = useState(config.callsign);
 
@@ -215,6 +217,7 @@ export const HeaderBar: React.FC<Props> = ({
           switch (tool) {
             case "compose": return onCompose();
             case "mailbox": return setMode("mail");
+            case "hf-bench": return openBench();
             case "exchange": case "transfer": case "ip-node": case "route":
             case "station-log": case "profiles": case "node": case "speed":
               return onNetworkTool(networkPages[tool]);

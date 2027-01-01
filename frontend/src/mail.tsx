@@ -5,6 +5,7 @@ import "./base.css";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { InboxContext } from "./inboxContext";
 import { WorkspaceProvider } from "./workspace";
+import { HFBenchHost, useHFBench } from "./hfBench/Host";
 import { findTools, networkPages, type NetworkPage } from "./tools";
 import type { UnitSystem } from "./types";
 import NetworkView from "./network/NetworkView";
@@ -24,7 +25,12 @@ function Guide({config,close,open,ready,focusSearch}:{
   const [query,search]=useState("");
   const ref=useRef<HTMLDialogElement>(null);
   const field=useRef<HTMLInputElement>(null);
-  const matches=findTools(query).filter(([, ,group])=>group==="Network");
+  const openBench=useHFBench();
+  const matches=findTools(query).filter(([key, ,group])=>key==="hf-bench" || (ready && group==="Network"));
+  function choose(key:string) {
+    if (key==="hf-bench") { close(); openBench(); }
+    else open(networkPages[key as keyof typeof networkPages]);
+  }
   useEffect(()=>{
     const dialog=ref.current!;
     dialog.showModal();
@@ -36,10 +42,10 @@ function Guide({config,close,open,ready,focusSearch}:{
     <header><h2 id="sd-help-title">Station tools</h2>
       <button aria-label="Close station tools" onClick={close}><X size={18}/></button>
     </header>
-    {ready && <label><Search size={17}/><input ref={field} type="search" aria-label="Find a network tool" placeholder="Find a tool…"
+    <label><Search size={17}/><input ref={field} type="search" aria-label="Find a network tool" placeholder="Find a tool…"
       value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{
-        if (e.key==="Enter" && matches.length) { e.preventDefault(); open(networkPages[matches[0][0] as keyof typeof networkPages]); }
-      }}/></label>}
+        if (e.key==="Enter" && matches.length) { e.preventDefault(); choose(matches[0][0]); }
+      }}/></label>
     {!query && <section>
       {config.practice ? <>
         <b>Practice with temporary stations</b>
@@ -55,10 +61,10 @@ function Guide({config,close,open,ready,focusSearch}:{
       </>}
       <p>Press 5 for Mail, 6 for Channels or K for tools.</p>
     </section>}
-    {ready && <nav aria-label="Matching network tools">{matches.map(([key,title])=>
-      <button key={key} onClick={()=>open(networkPages[key as keyof typeof networkPages])}>{title}<ChevronRight size={15}/></button>)}
+    <nav aria-label="Matching network tools">{matches.map(([key,title])=>
+      <button key={key} onClick={()=>choose(key)}>{title}<ChevronRight size={15}/></button>)}
       {!matches.length && <p>No network tools match your search.</p>}
-    </nav>}
+    </nav>
   </dialog>;
 }
 
@@ -136,7 +142,7 @@ function Start() {
     }).catch(err=>{if (active) setError(errorText(err));});
     return ()=>{active=false;};
   },[]);
-  if (config) return <WorkspaceProvider><StationDesk config={config}/></WorkspaceProvider>;
+  if (config) return <WorkspaceProvider><HFBenchHost><StationDesk config={config}/></HFBenchHost></WorkspaceProvider>;
   return <div className="fn-start">{error?<><p role="alert">{error}</p>
     <button onClick={()=>location.reload()}>Retry</button></>:<p role="status">Opening Skywave…</p>}</div>;
 }

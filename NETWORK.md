@@ -81,4 +81,6 @@ Queue fresh traffic before each comparison. Simulated HF compresses batches of s
 | Wideband | Up to 2 MiB of original envelopes per run. Simulated complex IQ packets up to 64 KiB. Choose a 25 kHz to 2 MHz profile with noise or multipath. |
 | Speed lab | Compare one seeded packet on all six profiles. A successful result requires CRC and exact recovered bytes. |
 
+For a separate 2.7 kHz experiment, choose **Exchange → HF bench** or press **K** and search for **HF WAV**. The [HF bench guide](HF_BENCH.md) covers channel comparisons, passband calibration, generated audio, recorded data and reply checks. The bench defaults to synthetic data and leaves the queue unchanged. **Local file** can carry a disposable test export. The audio is unencrypted, so use only non-private data.
+
 All timings are model results. Wideband includes no radio turnaround or link ACK. Use the independent station and channel settings when comparing results. Save any file before opening it in another program and verify its source.

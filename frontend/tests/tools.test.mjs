@@ -11,6 +11,10 @@ test("tool search finds tasks by intent and requires all terms", () => {
   assert.deepEqual(ids("fbn import"), ["transfer"]);
   assert.deepEqual(ids("trusted node"), ["ip-node"]);
   assert.deepEqual(ids("speed bandwidth"), ["speed"]);
+  assert.deepEqual(ids("HF WAV"), ["hf-bench"]);
+  assert.deepEqual(ids("paced endurance"), ["hf-bench"]);
+  assert.deepEqual(ids("calibrate passband"), ["hf-bench"]);
+  assert.deepEqual(ids("2.7 kHz bench"), ["hf-bench"]);
   assert.deepEqual(tools.filter(row=>row[2]==="Network").map(row=>row[0]),Object.keys(networkPages));
   assert.deepEqual(ids(" B2F  Reply "), ["winlink-reader"]);
   assert.deepEqual(ids("modem airtime"), ["fireball"]);
