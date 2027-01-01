@@ -466,13 +466,14 @@ async def locations_search(request: Request, q: str = Query(..., min_length=2)) 
 
 @app.post("/api/locations")
 async def locations_add(request: Request, body: LocationCreate) -> dict[str, Any]:
-    cfg = load_config()
     icao = body.icao
     if not icao:
         async with _use_http_client(request) as client:
             nearest = await find_nearest_metar_station(body.lat, body.lon, client=client)
         if nearest:
             icao = nearest["icao"]
+    # Another request may have saved settings or locations during the lookup.
+    cfg = load_config()
     created = add_location(
         cfg,
         {

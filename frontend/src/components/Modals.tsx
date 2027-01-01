@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { api, fmtBaro, fmtTemp, fmtVis, fmtWind } from "../api";
+import { createLocationSearch, emptyLocationSearch } from "../locationSearch";
 import type {
   AppConfig,
   DashboardPayload,
@@ -53,20 +54,56 @@ const COMPASS_16 = [
   "NNW",
 ];
 
-function useEscapeClose(onClose: () => void) {
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onCloseRef.current();
+function StationDialog({ label, help, onClose, onKeyDown, children }: {
+  label: string;
+  help: string;
+  onClose: () => void;
+  onKeyDown?: React.KeyboardEventHandler<HTMLDialogElement>;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  React.useLayoutEffect(() => {
+    const dialog = ref.current!;
+    const opener = document.activeElement;
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>("[data-initial-focus]")?.focus({ preventScroll: true });
+    return () => {
+      dialog.close();
+      if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
+        opener.focus({ preventScroll: true });
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  function handleKey(event: React.KeyboardEvent<HTMLDialogElement>) {
+    const dialog = event.currentTarget;
+    if (event.defaultPrevented || event.nativeEvent.isComposing ||
+        !(event.target instanceof Element) || event.target.closest("dialog") !== dialog) return;
+    if (event.key !== "Tab") return onKeyDown?.(event);
+
+    // The native modal makes the page inert. Wrap at the edges so Tab also
+    // stays inside the panel in a browser with focusable window controls.
+    const stops = Array.from(dialog.querySelectorAll<HTMLElement>(
+      "button, input, select, textarea, a[href], summary, [tabindex]"
+    )).filter(el => el.tabIndex >= 0 && !el.matches(":disabled") &&
+      el.closest("dialog") === dialog && el.getClientRects().length > 0);
+    const first = stops[0], last = stops.at(-1);
+    if (first && last && event.target === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  }
+
+  return <dialog ref={ref} className="modal-backdrop station-dialog" aria-label={label} data-help={help}
+    onKeyDown={handleKey}
+    onCancel={event => {
+      if (event.target !== event.currentTarget || event.defaultPrevented) return;
+      event.preventDefault();
+      onClose();
+    }}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    {children}
+  </dialog>;
 }
 
 function useCopyFeedback(durationMs = 1600) {
@@ -447,18 +484,21 @@ export const LocationModal: React.FC<{
   onAdded: (cfg: AppConfig) => void;
   onDeleted: (cfg: AppConfig) => void;
 }> = ({ config, onClose, onSelect, onAdded, onDeleted }) => {
-  const [query, setQuery] = useState("");
-  const [searching, setSearching] = useState(false);
-  const [results, setResults] = useState<SearchCandidate[]>([]);
+  const [view, setView] = useState(emptyLocationSearch);
   const [err, setErr] = useState<string | null>(null);
   const [highlightIdx, setHighlightIdx] = useState(-1);
-  const searchReqRef = useRef(0);
-  const debounceRef = useRef<number | null>(null);
-  const skipNextDebounceRef = useRef(false);
+  const [search] = useState(() => createLocationSearch(api.searchLocations, next => {
+    setView(next);
+    setErr(next.error);
+    if (!next.results.length) setHighlightIdx(-1);
+    else if (next.phase === "ready" && !next.error) setHighlightIdx(0);
+  }));
+  useEffect(() => search.cancel, [search]);
+  const { query, results } = view;
+  const searching = view.phase === "searching";
+  const saving = view.phase === "saving";
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
-
-  useEscapeClose(onClose);
 
   const activeLoc = useMemo(
     () => config.locations.find((l) => l.id === config.active_location_id) ?? config.locations[0] ?? null,
@@ -470,71 +510,6 @@ export const LocationModal: React.FC<{
     [config.locations]
   );
 
-  const runSearch = async (override?: string) => {
-    if (debounceRef.current != null) {
-      window.clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
-    const q = (override ?? query).trim();
-    if (q.length < 2) {
-      searchReqRef.current += 1;
-      setSearching(false);
-      setResults([]);
-      setErr(null);
-      setHighlightIdx(-1);
-      return;
-    }
-    const reqId = ++searchReqRef.current;
-    setSearching(true);
-    setErr(null);
-    try {
-      const res = await api.searchLocations(q);
-      if (reqId !== searchReqRef.current) return;
-      setResults(res.results);
-      setHighlightIdx(res.results.length > 0 ? 0 : -1);
-      if (res.results.length === 0) {
-        setErr("No matching city, ICAO station, Maidenhead grid, or coordinates found.");
-      }
-    } catch (e) {
-      if (reqId !== searchReqRef.current) return;
-      setErr(String(e));
-    } finally {
-      if (reqId === searchReqRef.current) setSearching(false);
-    }
-  };
-
-  // Automatic 350ms debounced live search when typing >= 2 characters
-  useEffect(() => {
-    if (skipNextDebounceRef.current) {
-      skipNextDebounceRef.current = false;
-      return;
-    }
-    const trimmed = query.trim();
-    if (debounceRef.current != null) {
-      window.clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
-    if (trimmed.length < 2) {
-      searchReqRef.current += 1;
-      setSearching(false);
-      setResults([]);
-      setErr(null);
-      setHighlightIdx(-1);
-      return;
-    }
-    debounceRef.current = window.setTimeout(() => {
-      debounceRef.current = null;
-      void runSearch(trimmed);
-    }, 350);
-    return () => {
-      if (debounceRef.current != null) {
-        window.clearTimeout(debounceRef.current);
-        debounceRef.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query]);
-
   useEffect(() => {
     if (highlightIdx >= 0 && rowRefs.current[highlightIdx]) {
       rowRefs.current[highlightIdx]?.scrollIntoView({ block: "nearest" });
@@ -542,31 +517,24 @@ export const LocationModal: React.FC<{
   }, [highlightIdx]);
 
   const handleClear = () => {
-    skipNextDebounceRef.current = true;
-    searchReqRef.current += 1;
-    if (debounceRef.current != null) {
-      window.clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
-    setQuery("");
-    setResults([]);
-    setErr(null);
-    setSearching(false);
-    setHighlightIdx(-1);
+    search.edit("");
     inputRef.current?.focus();
   };
 
-  const handleAdd = async (cand: SearchCandidate) => {
-    try {
-      const res = await api.addLocation({ ...cand, make_active: true });
-      onAdded(res.config);
-      onClose();
-    } catch (e) {
-      setErr(String(e));
-    }
+  const handleAdd = (cand: SearchCandidate) => search.choose(view, cand, async row => {
+    const res = await api.addLocation({ ...row, make_active: true });
+    onAdded(res.config);
+    onClose();
+  });
+
+  const selectSaved = (loc: SavedLocation) => {
+    if (saving || !search.isCurrent(view)) return;
+    onSelect(loc.id);
+    onClose();
   };
 
   const handleDelete = async (loc: SavedLocation) => {
+    if (saving || !search.isCurrent(view)) return;
     try {
       const res = await api.deleteLocation(loc.id);
       onDeleted(res.config);
@@ -575,9 +543,11 @@ export const LocationModal: React.FC<{
     }
   };
 
-  const navCount = results.length > 0 ? results.length : config.locations.length;
+  const browseSaved = !query.trim();
+  const navCount = browseSaved ? config.locations.length : results.length;
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || saving || !search.isCurrent(view)) return;
     if (e.key === "ArrowDown" && navCount > 0) {
       e.preventDefault();
       setHighlightIdx((prev) => (prev + 1) % navCount);
@@ -590,13 +560,13 @@ export const LocationModal: React.FC<{
     }
     if (e.key === "Enter") {
       e.preventDefault();
+      if (e.repeat) return;
       if (results.length > 0 && highlightIdx >= 0 && highlightIdx < results.length) {
         void handleAdd(results[highlightIdx]);
-      } else if (results.length === 0 && query.trim().length === 0 && highlightIdx >= 0 && highlightIdx < config.locations.length) {
-        onSelect(config.locations[highlightIdx].id);
-        onClose();
+      } else if (browseSaved && highlightIdx >= 0 && highlightIdx < config.locations.length) {
+        selectSaved(config.locations[highlightIdx]);
       } else {
-        void runSearch();
+        void search.search();
       }
     }
   };
@@ -608,8 +578,8 @@ export const LocationModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" data-help="home" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+    <StationDialog label="Home and saved locations" help="home" onClose={onClose}>
+      <div className="modal-card">
         <div className="panel-head">
           <span>HOME &amp; SAVED LOCATIONS · CITY · MAIDENHEAD · ICAO · LAT/LON</span>
           <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
@@ -640,14 +610,17 @@ export const LocationModal: React.FC<{
                   style={{ paddingLeft: 26, paddingRight: query ? 28 : 8 }}
                   placeholder='Try "Monterey", "FN10bs", "CM96bo", "KMRY", "EGLL", "Tokyo", or "40.79, -77.86"…'
                   value={query}
-                  autoFocus
-                  onChange={(e) => setQuery(e.target.value)}
+                  data-initial-focus
+                  aria-label="Search locations"
+                  readOnly={saving}
+                  onChange={(e) => search.edit(e.target.value)}
                   onKeyDown={handleInputKeyDown}
                 />
                 {query && (
                   <button
                     type="button"
                     onClick={handleClear}
+                    disabled={saving}
                     title="Clear search"
                     aria-label="Clear search"
                     style={{
@@ -670,8 +643,8 @@ export const LocationModal: React.FC<{
               </div>
               <button
                 className="btn-primary"
-                onClick={() => void runSearch()}
-                disabled={searching || query.trim().length < 2}
+                onClick={() => void search.search()}
+                disabled={saving || searching || query.trim().length < 2}
                 style={{ display: "inline-flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" }}
               >
                 <Search size={12} />
@@ -680,7 +653,7 @@ export const LocationModal: React.FC<{
             </div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap", fontSize: 10 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                <span style={{ color: "var(--text-mute)", fontWeight: 700 }}>
+                <span style={{ color: "var(--text-soft)", fontWeight: 700 }}>
                   PRESET EXAMPLES:
                 </span>
                 {LOCATION_EXAMPLES.map((ex) => (
@@ -688,24 +661,24 @@ export const LocationModal: React.FC<{
                     key={ex}
                     className="bracket-btn"
                     style={{ fontSize: 10, padding: "1px 6px" }}
-                    onClick={() => {
-                      skipNextDebounceRef.current = true;
-                      setQuery(ex);
-                      void runSearch(ex);
-                    }}
+                    disabled={saving}
+                    onClick={() => search.edit(ex, true)}
                   >
                     {ex}
                   </button>
                 ))}
               </div>
-              <span style={{ color: "var(--text-dim)", fontSize: 9.5 }}>
-                ↑/↓ navigate · Enter sets Home
+              <span role="status" style={{ color: "var(--text-dim)", fontSize: 9.5 }}>
+                {saving ? "Setting Home…" : searching ? "Searching…" : browseSaved || results.length
+                  ? "↑/↓ navigate · Enter sets Home" : query.trim().length < 2
+                    ? "Type at least 2 characters" : "Enter to search"}
               </span>
             </div>
           </div>
 
           {err && (
             <div
+              role="alert"
               style={{
                 color: "var(--err)",
                 background: "var(--err-bg)",
@@ -750,7 +723,9 @@ export const LocationModal: React.FC<{
                       rowRefs.current[idx] = el;
                     }}
                     className={`list-row ${isHi ? "active" : ""}`}
-                    onMouseEnter={() => setHighlightIdx(idx)}
+                    onMouseEnter={() => {
+                      if (!saving && search.isCurrent(view)) setHighlightIdx(idx);
+                    }}
                     onClick={() => void handleAdd(r)}
                   >
                     <div style={{ minWidth: 0, flex: 1 }}>
@@ -805,14 +780,14 @@ export const LocationModal: React.FC<{
             >
               <span>SAVED QTH LOCATIONS ({config.locations.length})</span>
               {activeLoc && (
-                <span style={{ color: "var(--text-mute)" }}>
+                <span style={{ color: "var(--text-soft)" }}>
                   BEARING / RANGE FROM {activeLoc.name.toUpperCase()}
                 </span>
               )}
             </div>
             {config.locations.map((loc, idx) => {
               const active = loc.id === config.active_location_id;
-              const isHi = results.length === 0 && idx === highlightIdx;
+              const isHi = browseSaved && idx === highlightIdx;
               const distText = active
                 ? "BEACON POSITION"
                 : rangeFromQth(loc.lat, loc.lon);
@@ -820,7 +795,7 @@ export const LocationModal: React.FC<{
                 <div
                   key={loc.id}
                   ref={(el) => {
-                    if (results.length === 0) rowRefs.current[idx] = el;
+                    if (browseSaved) rowRefs.current[idx] = el;
                   }}
                   className={`list-row ${active || isHi ? "active" : ""}`}
                   style={
@@ -829,15 +804,12 @@ export const LocationModal: React.FC<{
                       : undefined
                   }
                   onMouseEnter={() => {
-                    if (results.length === 0) setHighlightIdx(idx);
+                    if (browseSaved) setHighlightIdx(idx);
                   }}
                 >
                   <div
                     style={{ flex: 1, minWidth: 0 }}
-                    onClick={() => {
-                      onSelect(loc.id);
-                      onClose();
-                    }}
+                    onClick={() => selectSaved(loc)}
                   >
                     <div className="list-title">{loc.name}</div>
                     <div className="list-sub">
@@ -869,10 +841,8 @@ export const LocationModal: React.FC<{
                     ) : (
                       <button
                         className="bracket-btn"
-                        onClick={() => {
-                          onSelect(loc.id);
-                          onClose();
-                        }}
+                        disabled={saving}
+                        onClick={() => selectSaved(loc)}
                       >
                         SET HOME
                       </button>
@@ -881,7 +851,7 @@ export const LocationModal: React.FC<{
                       <button
                         className="bracket-btn"
                         style={{ color: active ? "var(--text-dim)" : "var(--err)" }}
-                        disabled={active}
+                        disabled={saving || active}
                         onClick={() => void handleDelete(loc)}
                         title={active ? "Set another location as Home before removing this one" : "Remove saved location"}
                         aria-label={active ? "Set another Home before removing this location" : `Remove ${loc.name}`}
@@ -896,7 +866,7 @@ export const LocationModal: React.FC<{
           </div>
         </div>
       </div>
-    </div>
+    </StationDialog>
   );
 };
 
@@ -914,8 +884,6 @@ export const PwsModal: React.FC<{
   const [err, setErr] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const { copiedKey, copyText } = useCopyFeedback();
-
-  useEscapeClose(onClose);
 
   const busy = busyAction != null;
   const { report, offline } = useStationReport(homeReading, busy);
@@ -997,8 +965,8 @@ export const PwsModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" data-help="health" onClick={onClose}>
-      <div className="modal-card" role="dialog" aria-modal="true" aria-label="Local personal weather station" onClick={(e) => e.stopPropagation()}>
+    <StationDialog label="Local personal weather station" help="health" onClose={onClose}>
+      <div className="modal-card">
         <div className="panel-head">
           <span>LOCAL PERSONAL WEATHER STATION</span>
           <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
@@ -1164,6 +1132,7 @@ export const PwsModal: React.FC<{
               <input
                 className="input-field"
                 placeholder="MAC Address (optional)"
+                aria-label="MAC address (optional)"
                 value={form.ambient_mac}
                 onChange={(e) => setForm({ ...form, ambient_mac: e.target.value })}
               />
@@ -1175,6 +1144,7 @@ export const PwsModal: React.FC<{
               <input
                 className="input-field"
                 placeholder="WU Station ID (e.g. KPASTATE12)"
+                aria-label="WU station ID"
                 value={form.wu_station_id}
                 onChange={(e) => setForm({ ...form, wu_station_id: e.target.value })}
               />
@@ -1193,6 +1163,7 @@ export const PwsModal: React.FC<{
             <input
               className="input-field"
               placeholder="http://10.0.0.x:8080/weather.json (Ecowitt/tempf/humidity/baromrelin keys)"
+              aria-label="Custom JSON endpoint URL"
               value={form.custom_url}
               onChange={(e) => setForm({ ...form, custom_url: e.target.value })}
             />
@@ -1346,7 +1317,7 @@ export const PwsModal: React.FC<{
             </div>
           )}
 
-          {err && <div style={{ color: "var(--err)", fontSize: 11 }}>{err}</div>}
+          {err && <div role="alert" style={{ color: "var(--err)", fontSize: 11 }}>{err}</div>}
 
         </div>
           <div className="station-actions">
@@ -1370,7 +1341,7 @@ export const PwsModal: React.FC<{
             </div>
           </div>
       </div>
-    </div>
+    </StationDialog>
   );
 };
 
@@ -1384,8 +1355,6 @@ export const ThemeModal: React.FC<{
   const [jsonText, setJsonText] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
-
-  useEscapeClose(onClose);
 
   const swatchTokens = useMemo(
     () => [
@@ -1441,8 +1410,8 @@ export const ThemeModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" data-help="field" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+    <StationDialog label="OpenX6X00 theme import and export" help="field" onClose={onClose}>
+      <div className="modal-card">
         <div className="panel-head">
           <span>OPENX6X00 THEME.JSON IMPORT / EXPORT BRIDGE</span>
           <button className="bracket-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
@@ -1558,17 +1527,20 @@ export const ThemeModal: React.FC<{
               className="input-field"
               style={{ marginBottom: 6 }}
               placeholder="Theme ID (e.g. my_ops_theme)"
+              aria-label="Theme ID"
               value={themeId}
               onChange={(e) => setThemeId(e.target.value)}
             />
             <textarea
               className={`input-field ${jsonStatus && !jsonStatus.valid ? "invalid" : ""}`}
               rows={8}
+              aria-label="OpenX6X00 theme JSON"
+              aria-invalid={!!jsonStatus && !jsonStatus.valid}
               placeholder='Paste OpenX6X00 theme.json here ({"colors": {"bg": "...", ...}, "waterfall": [...]})'
               value={jsonText}
               onChange={(e) => setJsonText(e.target.value)}
             />
-            {err && <div style={{ color: "var(--err)", marginTop: 4, fontSize: 11 }}>{err}</div>}
+            {err && <div role="alert" style={{ color: "var(--err)", marginTop: 4, fontSize: 11 }}>{err}</div>}
           </div>
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
@@ -1585,7 +1557,7 @@ export const ThemeModal: React.FC<{
           </div>
         </div>
       </div>
-    </div>
+    </StationDialog>
   );
 };
 
@@ -1626,7 +1598,7 @@ const MiniTempSparkline: React.FC<{ hourly: HourlyPoint[]; units: UnitSystem }> 
           border: "1px solid var(--border)",
           borderRadius: 3,
           fontSize: 10,
-          color: "var(--text-mute)",
+          color: "var(--text-soft)",
           textAlign: "center",
           flex: 1,
           display: "flex",
@@ -1911,8 +1883,6 @@ export const X6100PreviewModal: React.FC<{
   const [showPixelGrid, setShowPixelGrid] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const { copiedKey, copyText } = useCopyFeedback();
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
   const cur = dashboard?.weather.current;
   const loc = dashboard?.location;
@@ -1979,42 +1949,6 @@ export const X6100PreviewModal: React.FC<{
     return () => window.clearInterval(id);
   }, []);
 
-  // Keyboard shortcuts: F1–F5 or 1–5 flip softkey pages; Esc closes modal
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
-        return;
-      }
-      const keyMap: Record<string, typeof page> = {
-        F1: "obs",
-        "1": "obs",
-        F2: "f48",
-        "2": "f48",
-        F3: "swx",
-        "3": "swx",
-        F4: "alrt",
-        "4": "alrt",
-        F5: "wire",
-        "5": "wire",
-      };
-      const next = keyMap[e.key];
-      if (next) {
-        e.preventDefault();
-        setPage(next);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   const softkeys: { id: typeof page; key: string; label: string }[] = [
     { id: "obs", key: "F1", label: "F1 · OBS" },
     { id: "f48", key: "F2", label: "F2 · 48H GRID" },
@@ -2022,6 +1956,18 @@ export const X6100PreviewModal: React.FC<{
     { id: "alrt", key: "F4", label: `F4 · ALRT (${alerts.length})` },
     { id: "wire", key: "F5", label: "F5 · WIRE" },
   ];
+
+  const handlePageKey = (event: React.KeyboardEvent<HTMLDialogElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target instanceof HTMLElement &&
+        (event.target.isContentEditable || event.target.matches("input, textarea, select"))) return;
+    const next = softkeys.find(item => event.key === item.key || event.key === item.key.slice(1));
+    if (!next) return;
+    event.preventDefault();
+    setPage(next.id);
+    // The focused action may disappear with its page. Keep the next key in the preview.
+    event.currentTarget.querySelector<HTMLButtonElement>(`[data-softkey="${next.key}"]`)?.focus();
+  };
 
   const aqiVal = dashboard?.weather.aqi?.us_aqi ?? null;
   const aqiColor =
@@ -2331,7 +2277,7 @@ export const X6100PreviewModal: React.FC<{
                   <span style={{ color: "var(--text-head)", fontWeight: 700, fontSize: 9 }}>
                     RAW METAR ({dashboard?.weather.metar?.icao || "OBS"})
                   </span>
-                  <span style={{ color: "var(--text-mute)", fontSize: 8.5 }}>
+                  <span style={{ color: "var(--text-soft)", fontSize: 8.5 }}>
                     L4 {bundle?.metrics.fireball_l4_est_bytes ?? "—"}B ({bundle?.metrics.effective_ratio ?? "—"}x)
                   </span>
                 </div>
@@ -2628,6 +2574,9 @@ export const X6100PreviewModal: React.FC<{
         {softkeys.map((b) => (
           <button
             key={b.id}
+            data-softkey={b.key}
+            aria-pressed={page === b.id}
+            aria-keyshortcuts={b.key + " " + b.key.slice(1)}
             className={`bracket-btn ${page === b.id ? "active" : ""}`}
             style={{
               height: "100%",
@@ -2664,8 +2613,8 @@ export const X6100PreviewModal: React.FC<{
   );
 
   return (
-    <div className="modal-backdrop" data-help="preview" onClick={onClose}>
-      <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
+    <StationDialog label="Xiegu X6100 device preview" help="preview" onClose={onClose} onKeyDown={handlePageKey}>
+      <div className="modal-card wide">
         <div className="panel-head">
           <span>
             XIEGU X6100 ON-DEVICE COMPANION PREVIEW (800×480 LVGL TARGET · THEME:{" "}
@@ -2813,6 +2762,8 @@ export const X6100PreviewModal: React.FC<{
                     <button
                       key={b.id}
                       type="button"
+                      aria-label={b.label}
+                      aria-pressed={isActive}
                       onClick={() => setPage(b.id)}
                       style={{
                         height: 28,
@@ -2863,7 +2814,7 @@ export const X6100PreviewModal: React.FC<{
           </div>
         </div>
       </div>
-    </div>
+    </StationDialog>
   );
 };
 
@@ -2876,8 +2827,6 @@ export const PayloadModal: React.FC<{
   const [searchTerm, setSearchTerm] = useState("");
   const [filterOnly, setFilterOnly] = useState(true);
   const { copiedKey, copyText } = useCopyFeedback();
-
-  useEscapeClose(onClose);
 
   const lines = useMemo(() => content.split("\n"), [content]);
   const byteCount = useMemo(() => utf8ByteLength(content), [content]);
@@ -2917,8 +2866,8 @@ export const PayloadModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" data-help="binary" onClick={onClose}>
-      <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
+    <StationDialog label={`Payload inspector · ${title}`} help="binary" onClose={onClose}>
+      <div className="modal-card wide">
         <div className="panel-head">
           <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {title}
@@ -2944,6 +2893,8 @@ export const PayloadModal: React.FC<{
                 className="input-field"
                 style={{ paddingLeft: 26, paddingRight: searchTerm ? 26 : 8, fontSize: 11.5 }}
                 placeholder="Search / filter lines…"
+                aria-label="Search or filter payload lines"
+                data-initial-focus
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
@@ -2970,7 +2921,7 @@ export const PayloadModal: React.FC<{
             </div>
 
             {needle && (
-              <span className={`pill ${matchCount > 0 ? "warn" : "err"}`} style={{ fontSize: 9.5 }}>
+              <span role="status" className={`pill ${matchCount > 0 ? "warn" : "err"}`} style={{ fontSize: 9.5 }}>
                 {matchCount} / {lines.length} MATCH{matchCount === 1 ? "" : "ES"}
               </span>
             )}
@@ -2980,6 +2931,7 @@ export const PayloadModal: React.FC<{
               className={`bracket-btn ${filterOnly ? "active" : ""}`}
               style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10, padding: "4px 7px" }}
               onClick={() => setFilterOnly((v) => !v)}
+              aria-pressed={filterOnly}
               title={filterOnly ? "Showing matching lines only" : "Showing all lines with highlights"}
             >
               {filterOnly ? <Filter size={11} /> : <Highlighter size={11} />}
@@ -3009,6 +2961,9 @@ export const PayloadModal: React.FC<{
 
           <pre
             className="code-pre"
+            tabIndex={0}
+            aria-label="Payload lines"
+            role="region"
             style={{
               maxHeight: "62vh",
               padding: 0,
@@ -3066,6 +3021,6 @@ export const PayloadModal: React.FC<{
           </pre>
         </div>
       </div>
-    </div>
+    </StationDialog>
   );
 };

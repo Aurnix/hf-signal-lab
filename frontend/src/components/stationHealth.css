@@ -41,6 +41,7 @@
 .station-health summary, .station-setup summary { cursor: pointer; font-weight: 600; }
 .station-setup summary { color: var(--text-value); font-size: 12px; padding: 5px 0; }
 .station-setup > div { display: grid; gap: 8px; }
+.station-setup input[type="checkbox"] { flex: 0 0 24px; width: 24px; height: 24px; cursor: pointer; }
 .station-actions { justify-content: space-between; padding: 8px; border-top: 1px solid var(--border); }
 .station-actions > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .station-body > * { flex-shrink: 0; }
