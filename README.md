@@ -1,4 +1,4 @@
-# Aurnix Skywave
+# Skywave
 
 Skywave is a desktop workstation for local weather, HF propagation, off-grid forecasts and simulated communications. It continues HF Signal Lab on the same settings and packet formats. Existing installations still use `~/.hf-signal-lab` and the original browser storage keys. Browser data belongs to a particular host and port.
 
