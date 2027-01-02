@@ -11,7 +11,7 @@ import { FeedStatus } from "./FeedStatus";
 import { OperatorHelp } from "./OperatorHelp";
 import { FieldPicker, type useFieldDisplay } from "./FieldMode";
 import { stationView } from "../station";
-import { feedSummary, modelPressureDrop, simulatedPws } from "../feeds";
+import { feedRows, feedSummary, modelPressureDrop, simulatedPws } from "../feeds";
 import React, { useEffect, useState } from "react";
 import {
   HardDrive,
@@ -27,7 +27,7 @@ import { fmtCoords, fmtFreqMHz } from "../api";
 import type {
   AppConfig,
   AppMode,
-  DashboardPayload,
+  WeatherSnapshot,
   HFStation,
   SavedLocation,
   ThemePack,
@@ -54,7 +54,7 @@ export interface Props {
   activeStation: HFStation;
   themes: ThemePack[];
   activeTheme: ThemePack;
-  dashboard: DashboardPayload | null;
+  dashboard: WeatherSnapshot | null;
   loading: boolean;
   failed: boolean;
   onRefresh: () => void;
@@ -84,6 +84,33 @@ function formatModelLabel(model: string): string {
   }
 }
 
+// Only these two labels need to repaint every second.
+function StationClock({zone}: {zone?: string | null}) {
+  const [now, setNow] = useState(() => new Date());
+  const formatter = React.useMemo(() => {
+    if (!zone || zone === "auto") return null;
+    try {
+      return new Intl.DateTimeFormat("en-US", {
+        timeZone: zone, hour12: false, hour: "2-digit", minute: "2-digit",
+        second: "2-digit", timeZoneName: "short",
+      });
+    } catch { return null; }
+  }, [zone]);
+  useEffect(() => {
+    const tick = () => { if (!document.hidden) setNow(new Date()); };
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+  return <>
+    <time className="sky-utc">{now.toISOString().slice(11, 19)} UTC</time>
+    <span className="sky-local">{formatter?.format(now) ?? now.toTimeString().slice(0, 8)}</span>
+  </>;
+}
+
 export const HeaderBar: React.FC<Props> = ({
   field, onGuide, onBriefing, onOverview, onDispatchTask, onWeatherDesk, findTools, onCommsTool, onNetworkTool, onCompose, network,
   mode,
@@ -110,7 +137,8 @@ export const HeaderBar: React.FC<Props> = ({
   onOpenOffline,
   onExitHfRx,
 }) => {
-  const [now, setNow] = useState(() => new Date());
+  const now = Date.now();
+  const [, checkExpiry] = React.useReducer(n => n + 1, 0);
   const shortcuts = useStationShortcuts();
   const openBench = useHFBench();
   const [editingCall, setEditingCall] = useState(false);
@@ -121,46 +149,21 @@ export const HeaderBar: React.FC<Props> = ({
   }, [config.callsign]);
 
   useEffect(() => {
-    const tick = () => {
-      if (!document.hidden) setNow(new Date());
-    };
-    const onVisibility = () => {
-      if (!document.hidden) setNow(new Date());
-    };
-    const id = window.setInterval(tick, 1000);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
-
-  const utcStr = now.toISOString().slice(11, 19) + " UTC";
-  let localStr = now.toTimeString().slice(0, 8);
-  try {
-    const tz = dashboard?.weather?.timezone || activeLocation.timezone;
-    if (tz && tz !== "auto") {
-      localStr = new Intl.DateTimeFormat("en-US", {
-        timeZone: tz,
-        hour12: false,
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        timeZoneName: "short",
-      }).format(now);
-    }
-  } catch {
-    // fallback to system local
-  }
-
-  const summary = feedSummary(dashboard, failed, now.getTime());
+    if (!dashboard) return;
+    const next = Math.min(...feedRows(dashboard).map(([, feed]) =>
+      Date.parse(feed.expires_at ?? "")).filter(deadline => deadline > now));
+    if (!Number.isFinite(next)) return;
+    const timer = window.setTimeout(checkExpiry, Math.min(2_147_483_647, Math.max(1, next - Date.now())));
+    return () => window.clearTimeout(timer);
+  }, [dashboard, now]);
+  const summary = feedSummary(dashboard, failed, now);
   const modelTier = dashboard?.synoptic?.model_tier || "GRID —";
   const isHrrrTier = modelTier.toUpperCase().includes("HRRR");
   const hfRxMeta = dashboard?.hf_rx_meta?.active ? dashboard.hf_rx_meta : null;
   const view = stationView(homeLocation, activeLocation, hfRxMeta);
   const viewDetails = `${activeLocation.name} · ${activeLocation.grid} · ${fmtCoords(activeLocation.lat, activeLocation.lon)}`;
   const offlineReadyPct = dashboard?.offline_readiness?.ready_score_pct ?? 0;
-  const pressureDrop = failed ? null : modelPressureDrop(dashboard, now.getTime());
+  const pressureDrop = failed ? null : modelPressureDrop(dashboard, now);
 
   // IARU-calibrated S-meter: S9 = -73 dBm, 6 dB per S-unit below S9
   const baseS =
@@ -374,7 +377,7 @@ export const HeaderBar: React.FC<Props> = ({
         {current.wind_kt != null && <><Wind size={14}/>{current.wind_kt ? current.wind_dir_card : ""} {fmtSpeed(current.wind_kt, config.units)}</>}
       </div>}
       <div className="sky-side">
-          <FeedStatus data={dashboard} now={now.getTime()} failed={failed} loading={loading} retry={onRefresh}
+          <FeedStatus data={dashboard} now={now} failed={failed} loading={loading} retry={onRefresh}
             prefix={mode === "mail" || mode === "channels" ? "Weather · " : ""} />
 
         <button className="chrome-btn sky-sync" onClick={onRefresh} disabled={loading}
@@ -409,8 +412,7 @@ export const HeaderBar: React.FC<Props> = ({
                 {mode === "mail" || mode === "channels" ? "Home call " : "CALL: "}<strong style={{ color: "var(--text-value)" }}>{config.callsign}</strong>
               </button>
             )}
-        <time className="sky-utc">{utcStr}</time>
-        <span className="sky-local">{localStr}</span>
+        <StationClock zone={dashboard?.weather.timezone || activeLocation.timezone}/>
       </div>
     </div>
     <dialog ref={settings} className="display-dialog sky-settings" aria-label="Station settings">

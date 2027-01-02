@@ -1,7 +1,7 @@
 import React, { useId } from "react";
 import { ArrowRight, Bell, BookOpenText, ChevronLeft, ChevronRight, CloudMoon, CloudRain, CloudOff, Database,
   MapPin, Maximize2, Moon, RefreshCw, Thermometer, Wind } from "lucide-react";
-import type { DashboardPayload, FeedHealth, SavedLocation, UnitSystem } from "../types";
+import type { WeatherSnapshot, FeedHealth, SavedLocation, UnitSystem } from "../types";
 import { packetLabel, simulatedPws } from "../feeds";
 import { fmtBaro, fmtSpeed, fmtTemp } from "../units";
 import { alertLine, chance, degrees, highlights, percent, relative, slots, sourceState, stamp, temperature,
@@ -15,7 +15,7 @@ import "./stationOverview.css";
 
 interface Props {
   desk: Desk;
-  dashboard: DashboardPayload | null;
+  dashboard: WeatherSnapshot | null;
   location: SavedLocation;
   homeId: string;
   units: UnitSystem;
@@ -209,7 +209,7 @@ function Forecast({ dashboard: d, units, failed, now, onBriefing, onOffline }: P
     </section>
     <section className="ov-peaks">
       <div className="ov-row"><h2>{n ? "Forecast highlights" : "Working offline"}</h2>
-        <button type="button" onClick={onBriefing} disabled={!d}><BookOpenText/> Briefing</button></div>
+        <button type="button" onClick={onBriefing} disabled={!d?.wx_bundle}><BookOpenText/> Briefing</button></div>
       {n === 0 ? <p>Use the off-grid toolkit to import a saved report or check cached forecast hours. Check the report time and location before using it. Live alerts require a separate check.</p> :
         <div className="ov-links">{metrics.map(({label, row, value},i) => {
           const Icon = icons[i];

@@ -1,4 +1,4 @@
-import type { DashboardPayload, HourlyPoint, WeatherAlert, WeatherPayload } from "./types";
+import type { WeatherSnapshot, HourlyPoint, WeatherAlert, WeatherPayload } from "./types";
 import { effectiveState } from "./feeds.ts";
 import { forecastSymbol } from "./weatherSymbol.ts";
 
@@ -21,7 +21,7 @@ export function hasSurface(c: WeatherPayload["current"]) {
 }
 
 // Include every source contributing a displayed metric, even a single humidity reading.
-export function surfaceState(d: DashboardPayload | null, now: number) {
+export function surfaceState(d: WeatherSnapshot | null, now: number) {
   const health = d?.weather.health;
   const base = effectiveState(health?.surface,now);
   if (!d || base !== "fresh" || d.hf_rx_meta?.active) return base;

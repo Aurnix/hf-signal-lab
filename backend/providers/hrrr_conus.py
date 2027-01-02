@@ -438,7 +438,15 @@ def get_cached_fhrs() -> list[int]:
     return sorted(h for h in found if h in AVAILABLE_FHRS)
 
 
-def get_cached_hrrr(fhr: int = 0) -> dict[str, Any] | None:
+def _read_cached_hrrr(fhr: int, cycle: tuple[str, int] | None) -> dict[str, Any] | None:
+    if cycle is not None:
+        exact = _load_npz(_cycle_cache_path(*cycle, fhr))
+        if exact is not None:
+            return exact
+    return _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
+
+
+async def get_cached_hrrr(fhr: int = 0) -> dict[str, Any] | None:
     """Non-blocking RAM/disk check for a cached HRRR grid at forecast hour `fhr`."""
     if eccodes is None:
         return None
@@ -446,17 +454,12 @@ def get_cached_hrrr(fhr: int = 0) -> dict[str, Any] | None:
     cur = _HRRR_STATES.get(fhr)
     if cur is not None:
         return cur
-    if _ACTIVE_CYCLE is not None:
-        ymd, cyc = _ACTIVE_CYCLE
-        exact = _load_npz(_cycle_cache_path(ymd, cyc, fhr))
-        if exact is not None:
-            _HRRR_STATES[fhr] = exact
-            return exact
-    disk = _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
-    if disk is not None:
-        _HRRR_STATES[fhr] = disk
-        return disk
-    return None
+    cycle = _ACTIVE_CYCLE
+    disk = await asyncio.to_thread(_read_cached_hrrr, fhr, cycle)
+    if disk is not None and cycle == _ACTIVE_CYCLE:
+        # A background download may have completed while the file was read.
+        return _HRRR_STATES.setdefault(fhr, disk)
+    return _HRRR_STATES.get(fhr)
 
 
 async def _ensure_active_cycle(
@@ -490,7 +493,7 @@ async def _ensure_active_cycle(
 
         _LAST_CYCLE_CHECK = time.monotonic()
         if _ACTIVE_CYCLE is None:
-            disk = _load_newest_disk_cache(0, max_age_s=_DISK_MAX_AGE_S)
+            disk = await asyncio.to_thread(_load_newest_disk_cache, 0, max_age_s=_DISK_MAX_AGE_S)
             if disk is not None:
                 _ACTIVE_CYCLE = (disk["cycle_ymd"], disk["cycle_hour"])
                 _HRRR_STATES[0] = disk
@@ -528,7 +531,7 @@ async def ensure_hrrr_conus(
     try:
         cycle = stage_cycle or await _ensure_active_cycle(client, force_refresh=force_refresh)
         if cycle is None:
-            return _HRRR_STATES.get(fhr) or _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
+            return _HRRR_STATES.get(fhr) or await asyncio.to_thread(_load_newest_disk_cache, fhr, max_age_s=_DISK_MAX_AGE_S)
         ymd, cyc = cycle
 
         async with _get_fhr_lock(fhr):
@@ -539,7 +542,7 @@ async def ensure_hrrr_conus(
 
             cache_path = _cycle_cache_path(ymd, cyc, fhr)
             if not force_refresh and cache_path.exists():
-                disk_loaded = _load_npz(cache_path)
+                disk_loaded = await asyncio.to_thread(_load_npz, cache_path)
                 if disk_loaded is not None and disk_loaded["cycle_id"] == target_id:
                     if stage_cycle is None:
                         _HRRR_STATES[fhr] = disk_loaded
@@ -570,13 +573,13 @@ async def ensure_hrrr_conus(
                     continue
 
             if chosen is None:
-                return None if stage_cycle else cur or _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
+                return None if stage_cycle else cur or await asyncio.to_thread(_load_newest_disk_cache, fhr, max_age_s=_DISK_MAX_AGE_S)
 
             c_ymd, c_cyc, grib_url, ranges = chosen
             cycle_id = f"{c_ymd}_{c_cyc:02d}z_f{fhr:02d}"
             cache_path = _cycle_cache_path(c_ymd, c_cyc, fhr)
             if extra_h and not force_refresh and cache_path.exists():
-                disk_loaded = _load_npz(cache_path)
+                disk_loaded = await asyncio.to_thread(_load_npz, cache_path)
                 if disk_loaded is not None and disk_loaded["cycle_id"] == cycle_id:
                     _HRRR_STATES[fhr] = disk_loaded
                     return disk_loaded
@@ -615,7 +618,7 @@ async def ensure_hrrr_conus(
                 _HRRR_STATES[fhr] = state
             return state
     except Exception:
-        return None if stage_cycle else _HRRR_STATES.get(fhr) or _load_newest_disk_cache(fhr, max_age_s=_DISK_MAX_AGE_S)
+        return None if stage_cycle else _HRRR_STATES.get(fhr) or await asyncio.to_thread(_load_newest_disk_cache, fhr, max_age_s=_DISK_MAX_AGE_S)
     finally:
         if close_client:
             await client.aclose()

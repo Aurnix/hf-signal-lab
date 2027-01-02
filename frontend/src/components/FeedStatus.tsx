@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import type { DashboardPayload } from "../types";
+import type { WeatherSnapshot } from "../types";
 import { effectiveState, feedRows, feedSummary } from "../feeds";
 
 const names: Record<string, string> = {
@@ -15,7 +15,7 @@ function utc(value?: string | null) {
 
 export function FeedStatus({ data, now, failed, loading, retry, prefix }: {
   prefix?: string;
-  data: DashboardPayload | null; now: number; failed: boolean; loading: boolean; retry: () => void;
+  data: WeatherSnapshot | null; now: number; failed: boolean; loading: boolean; retry: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const label = feedSummary(data, failed, now);
@@ -48,7 +48,8 @@ export function FeedStatus({ data, now, failed, loading, retry, prefix }: {
                     <td data-state={state}>{state}</td><td>{utc(h.received_at)}</td><td>{utc(h.observed_at)}</td></tr>;
                 })}</tbody>
               </table>
-              <p>Map · {data.synoptic?.model_tier ?? "Unavailable"} · {data.synoptic?.grid_state ?? (data.synoptic ? "model grid" : "unavailable")}</p>
+              {loading && !data.wx_bundle ? <p>Loading map, marine and space weather data…</p> :
+                <p>Map · {data.synoptic?.model_tier ?? "Unavailable"} · {data.synoptic?.grid_state ?? (data.synoptic ? "model grid" : "unavailable")}</p>}
               <p>Retrieval time records a successful fetch. Observation time appears when supplied.
                 Stale values may come from cache. Missing readings display as —.</p>
             </>

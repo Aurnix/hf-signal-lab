@@ -130,6 +130,9 @@ def _with_frontend(app: FastAPI, filename: str, name: str) -> FastAPI:
         path = DIST / "assets" / name
         if not path.is_file() or path.resolve().parent != (DIST / "assets").resolve():
             raise HTTPException(404)
-        return FileResponse(path)
+        headers = {}
+        if re.search(r"-[\w-]{8}\.(?:js|css)$", name):
+            headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        return FileResponse(path, headers=headers)
 
     return app

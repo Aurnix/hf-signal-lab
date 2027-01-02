@@ -1147,26 +1147,24 @@ async def _build_from_gridded_slice(
     qth_forecast: dict[str, Any] | None,
     hrrr_warming: bool = False,
     extra_fields: dict[str, Any] | None = None,
+    overlays: tuple[dict[str, Any], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Build a synoptic payload from a locally sliced GFS or HRRR grid + live radar & METARs."""
-    tasks: list[Any] = [fetch_rainviewer_manifest(client)]
-    if include_live_metars:
-        tasks.append(
-            fetch_bbox_metars(
-                lat_min,
-                lon_min,
-                lat_max,
-                lon_max,
-                client,
-                max_stations=metar_max,
-                min_dlat=metar_dlat,
-                min_dlon=metar_dlon,
-                cache_prefix=metar_prefix,
+    if overlays is None:
+        tasks: list[Any] = [fetch_rainviewer_manifest(client)]
+        if include_live_metars:
+            tasks.append(
+                fetch_bbox_metars(
+                    lat_min, lon_min, lat_max, lon_max, client,
+                    max_stations=metar_max, min_dlat=metar_dlat, min_dlon=metar_dlon,
+                    cache_prefix=metar_prefix,
+                )
             )
-        )
-    res = await asyncio.gather(*tasks, return_exceptions=True)
-    rv_res = res[0]
-    metar_res = res[1] if len(res) > 1 else []
+        res = await asyncio.gather(*tasks, return_exceptions=True)
+        rv_res = res[0]
+        metar_res = res[1] if len(res) > 1 else []
+    else:
+        rv_res, metar_res = overlays
     rv_payload = rv_res if isinstance(rv_res, dict) else _empty_rainviewer()
     if "nexrad_hd_tile_url" not in rv_payload:
         rv_payload = {**rv_payload, "nexrad_hd_tile_url": NEXRAD_HD_TILE_URL}
@@ -1289,6 +1287,7 @@ async def _build_from_gfs_global(
     qth_lat: float | None = None,
     qth_lon: float | None = None,
     hrrr_warming: bool = False,
+    overlays: tuple[dict[str, Any], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Slice global 0.25° NOAA GFS arrays locally (<15ms, zero rate limits) + merge live radar & METARs."""
     sl = gfs_global.slice_gfs_region(
@@ -1324,6 +1323,7 @@ async def _build_from_gfs_global(
         grid_resolution=f"GFS 0.25° ({sl['cycle_short']})",
         qth_forecast=qth_forecast,
         hrrr_warming=hrrr_warming,
+        overlays=overlays,
     )
 
 
@@ -1343,8 +1343,21 @@ async def get_synoptic_map(
     if client is None:
         client = httpx.AsyncClient(timeout=14.0, headers=HEADERS)
     try:
+        overlays = None
         if USE_GLOBAL_GFS:
-            gfs_state = await gfs_global.ensure_global_gfs(client)
+            # The regional bounds are already known. Fetch radar and airport
+            # observations during the grid download, also reusing them on fallback.
+            gfs_state, radar, metars = await asyncio.gather(
+                gfs_global.ensure_global_gfs(client),
+                fetch_rainviewer_manifest(client),
+                fetch_bbox_metars(lat_min, lon_min, lat_max, lon_max, client,
+                                  max_stations=36, min_dlat=0.9, min_dlon=1.25, cache_prefix="rmetar"),
+                return_exceptions=True,
+            )
+            overlays = (radar if isinstance(radar, dict) else _empty_rainviewer(),
+                        metars if isinstance(metars, list) else [])
+            if isinstance(gfs_state, BaseException):
+                gfs_state = None
             if gfs_state is not None:
                 return await _build_from_gfs_global(
                     gfs_state,
@@ -1365,6 +1378,7 @@ async def get_synoptic_map(
                     client=client,
                     qth_lat=lat,
                     qth_lon=lon,
+                    overlays=overlays,
                 )
 
         cache_key = f"syn:{round(lat, 1)}:{round(lon, 1)}"
@@ -1390,6 +1404,8 @@ async def get_synoptic_map(
             upsample_factor=2,
             derive_fronts=True,
             client=client,
+            cached_rv=overlays[0] if overlays else None,
+            cached_metars=overlays[1] if overlays else None,
         )
         if all_ok:
             _cache_set(cache_key, out)
@@ -1505,7 +1521,7 @@ async def get_synoptic_viewport(
                 and hrrr_conus.is_conus_viewport(lat_min, lat_max, lon_min, lon_max)
             ):
                 hrrr_fhr = hrrr_conus.normalize_fhr(fhr)
-                hrrr_state = hrrr_conus.get_cached_hrrr(hrrr_fhr)
+                hrrr_state = await hrrr_conus.get_cached_hrrr(hrrr_fhr)
                 if hrrr_state is not None:
                     hrrr_sl = hrrr_conus.slice_hrrr_region(
                         hrrr_state,

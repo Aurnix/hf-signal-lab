@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -12,7 +13,7 @@ import httpx
 import psutil
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -288,13 +289,14 @@ async def bootstrap() -> dict[str, Any]:
     }
 
 
-@app.get("/api/dashboard")
+@app.get("/api/dashboard", response_model=None)
 async def dashboard(
     request: Request,
     location_id: str | None = Query(default=None),
     include_synoptic: bool = Query(default=True),
     hf_rx_id: str | None = Query(default=None),
-) -> dict[str, Any]:
+    progressive: bool = False,
+) -> dict[str, Any] | StreamingResponse:
     """Fetch complete live Weather + Marine + Space Weather + Synoptic Map + WX Bundle (or Off-Grid HF-RX)."""
     t0 = time.perf_counter()
 
@@ -324,6 +326,47 @@ async def dashboard(
     else:
         loc = get_active_location(cfg)
 
+    if progressive:
+        return StreamingResponse(
+            _dashboard_stream(request, cfg, loc, include_synoptic, t0),
+            media_type="application/x-ndjson", headers={"Cache-Control": "no-store"},
+        )
+    return await _live_dashboard(request, cfg, loc, include_synoptic, t0)
+
+
+async def _dashboard_stream(request, cfg, loc, include_synoptic, t0):
+    """Send station readings early without fetching any provider twice.
+
+    A fast refresh needs only one record. For slower maps the final record
+    supplies the remaining fields, including the complete map-aware WX2.
+    """
+    def line(data):
+        return JSONResponse(data).body + b"\n"
+
+    station = asyncio.get_running_loop().create_future()
+    job = asyncio.create_task(_live_dashboard(request, cfg, loc, include_synoptic, t0, station))
+    try:
+        await asyncio.wait((station, job), return_when=asyncio.FIRST_COMPLETED)
+        if not job.done():
+            # Coalesce warm responses to avoid rendering twice for a few milliseconds.
+            await asyncio.wait((job,), timeout=0.04)
+        split = not job.done()
+        if split:
+            yield line({"station": {"location": loc, "weather": station.result()}})
+        result = await job
+        if split:
+            del result["weather"]
+        yield line({"dashboard": result})
+    except HTTPException as exc:
+        yield line({"error": exc.detail})
+    finally:
+        # A location change, packet selection or window close can end the stream.
+        if not job.done():
+            job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+
+
+async def _live_dashboard(request, cfg, loc, include_synoptic, t0, station=None):
     pws_cfg = cfg.get("pws") or {}
     prefer_pws = bool(pws_cfg.get("prefer_local_surface", True))
     model = cfg.get("forecast_model") or "best_match"
@@ -333,15 +376,21 @@ async def dashboard(
     async with _use_http_client(request) as client:
         # A request for a different saved station must not inherit Home sensors.
         at_home = loc.get("id") == get_active_location(cfg).get("id")
-        pws_reading = await poll_pws(pws_cfg, client=client) if at_home else None
-        tasks = [
-            get_station_weather(
+
+        async def load_station():
+            weather = await get_station_weather(
                 loc,
                 forecast_model=model,
-                pws_reading=pws_reading,
+                poll_local=(lambda: poll_pws(pws_cfg, client=client)) if at_home else None,
                 prefer_pws=prefer_pws,
                 client=client,
-            ),
+            )
+            if station is not None and not station.done():
+                station.set_result(weather)
+            return weather
+
+        tasks = [
+            load_station(),
             get_space_weather(lat=lat_f, lon=lon_f, client=client),
             get_marine_conditions(lat=lat_f, lon=lon_f, client=client),
         ]
@@ -883,11 +932,21 @@ async def offline_prestage(request: Request, body: PrestageRequest | None = None
         return await prestage_for_offgrid(lat=lat, lon=lon, fhrs=fhrs, client=client)
 
 
+class _BuildAssets(StaticFiles):
+    """Vite gives every production script and stylesheet a content hash."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200 and re.search(r"-[\w-]{8}\.(?:js|css)$", path):
+            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        return response
+
+
 # Serve production React build when present
 if FRONTEND_DIST.exists():
     assets_dir = FRONTEND_DIST / "assets"
     if assets_dir.exists():
-        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+        app.mount("/assets", _BuildAssets(directory=str(assets_dir)), name="assets")
 
     _FRONTEND_DIST_RESOLVED = FRONTEND_DIST.resolve()
 
@@ -899,4 +958,4 @@ if FRONTEND_DIST.exists():
             candidate = (FRONTEND_DIST / full_path).resolve()
             if candidate.is_relative_to(_FRONTEND_DIST_RESOLVED) and candidate.exists() and candidate.is_file():
                 return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST / "index.html"))
+        return FileResponse(str(FRONTEND_DIST / "index.html"), headers={"Cache-Control": "no-cache"})

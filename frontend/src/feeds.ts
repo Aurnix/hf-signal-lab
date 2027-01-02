@@ -1,4 +1,4 @@
-import type { DashboardPayload, FeedHealth, HfRxMeta } from "./types";
+import type { WeatherSnapshot, FeedHealth, HfRxMeta } from "./types";
 
 export const packetLabel = (meta: Pick<HfRxMeta, "origin">) =>
   meta.origin === "local_weather" ? "LOCAL WX" : meta.origin === "local_gfs" ? "LOCAL GFS" : meta.origin === "simulation" ? "SIMULATED" :
@@ -12,27 +12,27 @@ export function effectiveState(h: FeedHealth | undefined, now = Date.now()) {
 }
 
 // This indicator is computed from model MSLP. It cannot issue a weather watch.
-export function modelPressureDrop(d: DashboardPayload | null, now = Date.now()) {
+export function modelPressureDrop(d: WeatherSnapshot | null, now = Date.now()) {
   if (!d || d.hf_rx_meta?.active || effectiveState(d.weather.health?.model, now) !== "fresh") return null;
   const change = d.weather.current.baro_trend_3h;
   if (change == null || !Number.isFinite(change) || change > -3) return null;
   return { change, rapid: change <= -6 };
 }
 
-export function feedRows(d: DashboardPayload) {
+export function feedRows(d: WeatherSnapshot) {
   const waves = d.marine?.available && d.marine.wave_health;
-  return Object.entries({ ...d.weather.health, ...d.space_weather.health, ...(waves ? { waves } : {}) });
+  return Object.entries({ ...d.weather.health, ...d.space_weather?.health, ...(waves ? { waves } : {}) });
 }
 
 // The PWS simulator can be running even when METAR/model values are preferred.
 // Mark the weather simulated only when the test reading actually contributed.
-export function simulatedPws(d: DashboardPayload | null) {
+export function simulatedPws(d: WeatherSnapshot | null) {
   return !d?.hf_rx_meta?.active && d?.weather.pws?.source === "simulation"
     && Object.values(d.weather.current.sources).some(source => source?.startsWith("PWS:"));
 }
 
 // Older backends can still supply the model value alongside local observations.
-export function localComfortInputs(current: DashboardPayload["weather"]["current"] | undefined) {
+export function localComfortInputs(current: WeatherSnapshot["weather"]["current"] | undefined) {
   return ["temp", "wind", "humidity", "dewp"].some(k => current?.sources?.[k]?.startsWith("PWS:"));
 }
 
@@ -42,7 +42,7 @@ export function afterStationUpdate(issue: ReturnIssue, enabled: boolean, preferr
   return issue === "simulation" && (!enabled || !preferred) ? null : issue;
 }
 
-export function feedSummary(d: DashboardPayload | null, failed = false, now = Date.now()) {
+export function feedSummary(d: WeatherSnapshot | null, failed = false, now = Date.now()) {
   if (d?.hf_rx_meta?.active) return packetLabel(d.hf_rx_meta);
   if (failed) return "SYNC FAILED";
   if (!d) return "INIT";
@@ -55,7 +55,7 @@ export function feedSummary(d: DashboardPayload | null, failed = false, now = Da
     ? "PARTIAL" : "LIVE";
 }
 
-export function alertStatus(d: DashboardPayload | null, now = Date.now(), failed = false) {
+export function alertStatus(d: WeatherSnapshot | null, now = Date.now(), failed = false) {
   const packet = d?.hf_rx_meta?.active;
   const state = effectiveState(d?.weather.health?.alerts, now);
   const count = d?.weather.alerts.length ?? 0;
@@ -72,7 +72,7 @@ export function alertStatus(d: DashboardPayload | null, now = Date.now(), failed
   return { clear, label, text };
 }
 
-export function marineSafety(d: DashboardPayload | null, now = Date.now()) {
+export function marineSafety(d: WeatherSnapshot | null, now = Date.now()) {
   const safety = d?.marine?.safety;
   if (!safety || safety.rating !== "GO") return safety;
   const sources = [d?.weather.health?.surface, d?.weather.health?.alerts, d?.marine?.wave_health];

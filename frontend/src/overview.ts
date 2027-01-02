@@ -1,4 +1,4 @@
-import type { DashboardPayload, FeedHealth, HourlyPoint, UnitSystem } from "./types";
+import type { WeatherSnapshot, FeedHealth, HourlyPoint, UnitSystem } from "./types";
 import { effectiveState, simulatedPws } from "./feeds.ts";
 import { fmtTemp, fmtSpeed } from "./units.ts";
 import { hasPoint } from "./readingStatus.ts";
@@ -19,7 +19,7 @@ export function stamp(p: Slot, full = false) {
   return parsed ? (full ? parsed[1] + " " : "") + parsed[2] : "+" + p.offset_h + "h";
 }
 
-export function slots(d: DashboardPayload, horizon: RunHours) {
+export function slots(d: WeatherSnapshot, horizon: RunHours) {
   // Stored reports may include interpolated hourly values. Select only the original samples.
   const packet = d.hf_rx_meta?.active;
   const rows: Slot[] = packet
@@ -69,7 +69,7 @@ export function sourceState(h: FeedHealth | undefined, now: number, failed: bool
   return state === "fresh" ? "Current" : "Stale";
 }
 
-export function alertLine(d: DashboardPayload | null, now: number, failed: boolean) {
+export function alertLine(d: WeatherSnapshot | null, now: number, failed: boolean) {
   if (d?.hf_rx_meta?.active) return "Saved report · current alerts unknown";
   const health = d?.weather.health?.alerts;
   const state = effectiveState(health, now);

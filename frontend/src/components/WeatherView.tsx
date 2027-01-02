@@ -10,7 +10,7 @@ import { AlertTriangle, CalendarDays, Compass, FileText, Home, Plus, Radio, Sear
 import { fmtBaro, fmtFreqMHz, fmtTemp, fmtVis, fmtWind } from "../api";
 import type {
   AppConfig,
-  DashboardPayload,
+  WeatherSnapshot,
   HFStation,
   MapLayerFlags,
   MarineBuoy,
@@ -22,7 +22,8 @@ import type {
   WeatherAlert,
 } from "../types";
 import { MeteogramPanel } from "./MeteogramPanel";
-import { SynopticMap } from "./SynopticMap";
+// The chart, conditions and controls can render while MapLibre initializes.
+const SynopticMap = React.lazy(() => import("./SynopticMap").then(m => ({default: m.SynopticMap})));
 
 interface Props {
   desk: Desk;
@@ -31,7 +32,7 @@ interface Props {
   activeLocation: SavedLocation;
   activeStation: HFStation;
   stations: HFStation[];
-  dashboard: DashboardPayload | null;
+  dashboard: WeatherSnapshot | null;
   units: UnitSystem;
   layers: MapLayerFlags;
   onLayers: (layers: MapLayerFlags) => void;
@@ -1154,6 +1155,7 @@ export const WeatherView: React.FC<Props> = ({
 
       {/* CENTER STAGE: Interactive Synoptic Map + 24h/48h Meteogram */}
       <div className="col-stack desk-center">
+        <React.Suspense fallback={<div className="panel" style={{flex: 1}} role="status">Loading map…</div>}>
         <SynopticMap
           location={
             dashboard?.hf_rx_meta?.active && dashboard.location
@@ -1170,6 +1172,7 @@ export const WeatherView: React.FC<Props> = ({
           onLoadHfRxPacket={onLoadHfRxPacket}
           onPackRouteWx={onPackRouteWx}
         />
+        </React.Suspense>
         <Divider desk={desk} side="split" />
         <MeteogramPanel
           key={desk.easy ? "easy" : "full"}

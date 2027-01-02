@@ -792,6 +792,11 @@ export interface RouteWeatherPayload {
   }[];
 }
 
+// Only the weather views can display an in-progress report. Packet builders,
+// mail, briefings and radio tools still require the complete DashboardPayload.
+export type StationReport = Pick<DashboardPayload, "location" | "weather">;
+export type WeatherSnapshot = StationReport & Partial<DashboardPayload>;
+
 export interface DashboardPayload {
   location: SavedLocation;
   weather: WeatherPayload;

@@ -138,7 +138,6 @@ function synthRow(
   profile: HFStation["signal_profile"],
   smooth: Float32Array
 ): Float32Array {
-  const row = new Float32Array(bins);
   const t = tick * 0.08;
   const qrnBurst = Math.sin(t * 1.7) > 0.95 ? 0.12 : 0;
 
@@ -186,9 +185,9 @@ function synthRow(
     v += 0.26 * Math.exp(-Math.pow((offHz - 1340) / 34, 2));
     v = Math.max(0, Math.min(0.92, v));
     smooth[i] = smooth[i] * 0.55 + v * 0.45;
-    row[i] = smooth[i];
   }
-  return row;
+  // The caller copies this row into history before the next tick.
+  return smooth;
 }
 
 export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact, setCompact }) => {
@@ -240,10 +239,11 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
 
   const bins = 480;
   const wfRows = 48;
-  const smoothRef = useRef<Float32Array>(new Float32Array(bins).fill(0.15));
-  const peakRef = useRef<Float32Array>(new Float32Array(bins).fill(0.15));
-  const histRef = useRef<Float32Array>(new Float32Array(bins * wfRows));
-  const lastRowRef = useRef<Float32Array>(new Float32Array(bins).fill(0.15));
+  const [{smooth, peak, hist}] = useState(() => ({
+    smooth: new Float32Array(bins).fill(0.15),
+    peak: new Float32Array(bins).fill(0.15),
+    hist: new Float32Array(bins * wfRows),
+  }));
   const tickRef = useRef(0);
   const seededProfileRef = useRef<string | null>(null);
   const imgDataRef = useRef<ImageData | null>(null);
@@ -280,14 +280,14 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
 
   // Main render engine: only re-seeds history when signal profile changes
   useEffect(() => {
-    const smooth = smoothRef.current;
-    const peak = peakRef.current;
-    const hist = histRef.current;
+    let newRows = wfRows;
+    let previousLut: typeof lut | undefined;
+    let previousGain: number | undefined;
 
     const pushRow = (row: Float32Array) => {
       hist.copyWithin(bins, 0, hist.length - bins);
       hist.set(row, 0);
-      lastRowRef.current = row;
+      newRows = Math.min(newRows + 1, wfRows);
       for (let i = 0; i < bins; i++) {
         peak[i] = Math.max(row[i], peak[i] - 0.0045);
       }
@@ -350,7 +350,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
       ctx.stroke();
 
       // Miniature live spectrum sparkline
-      const row = lastRowRef.current;
+      const row = smooth;
       ctx.beginPath();
       for (let x = 0; x < w; x++) {
         const bi = Math.min(bins - 1, Math.round((x / (w - 1)) * (bins - 1)));
@@ -513,7 +513,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
         }
       }
 
-      const row = lastRowRef.current;
+      const row = smooth;
 
       // Subtle peak-hold trace
       sCtx.beginPath();
@@ -560,10 +560,14 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
       }
       sCtx.globalAlpha = 1;
 
-      // Render calm waterfall buffer
+      // Existing colors move down with their samples. A palette or gain
+      // change must still recolor the entire history, even while paused.
       const imgData = imgDataRef.current;
       const pix = imgData.data;
-      const total = bins * wfRows;
+      if (activeLut !== previousLut || gainShift !== previousGain) newRows = wfRows;
+      if (!newRows) return;
+      const total = bins * newRows;
+      if (newRows < wfRows) pix.copyWithin(total * 4, 0, pix.length - total * 4);
       for (let p = 0; p < total; p++) {
         const v = Math.max(0, Math.min(0.96, hist[p] + gainShift));
         const idx = Math.min(255, Math.max(0, Math.floor(v * 255))) * 3;
@@ -574,6 +578,9 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
         pix[off + 3] = 255;
       }
       wCtx.putImageData(imgData, 0, 0);
+      previousLut = activeLut;
+      previousGain = gainShift;
+      newRows = 0;
     };
 
     const paint = () => {
@@ -599,7 +606,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
 
     let timer: number | null = null;
     const startTimer = () => {
-      if (timer !== null || document.hidden) return;
+      if (timer !== null || document.hidden || pausedRef.current) return;
       timer = window.setInterval(step, 40);
     };
     const stopTimer = () => {
@@ -635,7 +642,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
       paintFnRef.current = null;
       paintCacheRef.current = null;
     };
-  }, [station.signal_profile, compact]);
+  }, [station.signal_profile, compact, paused]);
 
   // Repaint immediately when theme, bw, gain, or lock offset change
   useEffect(() => {
@@ -656,7 +663,7 @@ export const WaterfallStrip: React.FC<Props> = ({ station, theme, bwHz, compact,
       bins - 1,
       Math.max(0, Math.round(((offHz + HALF_SPAN_HZ) / SPAN_HZ) * (bins - 1)))
     );
-    const norm = Math.max(0, Math.min(1, lastRowRef.current[binIdx] + gainDb / 50));
+    const norm = Math.max(0, Math.min(1, smooth[binIdx] + gainDb / 50));
     setHoverDbm(Math.round(DB_MIN + norm * (DB_MAX - DB_MIN)));
   };
 

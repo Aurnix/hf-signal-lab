@@ -8,7 +8,7 @@ import React, { useEffect, useId, useMemo, useState } from "react";
 import { fmtTemp, fmtWind } from "../api";
 import type {
   DailyPoint,
-  DashboardPayload,
+  WeatherSnapshot,
   Grid48Row,
   HourlyPoint,
   MarinePayload,
@@ -18,7 +18,7 @@ import type {
 interface Props {
   easy: boolean;
   outlookRef: React.RefObject<HTMLButtonElement>;
-  dashboard: DashboardPayload | null;
+  dashboard: WeatherSnapshot | null;
   units: UnitSystem;
   forecastModel?: string;
   onChangeModel?: (model: string) => void;

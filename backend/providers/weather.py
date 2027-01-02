@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 import asyncio
 import math
 import time
@@ -761,6 +762,7 @@ async def get_station_weather(
     pws_reading: dict[str, Any] | None = None,
     prefer_pws: bool = True,
     client: httpx.AsyncClient | None = None,
+    poll_local: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any]:
     """Aggregate live Open-Meteo + AviationWeather METAR/TAF + NWS Alerts + AQI + optional PWS."""
     lat = float(location["lat"])
@@ -772,17 +774,21 @@ async def get_station_weather(
     if client is None:
         client = httpx.AsyncClient(timeout=12.0, headers=HEADERS)
     try:
-        om_res, metar_res, alerts_res, aqi_res = await asyncio.gather(
+        # A slow sensor must not delay the start of the four public requests.
+        om_res, metar_res, alerts_res, aqi_res, *local = await asyncio.gather(
             fetch_open_meteo(lat, lon, tz=tz, model=forecast_model, client=client),
             fetch_metar_taf(icao, lat, lon, client=client),
             fetch_nws_alerts(lat, lon, client=client),
             fetch_air_quality(lat, lon, client=client),
+            *([poll_local()] if poll_local else []),
             return_exceptions=True,
         )
     finally:
         if close_client:
             await client.aclose()
 
+    if local:
+        pws_reading = local[0] if isinstance(local[0], dict) else None
     om = om_res if isinstance(om_res, dict) else {}
     metar = metar_res if isinstance(metar_res, dict) else None
     alerts = alerts_res if isinstance(alerts_res, list) else []

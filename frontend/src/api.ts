@@ -22,6 +22,21 @@ async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
   return r.json() as Promise<T>;
 }
 
+// Geometry is bundled with the server and does not depend on the station,
+// forecast time or current viewport. A failed load can be retried.
+const geometry = new Map<string, Promise<Record<string, unknown>>>();
+function staticGeometry(url: string) {
+  let pending = geometry.get(url);
+  if (!pending) {
+    pending = jsonReq<Record<string, unknown>>(url).catch(error => {
+      geometry.delete(url);
+      throw error;
+    });
+    geometry.set(url, pending);
+  }
+  return pending;
+}
+
 export const api = {
   bootstrap: () => jsonReq<BootstrapPayload>("/api/bootstrap"),
   dashboard: (locationId?: string, includeSynoptic = true, hfRxId?: string) => {
@@ -172,9 +187,9 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
-  offlineCoastlines: () => jsonReq<Record<string, unknown>>("/api/geo/coastlines"),
+  offlineCoastlines: () => staticGeometry("/api/geo/coastlines"),
   offlineGraticule: (step = 15) =>
-    jsonReq<Record<string, unknown>>(`/api/geo/graticule?step=${step}`),
+    staticGeometry(`/api/geo/graticule?step=${step}`),
   offlineReadiness: () =>
     jsonReq<import("./types").OfflineReadiness>("/api/offline/readiness"),
   retryForecastHours: (body: { model: "gfs" | "hrrr"; cycle_utc: string | null; fhrs: number[] }) =>

@@ -1,6 +1,7 @@
 import { useInbox } from "../inboxContext";
 import { FieldContext, mapDuration } from "./FieldMode";
 import { useContext as useDisplayContext } from "react";
+import "maplibre-gl/dist/maplibre-gl.css";
 import "./map.css";
 import { MapLayers } from "./MapLayers";
 import { ForecastTimeline } from "./ForecastTimeline";
@@ -32,7 +33,7 @@ import {
 import { api } from "../api";
 import { display, fmtBaro, fmtDistance, fmtMapPressure, fmtSpeed, fmtTemp, fmtWind, windValue } from "../units";
 import type {
-  DashboardPayload,
+  WeatherSnapshot,
   HfRxMapPin,
   MapLayerFlags,
   MarineBuoy,
@@ -46,7 +47,7 @@ import type {
 
 interface Props {
   location: SavedLocation;
-  dashboard: DashboardPayload | null;
+  dashboard: WeatherSnapshot | null;
   layers: MapLayerFlags;
   onLayers: (layers: MapLayerFlags) => void;
   onSavePoint: (point: { name: string; grid: string; lat: number; lon: number }) => Promise<void>;
@@ -617,6 +618,7 @@ export const SynopticMap: React.FC<Props> = ({
   const availableFhrsRef = useRef<number[]>(availableFhrs);
   const onForecastChangeRef = useRef(onForecastChange);
   const triggerViewportFetchRef = useRef<(force?: boolean) => void>(() => {});
+  const awaitingRegion = useRef(false);
   const isHfRxActiveRef = useRef<boolean>(isHfRxActive);
   const routeAddWpModeRef = useRef<boolean>(routeAddWpMode);
   const showBuoysRef = useRef<boolean>(showBuoys);
@@ -1298,7 +1300,13 @@ export const SynopticMap: React.FC<Props> = ({
     setSelectedBuoy(null);
     setSelectedHfRx(null);
     if (isHfRxActiveRef.current) return;
-    map.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: mapDuration(700) });
+    // The constructor already centers the map. Animating to the same point
+    // on mount emitted a second moveend and cancelled the first request.
+    const center = map.getCenter();
+    if (Math.abs(center.lat - location.lat) > 1e-6 || Math.abs(center.lng - location.lon) > 1e-6 ||
+        Math.abs(map.getZoom() - 4.1) > 1e-6) {
+      map.easeTo({ center: [location.lon, location.lat], zoom: 4.1, duration: mapDuration(700) });
+    }
   }, [location.id, location.lat, location.lon, mapReady]);
 
   // Viewport slicing across ALL zoom levels (z2.0 global -> z18 street) + forecast hour fhr
@@ -1307,6 +1315,7 @@ export const SynopticMap: React.FC<Props> = ({
     if (!map || !mapReady) return;
 
     const handleMoveEnd = (force = false) => {
+      awaitingRegion.current = false;
       const bnd = map.getBounds();
       const zoom = map.getZoom();
       const latMin = Math.max(-80, bnd.getSouth());
@@ -1492,10 +1501,22 @@ export const SynopticMap: React.FC<Props> = ({
     };
 
     const onMoveEnd = () => handleMoveEnd(false);
-    handleMoveEnd(false);
+    // At the initial regional zoom the dashboard usually covers the screen.
+    // Recheck bounds when it arrives. Pans, zooms and hour changes bypass
+    // this wait, and a slow or failed dashboard cannot strand the map.
+    const initialBounds = map.getBounds();
+    const regionalWidth = 36; // get_synoptic_map covers 18 degrees either side of Home.
+    awaitingRegion.current = !dashboardSynRef.current && !isHfRxActiveRef.current && fhrRef.current === 0 &&
+      initialBounds.getEast() - initialBounds.getWest() <= regionalWidth * 1.05;
+    if (!awaitingRegion.current) handleMoveEnd(false);
+    const fallback = window.setTimeout(() => {
+      if (awaitingRegion.current) handleMoveEnd(false);
+    }, 2500);
     map.on("moveend", onMoveEnd);
     map.on("zoom", handleZoomLive);
     return () => {
+      window.clearTimeout(fallback);
+      awaitingRegion.current = false;
       map.off("moveend", onMoveEnd);
       map.off("zoom", handleZoomLive);
       if (vpTimerRef.current !== null) {
@@ -1511,6 +1532,10 @@ export const SynopticMap: React.FC<Props> = ({
       setMesoLoading(false);
     };
   }, [mapReady]);
+
+  useEffect(() => {
+    if (awaitingRegion.current && dashboard?.wx_bundle) triggerViewportFetchRef.current(false);
+  }, [dashboard]);
 
   // Sync RainViewer Radar + IEM NEXRAD HD + GOES IR Satellite raster layers (only rebuild when URL/visibility changes)
   useEffect(() => {

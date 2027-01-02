@@ -44,6 +44,7 @@ TARGET_FIELDS: dict[str, str] = {
 
 _GFS_STATES: dict[int, dict[str, Any]] = {}
 _ACTIVE_CYCLE: tuple[str, int] | None = None  # (ymd, cyc)
+_ANALYSIS_INDEX: tuple[str, dict[str, tuple[int, int | None]]] | None = None
 _LAST_CYCLE_CHECK: float = 0.0
 _GFS_LOCKS: dict[int, asyncio.Lock] = {}
 _DISCOVERY_LOCK: asyncio.Lock | None = None
@@ -227,7 +228,7 @@ async def _ensure_active_cycle(
     client: httpx.AsyncClient, force_refresh: bool = False
 ) -> tuple[str, int] | None:
     """Discover the latest published NOAA GFS 0.25° cycle (cached for 30 min)."""
-    global _ACTIVE_CYCLE, _LAST_CYCLE_CHECK
+    global _ACTIVE_CYCLE, _LAST_CYCLE_CHECK, _ANALYSIS_INDEX
     now = time.monotonic()
     if _ACTIVE_CYCLE is not None and not force_refresh and (now - _LAST_CYCLE_CHECK) < _CHECK_INTERVAL_S:
         return _ACTIVE_CYCLE
@@ -237,6 +238,7 @@ async def _ensure_active_cycle(
         if _ACTIVE_CYCLE is not None and not force_refresh and (now - _LAST_CYCLE_CHECK) < _CHECK_INTERVAL_S:
             return _ACTIVE_CYCLE
 
+        _ANALYSIS_INDEX = None
         utc_now = datetime.now(timezone.utc)
         for back_h in range(0, 36, 6):
             t = utc_now - timedelta(hours=back_h)
@@ -245,7 +247,10 @@ async def _ensure_active_cycle(
             idx_url = f"{GFS_S3_BASE}/gfs.{ymd}/{cyc:02d}/atmos/gfs.t{cyc:02d}z.pgrb2.0p25.f000.idx"
             try:
                 r = await client.get(idx_url, timeout=8.0)
-                if r.status_code == 200 and len(_parse_idx_ranges(r.text)) == len(TARGET_FIELDS):
+                ranges = _parse_idx_ranges(r.text) if r.status_code == 200 else {}
+                if len(ranges) == len(TARGET_FIELDS):
+                    # Discovery already fetched the complete f000 byte index.
+                    _ANALYSIS_INDEX = (idx_url, ranges)
                     if _ACTIVE_CYCLE != (ymd, cyc):
                         _GFS_STATES.clear()
                     _ACTIVE_CYCLE = (ymd, cyc)
@@ -257,7 +262,7 @@ async def _ensure_active_cycle(
         _LAST_CYCLE_CHECK = time.monotonic()
         # Offline fallback: infer cycle from newest f000 on disk
         if _ACTIVE_CYCLE is None:
-            disk = _load_newest_disk_cache(0)
+            disk = await asyncio.to_thread(_load_newest_disk_cache, 0)
             if disk is not None:
                 _ACTIVE_CYCLE = (disk["cycle_ymd"], disk["cycle_hour"])
                 _GFS_STATES[0] = disk
@@ -293,7 +298,7 @@ async def ensure_global_gfs(
     try:
         cycle = stage_cycle or await _ensure_active_cycle(client, force_refresh=force_refresh)
         if cycle is None:
-            return _GFS_STATES.get(fhr) or _load_newest_disk_cache(fhr)
+            return _GFS_STATES.get(fhr) or await asyncio.to_thread(_load_newest_disk_cache, fhr)
         ymd, cyc = cycle
 
         async with _get_fhr_lock(fhr):
@@ -304,9 +309,9 @@ async def ensure_global_gfs(
 
             cache_path = _cycle_cache_path(ymd, cyc, fhr)
             if not force_refresh and cache_path.exists():
-                disk_loaded = _load_npz(cache_path)
+                disk_loaded = await asyncio.to_thread(_load_npz, cache_path)
                 if disk_loaded is not None and disk_loaded["cycle_id"] == cycle_id:
-                    if stage_cycle is None:
+                    if stage_cycle is None and _ACTIVE_CYCLE == cycle:
                         _GFS_STATES[fhr] = disk_loaded
                     return disk_loaded
 
@@ -315,12 +320,14 @@ async def ensure_global_gfs(
                 return cur
 
             grib_url = f"{GFS_S3_BASE}/gfs.{ymd}/{cyc:02d}/atmos/gfs.t{cyc:02d}z.pgrb2.0p25.f{fhr:03d}"
-            idx_resp = await client.get(f"{grib_url}.idx", timeout=10.0)
-            if idx_resp.status_code != 200:
-                return None if stage_cycle else cur or _load_newest_disk_cache(fhr)
-            ranges = _parse_idx_ranges(idx_resp.text)
+            idx_url = f"{grib_url}.idx"
+            if _ANALYSIS_INDEX and _ANALYSIS_INDEX[0] == idx_url and not stage_cycle:
+                ranges = _ANALYSIS_INDEX[1]
+            else:
+                idx_resp = await client.get(idx_url, timeout=10.0)
+                ranges = _parse_idx_ranges(idx_resp.text) if idx_resp.status_code == 200 else {}
             if len(ranges) != len(TARGET_FIELDS):
-                return None if stage_cycle else cur or _load_newest_disk_cache(fhr)
+                return None if stage_cycle else cur or await asyncio.to_thread(_load_newest_disk_cache, fhr)
 
             async def fetch_range(key: str, rng: tuple[int, int | None]) -> tuple[str, bytes]:
                 start, end = rng
@@ -364,7 +371,7 @@ async def ensure_global_gfs(
                 _GFS_STATES[fhr] = state
             return state
     except Exception:
-        return None if stage_cycle else _GFS_STATES.get(fhr) or _load_newest_disk_cache(fhr)
+        return None if stage_cycle else _GFS_STATES.get(fhr) or await asyncio.to_thread(_load_newest_disk_cache, fhr)
     finally:
         if close_client:
             await client.aclose()

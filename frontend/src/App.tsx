@@ -14,17 +14,9 @@ import { FieldContext, RedFilter, useFieldDisplay } from "./components/FieldMode
 import { afterStationUpdate, effectiveState, feedRows, feedSummary, packetLabel, simulatedPws, type ReturnIssue } from "./feeds";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { WeatherIntelligence } from "./components/WeatherIntelligence";
+import { readDashboard } from "./dashboard";
 import { HeaderBar } from "./components/HeaderBar";
 import { StationOverview } from "./components/StationOverview";
-import {
-  LocationModal,
-  PayloadModal,
-  PwsModal,
-  ThemeModal,
-  X6100PreviewModal,
-} from "./components/Modals";
-import { OfflineFieldModal } from "./components/OfflineFieldModal";
 import { WaterfallStrip } from "./components/WaterfallStrip";
 import type { DispatchTask, StagedRequest } from "./dispatch";
 import type {
@@ -32,6 +24,7 @@ import type {
   AppMode,
   CommsContact,
   DashboardPayload,
+  StationReport,
   HFStation,
   MapLayerFlags,
   PwsConfig,
@@ -47,6 +40,13 @@ const CommsView = React.lazy(() => import("./components/CommsView").then(m => ({
 const SpaceWeatherView = React.lazy(() => import("./components/SpaceWeatherView").then(m => ({ default: m.SpaceWeatherView })));
 const WxDispatchView = React.lazy(() => import("./components/WxDispatchView").then(m => ({ default: m.WxDispatchView })));
 const NetworkView = React.lazy(() => import("./network/NetworkView"));
+const WeatherIntelligence = React.lazy(() => import("./components/WeatherIntelligence").then(m => ({default: m.WeatherIntelligence})));
+const OfflineFieldModal = React.lazy(() => import("./components/OfflineFieldModal").then(m => ({default: m.OfflineFieldModal})));
+const LocationModal = React.lazy(() => import("./components/Modals").then(m => ({default: m.LocationModal})));
+const PayloadModal = React.lazy(() => import("./components/Modals").then(m => ({default: m.PayloadModal})));
+const PwsModal = React.lazy(() => import("./components/Modals").then(m => ({default: m.PwsModal})));
+const ThemeModal = React.lazy(() => import("./components/Modals").then(m => ({default: m.ThemeModal})));
+const X6100PreviewModal = React.lazy(() => import("./components/Modals").then(m => ({default: m.X6100PreviewModal})));
 type ToastTone = "ok" | "info" | "warn" | "err";
 
 interface ToastItem {
@@ -120,6 +120,7 @@ export default function App() {
   const [activeStation, setActiveStation] = useState<HFStation | null>(null);
   const [contacts, setContacts] = useState<CommsContact[]>([]);
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
+  const [earlyStation, setEarlyStation] = useState<StationReport | null>(null);
   const activeHfRxId = dashboard?.hf_rx_meta?.packet_id ?? null;
   const [inbox] = useState(() => createInbox(api));
   const inboxState = React.useSyncExternalStore(inbox.subscribe, inbox.getSnapshot, inbox.getSnapshot);
@@ -223,7 +224,7 @@ export default function App() {
   configRef.current = config;
 
   const loadDashboard = useCallback(
-    async (locationId?: string, opts?: { notify?: boolean; requireLive?: boolean }) => {
+    async (locationId?: string, opts?: { notify?: boolean; requireLive?: boolean; initial?: boolean }) => {
       const reqId = ++dashboardReqIdRef.current;
       dashboardAbortRef.current?.abort();
       const controller = new AbortController();
@@ -232,18 +233,19 @@ export default function App() {
       const targetLocId = locationId ?? activeLocationRef.current?.id;
       const startedAt = performance.now();
       setLoading(true);
+      setEarlyStation(null);
       try {
         const qs = new URLSearchParams();
         if (targetLocId) qs.set("location_id", targetLocId);
         qs.set("include_synoptic", "true");
+        if (opts?.initial) qs.set("progressive", "true");
         const resp = await fetch(`/api/dashboard?${qs.toString()}`, {
           signal: controller.signal,
         });
-        if (!resp.ok) {
-          const txt = await resp.text();
-          throw new Error(`${resp.status} ${resp.statusText}: ${txt}`);
-        }
-        const data = (await resp.json()) as DashboardPayload;
+        const data = await readDashboard(resp, station => {
+          if (reqId === dashboardReqIdRef.current && !opts?.requireLive && !viewingPacket.current &&
+              station.location.id === targetLocId) setEarlyStation(station);
+        });
         if (reqId !== dashboardReqIdRef.current) return;
         const label = feedSummary(data);
         if (!data.hf_rx_meta?.active) setHomeReading(data.weather.pws);
@@ -256,6 +258,7 @@ export default function App() {
         setSyncFailed(false);
         setReturnIssue(null);
         setDashboard(data);
+        setEarlyStation(null);
         setError(null);
         if (opts?.notify) {
           const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
@@ -285,6 +288,7 @@ export default function App() {
       setLoading(false);
       setReturnIssue(null);
       setDashboard(dash);
+      setEarlyStation(null);
       setSyncFailed(false);
       setMode("weather");
       setError(null);
@@ -397,7 +401,7 @@ export default function App() {
         setActiveStation(st);
         setRfChips((c) => ({ ...c, bwHz: st.bw_hz || 2400 }));
       }
-      await loadDashboard(b.active_location.id);
+      await loadDashboard(b.active_location.id, {initial: true});
     } catch (e) {
       if (isCancelled()) return;
       setError(String(e));
@@ -721,7 +725,10 @@ export default function App() {
     );
   }
 
-  const viewing = dashboard?.location ?? activeLocation;
+  // Never replace a complete report during refresh or expose partial data to
+  // packet exports. A failed auxiliary feed may still leave usable weather.
+  const weatherView = dashboard ?? (earlyStation?.location.id === activeLocation.id ? earlyStation : null);
+  const viewing = weatherView?.location ?? activeLocation;
   const summary = feedSummary(dashboard, syncFailed, clock);
   const localSensor = dashboard?.weather.pws;
   const usingSensor = !activeHfRxId && Object.values(dashboard?.weather.current.sources ?? {}).some(s => s?.startsWith("PWS:"));
@@ -746,9 +753,11 @@ export default function App() {
     <RedFilter />
     <div className={inField ? "app-shell field field-" + field.display : "app-shell"}
       data-workspace={mode} data-overview={mode === "weather" && desk.overview}>
+      <React.Suspense fallback={null}>
       {briefing && <WeatherIntelligence dashboard={dashboard} units={config.units} syncFailed={syncFailed}
         onClose={() => setBriefing(false)} profile={network.profile}
         onDraft={draft => { setBriefing(false); stageMail({kind:"mail", ...draft}); }} />}
+      </React.Suspense>
       <HeaderBar
         network={network}
         findTools={findTools}
@@ -772,7 +781,7 @@ export default function App() {
         activeStation={activeStation}
         themes={themes}
         activeTheme={activeTheme}
-        dashboard={dashboard}
+        dashboard={weatherView}
         loading={loading}
         failed={syncFailed}
         onRefresh={refresh}
@@ -946,7 +955,7 @@ export default function App() {
       <div className="workspace">
         <React.Suspense fallback={<div className="sky-loading" role="status">Opening {mode}…</div>}>
         {mode === "weather" && desk.overview && (
-          <StationOverview desk={desk} dashboard={dashboard} location={viewing} homeId={activeLocation.id} units={config.units} now={clock}
+          <StationOverview desk={desk} dashboard={weatherView} location={viewing} homeId={activeLocation.id} units={config.units} now={clock}
             failed={syncFailed} loading={loading} onRefresh={refresh} onBriefing={() => setBriefing(true)}
             onLocations={() => setShowLocations(true)} onOffline={() => setShowOffline(true)} />
         )}
@@ -958,7 +967,7 @@ export default function App() {
             activeLocation={viewing}
             activeStation={activeStation}
             stations={stations}
-            dashboard={dashboard}
+            dashboard={weatherView}
             units={config.units}
             layers={config.map_layers}
             onLayers={handleLayers}
@@ -1060,6 +1069,7 @@ export default function App() {
         </>}
       </div>
 
+      <React.Suspense fallback={null}>
       {showLocations && (
         <LocationModal
           config={config}
@@ -1146,6 +1156,7 @@ export default function App() {
         />
       )}
 
+      </React.Suspense>
       {toasts.length > 0 && (
         <div className="toast-stack" role="status" aria-live="polite">
           {toasts.map((t) => {
