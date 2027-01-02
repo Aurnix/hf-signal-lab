@@ -134,6 +134,8 @@ export const manual = [
   topic("surface","Weather","Where readings come from","Weather → Conditions → feed badge",
     "A station panel can combine local sensors, an airport observation (METAR) and a model. A dash means unavailable. Zero can be a valid measurement.",
     ["Open the feed badge. Compare observation times with the last retrieval, especially after a failed sync.",
+     "Sager gives a 12–24 hour outlook for the viewed QTH north of 25°N. Click a map point to forecast there, then close its inspector to return to the QTH. The grid badge identifies the target.",
+     "Sager uses the station model’s latest sky conditions and six hours of wind and sea-level pressure history. The map forecast hour does not change this outlook.",
      "When local readings affect comfort, Feels Like can be blank because the model used different inputs. A model pressure trend may differ from the local barometer."],
     "The station rejects PWS reports at least ten minutes old. A recent download alone cannot make an old observation current.", ["health","units"], "[aria-label='Surface conditions'],.freshness-pill,.source-dialog"),
   topic("week","Weather","Seven-day outlook","Weather → Easy mode → 7-day forecast",

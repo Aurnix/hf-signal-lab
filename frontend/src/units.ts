@@ -53,6 +53,12 @@ export function speed(kt: number, u: UnitSystem) {
 export function fmtSpeed(kt: Reading, u: UnitSystem) {
   return valid(kt) ? `${speed(kt, u)} ${display(u).wind}` : "—";
 }
+// Sager uses mph ranges, including an open-ended upper category.
+export function fmtSagerSpeed(text: string, units: UnitSystem) {
+  const convert = (mph: string) => speed(Number(mph) / speeds.mph, units);
+  return text.replace(/(\d+)(?:-(\d+))? mph/g, (_, from, to) =>
+    convert(from) + (to ? "–" + convert(to) : "") + " " + display(units).wind);
+}
 function knots(kt: Reading, kmh: Reading) {
   return valid(kt) ? kt : valid(kmh) ? kmh / 1.852 : null;
 }

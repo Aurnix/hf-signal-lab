@@ -41,6 +41,7 @@ import { api } from "../api";
 import { display, fmtBaro, fmtDistance, fmtMapPressure, fmtSpeed, fmtTemp, fmtWind, windValue } from "../units";
 import type {
   WeatherSnapshot,
+  MapProbe,
   HfRxMapPin,
   MapLayerFlags,
   MapModel,
@@ -55,6 +56,8 @@ import type {
 
 interface Props {
   location: SavedLocation;
+  probe: MapProbe | null;
+  setProbe: (point: MapProbe | null) => void;
   dashboard: WeatherSnapshot | null;
   layers: MapLayerFlags;
   onLayers: (layers: MapLayerFlags) => void;
@@ -71,11 +74,6 @@ interface HoverInfo {
   y: number;
   title: string;
   lines: string[];
-}
-
-interface ProbeCoords {
-  lat: number;
-  lon: number;
 }
 
 type RectBox = { x0: number; y0: number; x1: number; y1: number };
@@ -411,6 +409,8 @@ function hazardToneColor(
 
 export const SynopticMap: React.FC<Props> = ({
   location,
+  probe,
+  setProbe,
   dashboard,
   layers,
   onLayers,
@@ -461,7 +461,6 @@ export const SynopticMap: React.FC<Props> = ({
   const [hover, setHover] = useState<HoverInfo | null>(null);
   useEffect(() => { setHover(null); }, [units]);
   const [pointOnRight, setPointOnRight] = useState(false);
-  const [probe, setProbe] = useState<ProbeCoords | null>(null);
   const [selectedBuoy, setSelectedBuoy] = useState<MarineBuoy | null>(null);
   const selectedBuoyKm = selectedBuoy && buoyDistanceKm(selectedBuoy);
   const { pins, loaded: inboxReady } = useInbox();
@@ -1125,7 +1124,9 @@ export const SynopticMap: React.FC<Props> = ({
       setHover(null);
       setPointOnRight(mx < container.clientWidth / 2);
       setRouteOpen(false);
-      setProbe({ lat: e.lngLat.lat, lon: normalizeLon(e.lngLat.lng) });
+      const lat = e.lngLat.lat;
+      const lon = normalizeLon(e.lngLat.lng);
+      setProbe({ lat, lon, grid: latLonToMaidenhead6(lat, lon) });
     };
 
     container.addEventListener("pointerdown", onPointerDown, { passive: true });
@@ -2660,7 +2661,7 @@ export const SynopticMap: React.FC<Props> = ({
   // Click-anywhere probe readout derived from active QTH + nearest synoptic grid point
   const probeReadout = useMemo(() => {
     if (!probe) return null;
-    const grid = latLonToMaidenhead6(probe.lat, probe.lon);
+    const grid = probe.grid;
     const distKm = haversineKm(location.lat, location.lon, probe.lat, probe.lon);
     const distMi = distKm * 0.621371;
     const bearingDeg = initialBearingDeg(location.lat, location.lon, probe.lat, probe.lon);
@@ -3343,10 +3344,10 @@ export const SynopticMap: React.FC<Props> = ({
           readout={probeReadout} point={probe} grid={synoptic} source={source}
           unit={units} from={location.grid} pending={mesoLoading} error={frameError}
           onClose={() => setProbe(null)}
-          onSave={name => onSavePoint({ ...probe, name, grid: probeReadout.grid })}
+          onSave={name => onSavePoint({ ...probe, name })}
           onWaypoint={() => {
             invalidateRoute();
-            setRouteWaypoints(prev => [...prev, { ...probe, name: `WP${prev.length + 1}` }]);
+            setRouteWaypoints(prev => [...prev, { lat: probe.lat, lon: probe.lon, name: `WP${prev.length + 1}` }]);
             openPanel("route");
           }} />}
 

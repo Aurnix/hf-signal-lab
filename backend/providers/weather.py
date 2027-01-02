@@ -13,6 +13,7 @@ import httpx
 
 from .health import cached_status, number, parse_utc, status
 from .geocoding import find_nearest_metar_station
+from .sager import forecast as sager_forecast
 
 HEADERS = {"User-Agent": "Aurnix-Skywave/1.0 (contact: kb3fkj@gmail.com)"}
 
@@ -466,6 +467,36 @@ async def fetch_open_meteo(
     finally:
         if close_client:
             await client.aclose()
+
+
+async def get_point_sager(lat: float, lon: float, model: str, client: httpx.AsyncClient) -> dict:
+    """Reuse a station download or fetch just the seven hourly samples for a probe."""
+    if lat <= 25:
+        return {"forecast": None, "health": status("Sager", supported=False)}
+    key = f"om:{lat:.3f}:{lon:.3f}:{model}"
+    data = _cache_get(key, 300)
+    if data is None:
+        key = "sager:" + key
+        data = _cache_get(key, 300)
+    if data is None:
+        params = {
+            "latitude": lat, "longitude": lon, "timezone": "GMT",
+            "current": "cloud_cover,precipitation,weather_code",
+            "hourly": "pressure_msl,wind_direction_10m,wind_speed_10m",
+            "past_hours": 6, "forecast_hours": 1,
+        }
+        if model != "best_match":
+            params["models"] = model
+        try:
+            response = await client.get("https://api.open-meteo.com/v1/forecast", params=params, timeout=10.0)
+            response.raise_for_status()
+            data = response.json()
+            if not _valid_forecast(data):
+                raise ValueError("Missing point observations")
+        except (httpx.HTTPError, ValueError):
+            return {"forecast": None, "health": status("Open-Meteo")}
+        _cache_set(key, data)
+    return {"forecast": sager_forecast(data, lat), "health": cached_status("Open-Meteo", _CACHE.get(key), 300)}
 
 
 async def fetch_air_quality(
@@ -1043,6 +1074,7 @@ async def get_station_weather(
 
     return {
         "health": health,
+        "sager": sager_forecast(om, lat) if health["model"]["state"] == "fresh" else None,
         "fetched_at": health["surface"]["received_at"],
         "location": location,
         "timezone": om.get("timezone") or location.get("timezone") or "UTC",

@@ -250,7 +250,17 @@ export interface FeedHealth {
   expires_at: string | null;
 }
 
+export type MapProbe = Pick<SavedLocation, "lat" | "lon" | "grid">;
+
+export interface SagerForecast {
+  outlook: string;
+  wind: string;
+  speed: string;
+  as_of: string;
+}
+
 export interface WeatherPayload {
+  sager?: SagerForecast | null;
   health?: Record<string, FeedHealth>;
   fetched_at: string | null;
   location: SavedLocation;

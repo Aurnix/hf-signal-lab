@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fmtMapPressure } from "../src/units.ts";
+import { fmtMapPressure, fmtSagerSpeed } from "../src/units.ts";
 import { isobarLimitsHpa } from "../src/mapForecast.ts";
 import { choices, display, presetFor, presets, fmtWind, fmtSpeed, fmtBaro, fmtTemp, fmtDepth, fmtCeiling, fmtVis, fmtDistance, normalizeUnits, windValue } from "../src/units.ts";
 
@@ -8,6 +8,13 @@ const mixed = {
   temperature: "°F", pressure: "inHg", wind: "m/s", visibility: "sm",
   height: "m", ceiling: "ft", distance: "km", rain: "in", snow: "cm",
 };
+
+test("Sager preserves descriptions and converts mph ranges to the selected wind unit", () => {
+  assert.equal(fmtSagerSpeed("Gale (39-54 mph)", "aviation"), "Gale (34–47 kt)");
+  assert.equal(fmtSagerSpeed("Moderate to fresh (13-24 mph)", "metric"), "Moderate to fresh (21–39 km/h)");
+  assert.equal(fmtSagerSpeed("Hurricane (74 mph and above)", mixed), "Hurricane (33.1 m/s and above)");
+  assert.equal(fmtSagerSpeed("Probably increasing.", mixed), "Probably increasing.");
+});
 
 test("all original presets round trip and an individual choice leaves the others alone", () => {
   for (const [name, bundle] of Object.entries(presets)) {

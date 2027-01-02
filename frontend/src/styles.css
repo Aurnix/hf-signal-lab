@@ -2622,7 +2622,12 @@ button.freshness-pill { cursor: pointer; font-family: inherit; }
 .weather-desk { gap: 0; grid-template-rows: minmax(0, 1fr); }
 .weather-desk > * { grid-row: 1; min-width: 0; }
 .directory-rail { grid-column: 1; }
-.conditions-rail { grid-column: 5; }
+.conditions-rail { grid-column: 5; overflow-y: auto; }
+.conditions-rail :is(.surface-panel, .sager-panel),
+.conditions-rail :is(.surface-panel, .sager-panel) > .panel-body { flex: none; }
+.sager-panel .kv-val { display: block; line-height: 1.35; text-wrap: pretty; }
+.sager-panel .pill { text-transform: none; }
+.sager-panel .sager-note { font-size: 11px; color: var(--text-soft); line-height: 1.5; }
 .weather-desk[data-left="false"] .directory-rail,
 .weather-desk[data-right="false"] .conditions-rail,
 .weather-desk[data-focus="true"] .desk-center > :last-child { display: none; }
@@ -2671,7 +2676,7 @@ button.freshness-pill { cursor: pointer; font-family: inherit; }
 }
 @media (max-height: 800px) {
   .weather-desk > :is(.directory-rail, .conditions-rail) { overflow-y: auto; }
-  .weather-desk > :is(.directory-rail, .conditions-rail) > .panel { min-height: 162px !important; }
+  .weather-desk > .directory-rail > .panel { min-height: 162px !important; }
 }
 
 .weather-desk svg[role=slider]:focus-visible {

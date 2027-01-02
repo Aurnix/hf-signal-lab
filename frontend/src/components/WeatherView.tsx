@@ -13,6 +13,7 @@ import type {
   WeatherSnapshot,
   HFStation,
   MapLayerFlags,
+  MapProbe,
   MarineBuoy,
   MarinePayload,
   MarineTidePrediction,
@@ -22,6 +23,7 @@ import type {
   WeatherAlert,
 } from "../types";
 import { MeteogramPanel } from "./MeteogramPanel";
+import { SagerPanel } from "./SagerPanel";
 // The chart, conditions and controls can render while MapLibre initializes.
 const SynopticMap = React.lazy(() => import("./SynopticMap").then(m => ({default: m.SynopticMap})));
 
@@ -365,6 +367,7 @@ export const WeatherView: React.FC<Props> = ({
   const [listFilter, setListFilter] = useWorkspaceState("WeatherView.listFilter", "");
   const [chartRequest, setChartRequest] = useState<{ target: number; hour: number } | null>(null);
   const [activeFhr, setActiveFhr] = useState(0);
+  const [probe, setProbe] = useState<MapProbe | null>(null);
   const [activeSynoptic, setActiveSynoptic] = useState<SynopticPayload | null>(null);
   const [rfGain, setRfGain] = useWorkspaceState("WeatherView.rfGain", 14); // 0..18 LEDs
   const [vol, setVol] = useWorkspaceState("WeatherView.vol", 11);
@@ -1157,6 +1160,8 @@ export const WeatherView: React.FC<Props> = ({
       <div className="col-stack desk-center">
         <React.Suspense fallback={<div className="panel" style={{flex: 1}} role="status">Loading map…</div>}>
         <SynopticMap
+          probe={probe}
+          setProbe={setProbe}
           location={
             dashboard?.hf_rx_meta?.active && dashboard.location
               ? dashboard.location
@@ -1189,16 +1194,12 @@ export const WeatherView: React.FC<Props> = ({
         />
       </div>
 
-      {/* RIGHT RAIL: METAR/Surface Telemetry + Marine/Buoys/Tides + Space Weather + NWS Alerts & X6100 Bundle */}
-      <div
-        className="col-stack conditions-rail"
-        style={marine?.available ? { overflowY: "auto", paddingRight: 2 } : undefined}
-      >
+      {/* Right rail */}
+      <div className="col-stack conditions-rail">
         {/* METAR & Surface Telemetry */}
         <div
           ref={currentRef} tabIndex={-1} role="region" aria-label="Surface conditions"
-          className="panel"
-          style={marine?.available ? { flex: "0 0 auto" } : { flex: 1.12, minHeight: 0 }}
+          className="panel surface-panel"
         >
           <div className="panel-head">
             <span>{dashboard?.hf_rx_meta?.active
@@ -1470,6 +1471,9 @@ export const WeatherView: React.FC<Props> = ({
           </div>
         </div>
 
+        <SagerPanel qth={viewed} dashboard={dashboard} probe={probe} units={units}
+          model={config.forecast_model} offline={!!layers.offline_map} now={nowMs} syncFailed={syncFailed} />
+
         {/* Marine, Offshore Buoys & NOAA Tides */}
         {marine?.available && (
           <div className="panel" style={{ flex: "0 0 auto" }}>
@@ -1606,7 +1610,7 @@ export const WeatherView: React.FC<Props> = ({
         {/* Space Weather & HF Propagation */}
         <div
           className="panel"
-          style={marine?.available ? { flex: "0 0 auto" } : { flex: 0.94, minHeight: 0 }}
+          style={marine?.available ? { flex: "0 0 auto" } : { flex: 1, minHeight: 162 }}
         >
           <div className="panel-head">
             <span>SPACE WEATHER &amp; HF PROP</span>
@@ -1691,7 +1695,7 @@ export const WeatherView: React.FC<Props> = ({
         <div
           ref={alertsRef} tabIndex={-1} role="region" aria-label="Weather alerts"
           className="panel"
-          style={marine?.available ? { flex: "1 0 110px", minHeight: 110 } : { flex: 0.94, minHeight: 0 }}
+          style={marine?.available ? { flex: "1 0 110px", minHeight: 110 } : { flex: 1, minHeight: 110 }}
         >
           <div className="panel-head">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>

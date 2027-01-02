@@ -2,6 +2,8 @@ import type {
   AppConfig,
   BootstrapPayload,
   DashboardPayload,
+  FeedHealth,
+  SagerForecast,
   MapModel,
   MapObservations,
   PwsReading,
@@ -41,6 +43,11 @@ function staticGeometry(url: string) {
 
 export const api = {
   bootstrap: () => jsonReq<BootstrapPayload>("/api/bootstrap"),
+  sagerPoint: (lat: number, lon: number, model: string, signal: AbortSignal) => {
+    const query = new URLSearchParams({ lat: lat.toFixed(5), lon: lon.toFixed(5), model });
+    return jsonReq<{ forecast: SagerForecast | null; health: FeedHealth }>(
+      "/api/weather/sager?" + query, { signal });
+  },
   dashboard: (locationId?: string, includeSynoptic = true, hfRxId?: string) => {
     const qs = new URLSearchParams();
     if (locationId) qs.set("location_id", locationId);

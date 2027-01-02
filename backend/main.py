@@ -60,7 +60,7 @@ from .providers.synoptic import (
     fetch_bbox_metars, fetch_rainviewer_manifest, get_synoptic_map, get_synoptic_viewport, viewport_density,
 )
 from .providers.themes import get_theme, list_themes, save_user_theme
-from .providers.weather import get_station_weather
+from .providers.weather import get_point_sager, get_station_weather
 from .providers.winlink_catalog import (
     build_saildocs_query,
     fetch_winlink_product,
@@ -477,6 +477,18 @@ async def _live_dashboard(request, cfg, loc, include_synoptic, t0, station=None)
             "latency_ms": latency_ms,
         },
     }
+
+
+@app.get("/api/weather/sager")
+async def sager_point(
+    request: Request,
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
+    model: Literal["best_match", "gfs_seamless", "ecmwf_ifs025"] = "best_match",
+) -> JSONResponse:
+    async with _use_http_client(request) as client:
+        result = await get_point_sager(lat, lon, model, client)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/radar/mrms")
