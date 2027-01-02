@@ -20,6 +20,7 @@ interface Props {
   point: { lat: number; lon: number };
   grid: SynopticPayload | null;
   source: string;
+  radar?: string;
   pending: boolean;
   error: string;
   onSave: (name: string) => Promise<void>;
@@ -27,7 +28,7 @@ interface Props {
   onClose: () => void;
 }
 
-export function MapInspector({ readout, point, grid, source, unit, from, pending, error, onSave, onWaypoint, onClose }: Props) {
+export function MapInspector({ readout, point, grid, source, radar, unit, from, pending, error, onSave, onWaypoint, onClose }: Props) {
   const [label, setLabel] = useState("Map " + readout.grid);
   const [naming, setNaming] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -68,6 +69,7 @@ export function MapInspector({ readout, point, grid, source, unit, from, pending
         </div>
         <span>Nearest grid sample · {fmtDistance(nearest.km, unit)} away</span>
       </> : <span>{error || (pending ? "Loading grid…" : "No grid coverage here")}</span>}
+      {radar && <div className="point-obs">{radar}</div>}
       {observation && <div className="point-obs" title={observation.metar.raw}>
         METAR {observation.metar.icao} · {fmtDistance(observation.km, unit, 0)} · {observation.metar.flt_cat} · {fmtTemp(observation.metar.temp_f, observation.metar.temp_c, unit)}
       </div>}

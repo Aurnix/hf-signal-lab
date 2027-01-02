@@ -89,7 +89,7 @@ The data-only rate counts wire bits over data bursts, including padding and retr
   - **NOAA Aviation Weather (`aviationweather.gov`)** live METAR & TAF decoding (auto-binds nearest ICAO for any location on Earth)
   - **NWS Active Alerts (`api.weather.gov`)** with full bulletin inspection + WMO model fallback outside the US
 - **Real-Time Interactive Synoptic Weather Map (MapLibre GL + High-DPI Met Canvas):**
-  - Live **RainViewer** animated NEXRAD radar loop (`[Loop]`) + **IEM GOES-IR** satellite clouds
+  - Live [NOAA MRMS](https://mrms.ncep.noaa.gov/2D/MergedReflectivityQCComposite/) composite reflectivity for the contiguous US. Skywave checks every two minutes while running and caches up to an hour of scans in `~/.hf-signal-lab/mrms_cache`. The WebGL layer reuses each scan across zoom levels. Choose Aviation, Spectrum or High contrast in Layers or Legend. NEXRAD HD and RainViewer provide fallback coverage. GOES-IR satellite remains independent.
   - Real **Marching Squares MSLP Isobars** (2 hPa or 2 mb, about 0.06 inHg, at every zoom), detected **`H` / `L`** centers, **baroclinic thermal fronts**, and **WMO wind barbs** computed from a live 63-point regional Open-Meteo synoptic grid
   - Real-time **Solar Grayline Terminator** & color-coded regional **METAR** flight-category pins
 - **Dynamic Global Locations & Local Personal Weather Stations (PWS):**

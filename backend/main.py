@@ -13,7 +13,7 @@ import httpx
 import psutil
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -38,6 +38,7 @@ from .providers.hf_rx_store import (
 )
 from .providers.hrrr_conus import ensure_hrrr_conus, get_hrrr_status
 from .providers.marine import get_marine_conditions, get_ndbc_buoys_in_bounds
+from .providers.mrms import RadarCache
 from .providers.offline_geo import (
     get_graticule_geojson,
     get_offline_coastlines_geojson,
@@ -98,11 +99,14 @@ async def lifespan(app: FastAPI):
     app.state.http_client = _create_http_client()
     # Non-blocking background warm-up of the NOAA GFS 0.25° global surface grid (~3.7 MB, disk cached)
     warmup_task = asyncio.create_task(ensure_global_gfs(app.state.http_client))
+    app.state.mrms = RadarCache()
+    radar_task = asyncio.create_task(app.state.mrms.run(app.state.http_client))
     try:
         yield
     finally:
-        if not warmup_task.done():
-            warmup_task.cancel()
+        radar_task.cancel()
+        warmup_task.cancel()
+        await asyncio.gather(radar_task, warmup_task, return_exceptions=True)
         client = getattr(app.state, "http_client", None)
         app.state.http_client = None
         if client is not None and not client.is_closed:
@@ -473,6 +477,21 @@ async def _live_dashboard(request, cfg, loc, include_synoptic, t0, station=None)
             "latency_ms": latency_ms,
         },
     }
+
+
+@app.get("/api/radar/mrms")
+async def mrms_status(request: Request) -> JSONResponse:
+    return JSONResponse(request.app.state.mrms.status(), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/radar/mrms/{stamp}")
+async def mrms_frame(request: Request, stamp: int) -> Response:
+    data = await request.app.state.mrms.read(stamp)
+    if data is None:
+        raise HTTPException(404, "Radar frame unavailable")
+    return Response(data, media_type="application/octet-stream", headers={
+        "Content-Encoding": "gzip", "Cache-Control": "private, max-age=3600, immutable",
+    })
 
 
 @app.get("/api/synoptic/viewport")

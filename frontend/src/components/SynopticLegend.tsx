@@ -13,9 +13,10 @@ interface Props {
   isHrrrWarming: boolean;
   units: UnitSystem;
   interval: string | null;
+  paletteControl?: React.ReactNode;
 }
 
-export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrrTier, isHrrrWarming, units, interval }: Props) {
+export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrrTier, isHrrrWarming, units, interval, paletteControl }: Props) {
   return (
     <div
       role="region"
@@ -114,6 +115,7 @@ export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrr
         </div>
       )}
 
+      {paletteControl}
       {/* Isobars */}
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>

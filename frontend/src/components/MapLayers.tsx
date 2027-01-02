@@ -14,9 +14,10 @@ interface Props {
   details: Partial<Record<Layer, string>>;
   refresh: () => void;
   source: string;
+  paletteControl?: React.ReactNode;
 }
 
-export function MapLayers({ layers, change, open, setOpen, packet, future, details, refresh, source }: Props) {
+export function MapLayers({ layers, change, open, setOpen, packet, future, details, refresh, source, paletteControl }: Props) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [pins, setPins] = useWorkspaceState<Layer[]>("map.pins", ["radar", "wind_barbs"]);
   const [custom, setCustom] = useWorkspaceState<MapLayerFlags | null>("map.custom", null);
@@ -57,6 +58,7 @@ export function MapLayers({ layers, change, open, setOpen, packet, future, detai
           title="Restore last manual edits">Custom</button>
       </div>
       <div className="layer-note">{source}</div>
+      {paletteControl}
       {groups.map(([title, keys]) => <div key={title} className="layer-group">
         <h4>{title}</h4>
         {keys.map(k => {

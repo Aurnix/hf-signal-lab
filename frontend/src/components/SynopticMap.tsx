@@ -4,6 +4,10 @@ import { useContext as useDisplayContext } from "react";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./map.css";
 import { MapLayers } from "./MapLayers";
+import { MrmsPalette } from "./MrmsPalette";
+import { useMrms } from "./useMrms";
+import { inMrms, sampleMrms, savedPalette, savePalette } from "../mrms";
+import { mrmsLayer } from "../mrmsLayer";
 import { useMapObservations } from "./useMapObservations";
 import { cacheableGrid, RecentViews, savedModel, saveModel } from "../mapCache";
 import { hdLayer, historyLayer, radarPaint, watchRadar, type RadarDisplay } from "../mapRadar";
@@ -467,6 +471,8 @@ export const SynopticMap: React.FC<Props> = ({
   }, [pins, inboxReady]);
   const [zoomReadout, setZoomReadout] = useState(4.1);
   const [radarHdMode, setRadarHdMode] = useState(false);
+  const [mrmsInView, setMrmsInView] = useState(() => inMrms(location.lat, location.lon));
+  const [palette, setPalette] = useState(savedPalette);
   const [radarDisplay, setRadarDisplay] = useState<RadarDisplay>("loading");
   const [viewportSynoptic, setViewportSynoptic] = useState<SynopticPayload | null>(null);
   const [mesoLoading, setMesoLoading] = useState(false);
@@ -568,13 +574,17 @@ export const SynopticMap: React.FC<Props> = ({
   const isHrrrWarming = !isHrrrTier && !isHfRxActive && Boolean(synoptic?.hrrr_warming);
 
   // Hide live current radar/satellite when scrubbing future GFS forecast hours OR in off-grid HF-RX mode
-  const useNexradHd = !isForecastMode && !offlineModeActive && layers.radar && !looping && radarHdMode;
+  const radarEnabled = !isForecastMode && !offlineModeActive && !!layers.radar;
+  const mrms = useMrms(mapReady ? mapRef.current : null, radarEnabled && mrmsInView, clock, looping, radarIdx, palette);
+  const useTileRadar = radarEnabled && !mrms.scan && !mrms.pending;
+  const loopCount = mrms.count >= 2 ? mrms.count : radarFrames.length;
+  const useNexradHd = useTileRadar && !looping && radarHdMode;
   const activeSatUrl =
     !isForecastMode && !offlineModeActive && layers.sat_ir && satFrames.length > 0
       ? satFrames[satFrames.length - 1].tile_url
       : null;
   const visibleRadarFrame =
-    !isForecastMode && !offlineModeActive && layers.radar && radarFrames.length > 0
+    useTileRadar && radarFrames.length > 0
       ? looping ? radarFrames[Math.min(radarIdx, radarFrames.length - 1)] : lastPast
       : null;
   const activeRadarUrl = visibleRadarFrame?.tile_url ?? null;
@@ -609,10 +619,10 @@ export const SynopticMap: React.FC<Props> = ({
     setSelectedHfRx(null);
   }, [inHistory]);
   useEffect(() => {
-    if (!layers.radar || offlineModeActive || isForecastMode || radarFrames.length < 2) setLooping(false);
+    if (!radarEnabled || loopCount < 2) setLooping(false);
     if (isForecastMode || !showBuoys) setSelectedBuoy(null);
     if (!showHfRx) setSelectedHfRx(null);
-  }, [layers.radar, showHfRx, showBuoys, offlineModeActive, isForecastMode, radarFrames.length]);
+  }, [radarEnabled, showHfRx, showBuoys, loopCount]);
 
   const dashboardSynRef = useRef<SynopticPayload | null>(dashboardSynoptic);
   const vpSynRef = useRef<SynopticPayload | null>(viewportSynoptic);
@@ -930,12 +940,12 @@ export const SynopticMap: React.FC<Props> = ({
 
   // Radar loop timer
   useEffect(() => {
-    if (!looping || radarFrames.length < 2) return;
+    if (!looping || loopCount < 2) return;
     const id = window.setInterval(() => {
-      setRadarIdx((prev) => (prev + 1) % radarFrames.length);
+      setRadarIdx((prev) => (prev + 1) % loopCount);
     }, 750);
     return () => window.clearInterval(id);
-  }, [looping, radarFrames.length]);
+  }, [looping, loopCount]);
 
   // Initialize MapLibre GL with deep zoom (z18) and proper raster maxzoom for crisp overzooming
   useEffect(() => {
@@ -955,7 +965,7 @@ export const SynopticMap: React.FC<Props> = ({
             ],
             tileSize: 256,
             maxzoom: 16,
-            attribution: "© Esri · NOAA · IEM NEXRAD · Open-Meteo · RainViewer",
+            attribution: "© Esri · NOAA MRMS · IEM NEXRAD · Open-Meteo · RainViewer",
           },
           "esri-dark-ref": {
             type: "raster",
@@ -1330,6 +1340,8 @@ export const SynopticMap: React.FC<Props> = ({
 
       const zRounded = Math.round(zoom * 10) / 10;
       setZoomReadout((prev) => (prev === zRounded ? prev : zRounded));
+      const center = map.getCenter();
+      setMrmsInView(inMrms(center.lat, center.lng));
       setRadarHdMode(
         !isHfRxActiveRef.current &&
           zoom >= 6.5 &&
@@ -1550,8 +1562,8 @@ export const SynopticMap: React.FC<Props> = ({
     if (awaitingRegion.current && dashboard?.wx_bundle) triggerViewportFetchRef.current(false);
   }, [dashboard]);
 
-  // Sync RainViewer Radar + IEM NEXRAD HD + GOES IR Satellite raster layers (only rebuild when URL/visibility changes)
-  useEffect(() => {
+  // Swap fallback tiles and the WebGL overlay before the next map frame.
+  React.useLayoutEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !map.getStyle()) return;
 
@@ -1605,7 +1617,7 @@ export const SynopticMap: React.FC<Props> = ({
     const hasNexrad = syncRaster(hdLayer, prev.nexradUrl, activeNexradUrl, 12, radarPaint, refBeforeId);
     const radarBeforeId = hasNexrad ? hdLayer : refBeforeId;
     const hasRadar = syncRaster(historyLayer, prev.radarUrl, activeRadarUrl, 7, radarPaint, radarBeforeId);
-    const satBeforeId = hasRadar ? historyLayer : radarBeforeId;
+    const satBeforeId = map.getLayer(mrmsLayer) ? mrmsLayer : hasRadar ? historyLayer : radarBeforeId;
 
     const satMaxZoom =
       activeSatUrl &&
@@ -1627,7 +1639,7 @@ export const SynopticMap: React.FC<Props> = ({
       nexradUrl: activeNexradUrl,
     };
     if (hasRadar || hasNexrad) return watchRadar(map, setRadarDisplay);
-  }, [mapReady, activeSatUrl, activeRadarUrl, activeNexradUrl]);
+  }, [mapReady, activeSatUrl, activeRadarUrl, activeNexradUrl, !!mrms.scan]);
 
   // Synchronized High-DPI Meteorological Canvas Overlay
   const renderOverlay = useCallback(() => {
@@ -1868,7 +1880,7 @@ export const SynopticMap: React.FC<Props> = ({
           reserveBox(box);
 
           const col = c.type === "H" ? "#38bdf8" : "#f85149";
-          // Dark outer halo for crisp legibility over bright NEXRAD/RainViewer returns
+          // Dark outer halo for crisp legibility over bright radar returns
           ctx.save();
           ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
           ctx.shadowBlur = 9;
@@ -2696,8 +2708,14 @@ export const SynopticMap: React.FC<Props> = ({
     isHfRxActive ? utc(chartTime(dashboard?.weather.fetched_at ?? "")) : null, stamp].filter(Boolean).join(" · ");
   const radarStamp = visibleRadarFrame
     ? utc(visibleRadarFrame.time * 1000, false) + (visibleRadarFrame.kind === "nowcast" ? " nowcast" : "") : "";
-  const radarReady = layers.radar && !offlineModeActive && !isForecastMode && radarFrames.length > 1;
-  const radarNote = !activeRadarUrl && !activeNexradUrl
+  const radarReady = radarEnabled && loopCount > 1;
+  const paletteControl = <MrmsPalette value={palette} change={value => {
+    setPalette(value);
+    savePalette(value);
+  }} />;
+  const radarNote = mrms.scan ? "MRMS · " + utc(mrms.scan.stamp * 1000, false) + (looping ? " · Replay" : "")
+    : mrms.pending ? "Loading MRMS"
+    : !activeRadarUrl && !activeNexradUrl
     ? radarFrames.length ? "RainViewer" : imagery?.radar.length ? "Stale · hidden" : "No frames"
     : radarDisplay === "nexrad" ? "NEXRAD HD · latest"
     : radarDisplay === "rainviewer" ? `RainViewer · ${radarStamp}`
@@ -2724,13 +2742,15 @@ export const SynopticMap: React.FC<Props> = ({
         <strong>{inHistory ? "Observation history" : "Synoptic map"}</strong>
         {isHrrrWarming && <span title="Regional model downloading">HRRR pending</span>}
         <span className="map-context" aria-live="polite">
+          {mrms.scan && "Radar " + radarNote}
           {inHistory ? <b>{replay.frame && utc(replay.frame.start) + " hour"}</b>
             : frameError ? <b className="map-warn">{frameError}</b>
             : mesoLoading || (!synoptic && !isHfRxActive) ? <><Loader2 size={12} className="spin" /> Loading grid</>
             : fallback ? <b className="map-warn" title={modelHint}>{requestedModel.toUpperCase()} unavailable</b>
             : isHfRxActive ? "Packet locked"
             : isForecastMode ? <b className="map-warn">+{forecastHour}h · Live layers paused</b>
-            : layers.radar && !offlineModeActive ? "Radar " + radarNote
+            : mrms.scan ? null
+            : radarEnabled ? "Radar " + radarNote
             : synoptic?.pressure_range.min_hpa != null && synoptic.pressure_range.max_hpa != null
               ? `MSLP ${fmtBaro(synoptic.pressure_range.min_hpa, null, units)}–${fmtBaro(synoptic.pressure_range.max_hpa, null, units)}`
               : "No pressure grid"}
@@ -2769,6 +2789,7 @@ export const SynopticMap: React.FC<Props> = ({
           {inHistory ? <HistoryStatus replay={replay} refresh={() => replay.open(stationIds, true)}
             enabled={stationIds.length > 0} /> :
           <MapLayers layers={layers} change={onLayers} packet={isHfRxActive} future={isForecastMode}
+            paletteControl={mrmsInView && !offlineModeActive ? paletteControl : undefined}
             open={layerOpen} setOpen={v => openPanel(v ? "layers" : null)} source={gridInfo}
             refresh={retry} details={{
               isobars: count(synoptic?.isobars.length), wind_barbs: count(synoptic?.wind_barbs.length),
@@ -3293,6 +3314,7 @@ export const SynopticMap: React.FC<Props> = ({
         )}
 
         {legendOpen && <SynopticLegend topBarBottom={topBarBottom} onClose={() => setLegendOpen(false)}
+          paletteControl={mrms.scan ? paletteControl : undefined}
           activeModelLabel={activeModelLabel} isHrrrTier={isHrrrTier} isHrrrWarming={isHrrrWarming}
           units={units} interval={interval} />}
 
@@ -3317,6 +3339,7 @@ export const SynopticMap: React.FC<Props> = ({
         )}
 
         {probe && probeReadout && <MapInspector key={probe.lat + "," + probe.lon}
+          radar={mrms.scan ? radarNote + " · " + sampleMrms(mrms.scan, probe.lat, probe.lon) : undefined}
           readout={probeReadout} point={probe} grid={synoptic} source={source}
           unit={units} from={location.grid} pending={mesoLoading} error={frameError}
           onClose={() => setProbe(null)}

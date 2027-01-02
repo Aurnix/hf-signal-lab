@@ -77,6 +77,15 @@
 .layer-presets, .point-actions, .map-sheet form { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
 .layer-presets button, .point-actions button, .map-sheet form button { background: var(--btn); border-color: var(--btn-border); flex: 1; }
 .layer-presets button { padding-inline: 4px; }
+.mrms-palette { padding: 5px 0; border-block: 1px solid var(--border); }
+.mrms-palette label { display: flex; align-items: center; justify-content: space-between; font-weight: 700; }
+.synoptic-panel .mrms-palette select {
+  font: 600 11px/1.2 var(--font-mono); border: 1px solid var(--map-outline);
+  border-radius: var(--radius-btn); background: var(--panel); color: var(--accent);
+  padding: 3px 5px; cursor: pointer;
+}
+.mrms-scale { display: flex; gap: 1px; margin-top: 5px; }
+.mrms-scale span { flex: 1; text-align: center; font: 10px/1.5 var(--font-mono); border-top: 6px solid; }
 .layer-group h4 { font-size: 10px; text-transform: uppercase; letter-spacing: .09em; color: var(--text-soft); margin: 7px 0 3px; }
 .layer-item { display: flex; gap: 4px; align-items: center; margin-bottom: 2px; }
 .layer-item .layer-toggle { flex: 1; justify-content: flex-start; gap: 7px; }
