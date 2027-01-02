@@ -19,8 +19,9 @@ HEADERS = {"User-Agent": "Aurnix-Skywave/1.0"}
 USE_GLOBAL_GFS = True
 USE_CONUS_HRRR = True
 ISOBAR_STEP_HPA = 2  # 2 millibars, approximately 0.06 inHg
+# Use IEM's tile host directly. The mesonet redirect can lack CORS headers.
 NEXRAD_HD_TILE_URL = (
-    "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png"
+    "https://iem.weather.im/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png"
 )
 _CACHE_MAX_ENTRIES = 128
 _CACHE: OrderedDict[str, tuple[float, Any]] = OrderedDict()

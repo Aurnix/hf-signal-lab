@@ -6,6 +6,7 @@ import "./map.css";
 import { MapLayers } from "./MapLayers";
 import { useMapObservations } from "./useMapObservations";
 import { cacheableGrid, RecentViews, savedModel, saveModel } from "../mapCache";
+import { hdLayer, historyLayer, radarPaint, watchRadar, type RadarDisplay } from "../mapRadar";
 import { ForecastTimeline } from "./ForecastTimeline";
 import { historyStations, replayHours } from "../mapHistory";
 import { HistoryReadout, HistoryStatus, ReplayMap, useMapHistory } from "./MapHistory";
@@ -97,7 +98,7 @@ function fmtRouteWind(kt: number, units: UnitSystem) {
 }
 
 const DEFAULT_NEXRAD_HD_URL =
-  "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png";
+  "https://iem.weather.im/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png";
 
 const ZOOM_PRESETS = [
   { label: "REG", zoom: 4.1 },
@@ -432,12 +433,10 @@ export const SynopticMap: React.FC<Props> = ({
   const activeTilesRef = useRef<{
     satUrl: string | null;
     radarUrl: string | null;
-    radarOpacity: number | null;
     nexradUrl: string | null;
   }>({
     satUrl: null,
     radarUrl: null,
-    radarOpacity: null,
     nexradUrl: null,
   });
   const lastVpKeyRef = useRef<string>("");
@@ -468,6 +467,7 @@ export const SynopticMap: React.FC<Props> = ({
   }, [pins, inboxReady]);
   const [zoomReadout, setZoomReadout] = useState(4.1);
   const [radarHdMode, setRadarHdMode] = useState(false);
+  const [radarDisplay, setRadarDisplay] = useState<RadarDisplay>("loading");
   const [viewportSynoptic, setViewportSynoptic] = useState<SynopticPayload | null>(null);
   const [mesoLoading, setMesoLoading] = useState(false);
   const [forecastHour, setForecastHour] = useState<number>(0);
@@ -578,7 +578,6 @@ export const SynopticMap: React.FC<Props> = ({
       ? looping ? radarFrames[Math.min(radarIdx, radarFrames.length - 1)] : lastPast
       : null;
   const activeRadarUrl = visibleRadarFrame?.tile_url ?? null;
-  const activeRadarOpacity = useNexradHd ? 0.32 : 0.62;
   const activeNexradUrl = useNexradHd ? nexradHdUrl : null;
   const hasProbe = probe !== null;
   const retry = () => {
@@ -1155,7 +1154,6 @@ export const SynopticMap: React.FC<Props> = ({
       activeTilesRef.current = {
         satUrl: null,
         radarUrl: null,
-        radarOpacity: null,
         nexradUrl: null,
       };
       map.remove();
@@ -1569,11 +1567,9 @@ export const SynopticMap: React.FC<Props> = ({
     const syncRaster = (
       id: string,
       prevUrl: string | null,
-      prevOpacity: number | null,
       nextUrl: string | null,
-      nextOpacity: number,
       maxzoom: number,
-      extraPaint: Record<string, number>,
+      paint: maplibregl.RasterLayerSpecification["paint"],
       beforeId: string | undefined
     ): boolean => {
       const layerExists = Boolean(map.getLayer(id));
@@ -1583,12 +1579,7 @@ export const SynopticMap: React.FC<Props> = ({
         }
         return false;
       }
-      if (prevUrl === nextUrl && layerExists) {
-        if (prevOpacity !== nextOpacity) {
-          map.setPaintProperty(id, "raster-opacity", nextOpacity);
-        }
-        return true;
-      }
+      if (prevUrl === nextUrl && layerExists) return true;
       removeIf(id);
       map.addSource(id, {
         type: "raster",
@@ -1601,10 +1592,7 @@ export const SynopticMap: React.FC<Props> = ({
           id,
           type: "raster",
           source: id,
-          paint: {
-            ...extraPaint,
-            "raster-opacity": nextOpacity,
-          },
+          paint,
         },
         beforeId
       );
@@ -1614,29 +1602,10 @@ export const SynopticMap: React.FC<Props> = ({
     const prev = activeTilesRef.current;
 
     // Sync top-to-bottom so layer z-order stays strictly: sat-ir < radar < nexrad-hd < esri-dark-ref
-    const hasNexrad = syncRaster(
-      "nexrad-hd-layer",
-      prev.nexradUrl,
-      null,
-      activeNexradUrl,
-      0.68,
-      12,
-      {},
-      refBeforeId
-    );
-    const radarBeforeId = hasNexrad ? "nexrad-hd-layer" : refBeforeId;
-
-    const hasRadar = syncRaster(
-      "radar-layer",
-      prev.radarUrl,
-      prev.radarOpacity,
-      activeRadarUrl,
-      activeRadarOpacity,
-      7,
-      {},
-      radarBeforeId
-    );
-    const satBeforeId = hasRadar ? "radar-layer" : radarBeforeId;
+    const hasNexrad = syncRaster(hdLayer, prev.nexradUrl, activeNexradUrl, 12, radarPaint, refBeforeId);
+    const radarBeforeId = hasNexrad ? hdLayer : refBeforeId;
+    const hasRadar = syncRaster(historyLayer, prev.radarUrl, activeRadarUrl, 7, radarPaint, radarBeforeId);
+    const satBeforeId = hasRadar ? historyLayer : radarBeforeId;
 
     const satMaxZoom =
       activeSatUrl &&
@@ -1646,21 +1615,19 @@ export const SynopticMap: React.FC<Props> = ({
     syncRaster(
       "sat-ir-layer",
       prev.satUrl,
-      null,
       activeSatUrl,
-      0.42,
       satMaxZoom,
-      { "raster-saturation": -0.5 },
+      { "raster-saturation": -0.5, "raster-opacity": 0.42 },
       satBeforeId
     );
 
     activeTilesRef.current = {
       satUrl: activeSatUrl,
       radarUrl: activeRadarUrl,
-      radarOpacity: activeRadarUrl ? activeRadarOpacity : null,
       nexradUrl: activeNexradUrl,
     };
-  }, [mapReady, activeSatUrl, activeRadarUrl, activeRadarOpacity, activeNexradUrl]);
+    if (hasRadar || hasNexrad) return watchRadar(map, setRadarDisplay);
+  }, [mapReady, activeSatUrl, activeRadarUrl, activeNexradUrl]);
 
   // Synchronized High-DPI Meteorological Canvas Overlay
   const renderOverlay = useCallback(() => {
@@ -2730,8 +2697,11 @@ export const SynopticMap: React.FC<Props> = ({
   const radarStamp = visibleRadarFrame
     ? utc(visibleRadarFrame.time * 1000, false) + (visibleRadarFrame.kind === "nowcast" ? " nowcast" : "") : "";
   const radarReady = layers.radar && !offlineModeActive && !isForecastMode && radarFrames.length > 1;
-  const radarNote = useNexradHd ? "NEXRAD HD · latest" : radarStamp ||
-    (radarFrames.length ? "RainViewer" : imagery?.radar.length ? "Stale · hidden" : "No frames");
+  const radarNote = !activeRadarUrl && !activeNexradUrl
+    ? radarFrames.length ? "RainViewer" : imagery?.radar.length ? "Stale · hidden" : "No frames"
+    : radarDisplay === "nexrad" ? "NEXRAD HD · latest"
+    : radarDisplay === "rainviewer" ? `RainViewer · ${radarStamp}`
+    : radarDisplay === "loading" ? "Loading tiles" : "Unavailable";
   const satNote = satellite ? satellite.path === "iem-goes-ir-4km" ? "GOES · latest" : utc(satellite.time * 1000, false)
     : imagery?.satellite.length ? "Stale · hidden" : "No frames";
   const count = (n?: number) => !synoptic ? mesoLoading ? "Loading" : "Unavailable" : n ? String(n) : "None in view";
