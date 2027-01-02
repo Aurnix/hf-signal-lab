@@ -2,6 +2,8 @@ import type {
   AppConfig,
   BootstrapPayload,
   DashboardPayload,
+  MapModel,
+  MapObservations,
   PwsReading,
   SavedLocation,
   SearchCandidate,
@@ -55,7 +57,8 @@ export const api = {
     signal?: AbortSignal,
     fhr = 0,
     qthLat?: number,
-    qthLon?: number
+    qthLon?: number,
+    model: MapModel = "auto"
   ) => {
     const qs = new URLSearchParams({
       lat_min: latMin.toFixed(4),
@@ -63,6 +66,8 @@ export const api = {
       lon_min: lonMin.toFixed(4),
       lon_max: lonMax.toFixed(4),
       zoom: zoom.toFixed(2),
+      model,
+      grid_only: "true",
       fhr: String(fhr),
     });
     if (qthLat != null && Number.isFinite(qthLat) && qthLon != null && Number.isFinite(qthLon)) {
@@ -73,6 +78,8 @@ export const api = {
       signal,
     });
   },
+  synopticObservations: (query: string, signal: AbortSignal) =>
+    jsonReq<MapObservations>(`/api/synoptic/observations?${query}`, { signal }),
   decodeWxGridV2: (wireB64: string) =>
     jsonReq<import("./types").WxGridV2Decoded>("/api/wx-bundle/decode", {
       method: "POST",

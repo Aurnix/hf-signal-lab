@@ -9,8 +9,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
+import numpy as np
 
-from . import gfs_global, hrrr_conus
+from . import gfs_global, hrrr_conus, rrfs_conus
 from .maidenhead import grayline_terminator
 from .weather import c_to_f, decode_metar_conditions, kmh_to_kt
 
@@ -386,7 +387,7 @@ def _marching_squares_segments(
                 | (4 if v11 >= level else 0)
                 | (8 if v01 >= level else 0)
             )
-            if idx == 0 or idx == 15:
+            if idx == 0 or idx == 15 or not math.isfinite(v00 + v01 + v10 + v11):
                 continue
 
             # Edge midpoints: bottom(0), right(1), top(2), left(3)
@@ -550,6 +551,8 @@ def _find_pressure_centers(
                 for di in (-1, 0, 1)
                 if not (dj == 0 and di == 0)
             ]
+            if not math.isfinite(val + sum(nbrs)):
+                continue
             if val > max(nbrs) + min_prominence and val >= 1016.0:
                 strength = val - 1013.2
                 candidates.append(
@@ -603,6 +606,50 @@ def _find_pressure_centers(
             centers.append({"type": "L", "lat": round(low[1], 2), "lon": round(low[2], 2), "hpa": round(low[0], 1)})
 
     return centers[:6]
+
+
+def _model_fronts(
+    state: dict[str, Any], regional: bool,
+    lat_min: float, lat_max: float, lon_min: float, lon_max: float,
+) -> list[dict[str, Any]]:
+    """Analyze fixed 30° sectors at 2° spacing, once per model run and lead.
+
+    Every sector owns its interior samples and reads a one-cell halo for
+    derivatives. The viewport only selects sectors, never the analysis grid.
+    The bounded cache expires with the parent grid, including on run changes.
+    """
+    tiles = state.setdefault("_front_tiles", {})
+    result = []
+    sample = hrrr_conus._sample_hrrr_bilinear if regional else gfs_global._sample_global_bilinear
+    for south in range(-90, 90, 30):
+        if south > lat_max or south + 30 < lat_min:
+            continue
+        for west in range(-180, 180, 30):
+            if not any(west + shift <= lon_max and west + shift + 30 >= lon_min
+                       for shift in (-360, 0, 360)):
+                continue
+            key = (south, west)
+            if key not in tiles:
+                lats = np.arange(south - 1, south + 32, 2)
+                lons = np.arange(west - 1, west + 32, 2)
+                if regional:
+                    lats = lats[(lats >= hrrr_conus.GRID_LAT_MIN) & (lats <= hrrr_conus.GRID_LAT_MAX)]
+                    lons = lons[(lons >= hrrr_conus.GRID_LON_MIN) & (lons <= hrrr_conus.GRID_LON_MAX)]
+                else:
+                    lats = lats[abs(lats) <= 90]
+                if min(len(lats), len(lons)) < 3:
+                    tiles[key] = []
+                    continue
+                fields = [sample(state[name], lats, lons).tolist() for name in ("tmp2m", "u10", "v10")]
+                tiles[key] = _derive_baroclinic_fronts(lats.tolist(), lons.tolist(), *fields, [])
+            for front in tiles[key]:
+                xs, ys = zip(*front["coordinates"])
+                if max(ys) >= lat_min and min(ys) <= lat_max and any(
+                    max(xs) + shift >= lon_min and min(xs) + shift <= lon_max
+                    for shift in (-360, 0, 360)
+                ):
+                    result.append(front)
+    return result
 
 
 def _derive_baroclinic_fronts(
@@ -1138,7 +1185,7 @@ async def _build_from_gridded_slice(
     metar_dlat: float,
     metar_dlon: float,
     metar_prefix: str,
-    derive_fronts: bool,
+    fronts: list[dict[str, Any]],
     include_live_metars: bool,
     client: httpx.AsyncClient,
     data_source: str,
@@ -1149,7 +1196,7 @@ async def _build_from_gridded_slice(
     extra_fields: dict[str, Any] | None = None,
     overlays: tuple[dict[str, Any], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """Build a synoptic payload from a locally sliced GFS or HRRR grid + live radar & METARs."""
+    """Build a synoptic payload from a locally sliced model grid + live radar & METARs."""
     if overlays is None:
         tasks: list[Any] = [fetch_rainviewer_manifest(client)]
         if include_live_metars:
@@ -1180,8 +1227,8 @@ async def _build_from_gridded_slice(
     b_u = sl["barb_u"]
     b_v = sl["barb_v"]
 
-    p_min = min(min(r) for r in c_press)
-    p_max = max(max(r) for r in c_press)
+    pressures = [p for row in c_press for p in row if math.isfinite(p)]
+    p_min, p_max = min(pressures), max(pressures)
 
     cell_span = min(
         abs(c_lats[1] - c_lats[0]) if len(c_lats) > 1 else 0.25,
@@ -1202,17 +1249,13 @@ async def _build_from_gridded_slice(
 
     min_prominence = 0.35 if step_hpa >= 4 else 0.25
     centers = _find_pressure_centers(b_lats, b_lons, b_press, min_prominence=min_prominence)
-    fronts = (
-        _derive_baroclinic_fronts(b_lats, b_lons, b_temp, b_u, b_v, centers)
-        if derive_fronts
-        else []
-    )
-
     wind_barbs: list[dict[str, Any]] = []
     for j, lt in enumerate(b_lats):
         for i, ln in enumerate(b_lons):
             u = b_u[j][i]
             v = b_v[j][i]
+            if not math.isfinite(u + v + b_press[j][i] + b_temp[j][i]):
+                continue
             spd = math.hypot(u, v)
             wdir = (math.degrees(math.atan2(-u, -v)) + 360.0) % 360.0 if spd > 0.1 else 0.0
             t = b_temp[j][i]
@@ -1239,8 +1282,7 @@ async def _build_from_gridded_slice(
         },
         "data_source": data_source,
         "model_tier": model_tier,
-        "gfs_cycle": sl["cycle_label"],
-        "gfs_cycle_short": sl["cycle_short"],
+        "model": model_tier.split()[0].lower(),
         "forecast_hour": sl["fhr"],
         "valid_time": sl["valid_time"],
         "available_fhrs": list(gfs_global.AVAILABLE_FHRS),
@@ -1281,7 +1323,6 @@ async def _build_from_gfs_global(
     metar_dlat: float,
     metar_dlon: float,
     metar_prefix: str,
-    derive_fronts: bool,
     include_live_metars: bool = True,
     client: httpx.AsyncClient,
     qth_lat: float | None = None,
@@ -1315,7 +1356,8 @@ async def _build_from_gfs_global(
         metar_dlat=metar_dlat,
         metar_dlon=metar_dlon,
         metar_prefix=metar_prefix,
-        derive_fronts=derive_fronts,
+        fronts=_model_fronts(gfs_state, False, lat_min, lat_max, lon_min, lon_max),
+        extra_fields={"gfs_cycle": sl["cycle_label"], "gfs_cycle_short": sl["cycle_short"]},
         include_live_metars=include_live_metars,
         client=client,
         data_source="gfs_0p25_global",
@@ -1374,7 +1416,6 @@ async def get_synoptic_map(
                     metar_dlat=0.9,
                     metar_dlon=1.25,
                     metar_prefix="rmetar",
-                    derive_fronts=True,
                     client=client,
                     qth_lat=lat,
                     qth_lon=lon,
@@ -1448,6 +1489,27 @@ async def get_synoptic_map(
             await client.aclose()
 
 
+def viewport_density(ref_span: float, zoom: float) -> tuple[int, int, int, float, float]:
+    # Denser barb field on wide hemispheric/global zoom so the whole screen has uniform barbs
+    if ref_span > 80.0:
+        barb_ny, barb_nx = 15, 25
+        metar_max, metar_dlat, metar_dlon = 56, 2.2, 3.2
+    elif ref_span > 35.0:
+        barb_ny, barb_nx = 14, 20
+        metar_max, metar_dlat, metar_dlon = 52, 1.3, 1.8
+    elif zoom >= 8.5 or ref_span < 5.0:
+        barb_ny, barb_nx = 11, 13
+        metar_max, metar_dlat, metar_dlon = 60, 0.08, 0.10
+    elif zoom >= 6.5 or ref_span < 12.0:
+        barb_ny, barb_nx = 11, 13
+        metar_max, metar_dlat, metar_dlon = 60, 0.25, 0.35
+    else:
+        barb_ny, barb_nx = 12, 16
+        metar_max, metar_dlat, metar_dlon = 48, 0.65, 0.90
+
+    return barb_ny, barb_nx, metar_max, metar_dlat, metar_dlon
+
+
 async def get_synoptic_viewport(
     lat_min: float,
     lat_max: float,
@@ -1458,8 +1520,10 @@ async def get_synoptic_viewport(
     client: httpx.AsyncClient | None = None,
     qth_lat: float | None = None,
     qth_lon: float | None = None,
+    model: str = "auto",
+    grid_only: bool = False,
 ) -> dict[str, Any]:
-    """Slice CONUS HRRR 3km (when zoomed in) or global 0.25° GFS, falling back to Open-Meteo."""
+    """Select a cached NOAA regional or global analysis, with Open-Meteo as a last resort."""
     if lat_max < lat_min:
         lat_min, lat_max = lat_max, lat_min
     if lon_max < lon_min:
@@ -1481,7 +1545,7 @@ async def get_synoptic_viewport(
     pt_lat = qth_lat if qth_lat is not None and qth_lon is not None else c_lat
     pt_lon = qth_lon if qth_lat is not None and qth_lon is not None else c_lon_norm
 
-    # Fast path: local GRIB2 engines (HRRR 3km CONUS when zoomed in, else GFS 0.25° global)
+    # Local GRIB2 engines share the same viewport and forecast-hour contract.
     close_client = client is None
     if client is None:
         client = httpx.AsyncClient(timeout=14.0, headers=HEADERS)
@@ -1496,79 +1560,57 @@ async def get_synoptic_viewport(
             g_lon_min = c_lon - 0.5 * g_lon_span - g_pad_lon
             g_lon_max = c_lon + 0.5 * g_lon_span + g_pad_lon
 
-            # Denser barb field on wide hemispheric/global zoom so the whole screen has uniform barbs
-            if ref_span > 80.0:
-                barb_ny, barb_nx = 15, 25
-                metar_max, metar_dlat, metar_dlon = 56, 2.2, 3.2
-            elif ref_span > 35.0:
-                barb_ny, barb_nx = 14, 20
-                metar_max, metar_dlat, metar_dlon = 52, 1.3, 1.8
-            elif zoom >= 8.5 or ref_span < 5.0:
-                barb_ny, barb_nx = 11, 13
-                metar_max, metar_dlat, metar_dlon = 60, 0.08, 0.10
-            elif zoom >= 6.5 or ref_span < 12.0:
-                barb_ny, barb_nx = 11, 13
-                metar_max, metar_dlat, metar_dlon = 60, 0.25, 0.35
-            else:
-                barb_ny, barb_nx = 12, 16
-                metar_max, metar_dlat, metar_dlon = 48, 0.65, 0.90
-
+            barb_ny, barb_nx, metar_max, metar_dlat, metar_dlon = viewport_density(ref_span, zoom)
+            overlays = (_empty_rainviewer(), []) if grid_only else None
             hrrr_warming = False
-            if (
-                USE_CONUS_HRRR
-                and zoom >= 7.5
-                and fhr <= 18
-                and hrrr_conus.is_conus_viewport(lat_min, lat_max, lon_min, lon_max)
-            ):
-                hrrr_fhr = hrrr_conus.normalize_fhr(fhr)
-                hrrr_state = await hrrr_conus.get_cached_hrrr(hrrr_fhr)
-                if hrrr_state is not None:
-                    hrrr_sl = hrrr_conus.slice_hrrr_region(
-                        hrrr_state,
-                        lat_min=g_lat_min,
-                        lat_max=g_lat_max,
-                        lon_min=g_lon_min,
-                        lon_max=g_lon_max,
-                        barb_ny=barb_ny,
-                        barb_nx=barb_nx,
-                        contour_max_dim=64,
+            regional = model in ("hrrr", "rrfs")
+            auto_region = (model == "auto" and zoom >= 7.5 and
+                           hrrr_conus.is_conus_viewport(lat_min, lat_max, lon_min, lon_max))
+            intersects = (lat_min < hrrr_conus.GRID_LAT_MAX and lat_max > hrrr_conus.GRID_LAT_MIN
+                          and lon_min < hrrr_conus.GRID_LON_MAX and lon_max > hrrr_conus.GRID_LON_MIN)
+            if USE_CONUS_HRRR and fhr in hrrr_conus.AVAILABLE_FHRS and intersects and (regional or auto_region):
+                selected = model
+                if model == "rrfs":
+                    state = await rrfs_conus.ensure_rrfs_conus(client, fhr)
+                elif model == "hrrr":
+                    state = await hrrr_conus.ensure_hrrr_conus(client, fhr=fhr)
+                else:
+                    # Prefer the newest local regional run. Auto refreshes
+                    # HRRR in the background and never downloads both grids.
+                    hr = await hrrr_conus.get_cached_hrrr(fhr)
+                    rr = await rrfs_conus.get_cached_rrfs(fhr)
+                    if rr and (not hr or rr["cycle_id"] > hr["cycle_id"]):
+                        selected, state = "rrfs", rr
+                    else:
+                        selected, state = "hrrr", hr
+                    hrrr_warming = hrrr_conus.trigger_hrrr_warmup(client, fhr) and state is None
+                if state is not None:
+                    sl = hrrr_conus.slice_hrrr_region(
+                        state, lat_min=g_lat_min, lat_max=g_lat_max, lon_min=g_lon_min,
+                        lon_max=g_lon_max, barb_ny=barb_ny, barb_nx=barb_nx,
                     )
-                    if hrrr_sl is not None:
-                        qth_fc = hrrr_conus.sample_hrrr_point(hrrr_state, pt_lat, pt_lon)
-                        if qth_fc is None:
-                            gfs_cached = gfs_global._GFS_STATES.get(fhr_norm)
-                            if gfs_cached is not None:
-                                qth_fc = gfs_global.sample_gfs_point(gfs_cached, pt_lat, pt_lon)
+                    if sl is not None:
+                        label = selected.upper()
                         return await _build_from_gridded_slice(
-                            hrrr_sl,
-                            center_lat=c_lat,
-                            center_lon=c_lon_norm,
-                            lat_min=g_lat_min,
-                            lat_max=g_lat_max,
-                            lon_min=g_lon_min,
-                            lon_max=g_lon_max,
-                            step_hpa=step_hpa,
-                            metar_max=metar_max,
-                            metar_dlat=metar_dlat,
-                            metar_dlon=metar_dlon,
-                            metar_prefix="vmetar",
-                            derive_fronts=derive_fronts,
-                            include_live_metars=(hrrr_fhr == 0),
-                            client=client,
-                            data_source=f"NOAA HRRR 3km ({hrrr_sl['cycle_short']})",
-                            model_tier="HRRR 3km",
-                            grid_resolution="0.05° HRRR 3km mesoscale",
-                            qth_forecast=qth_fc,
-                            hrrr_warming=False,
+                            sl, center_lat=c_lat, center_lon=c_lon_norm,
+                            lat_min=sl["contour_lats"][0], lat_max=sl["contour_lats"][-1],
+                            lon_min=sl["contour_lons"][0], lon_max=sl["contour_lons"][-1],
+                            step_hpa=step_hpa, metar_max=metar_max, metar_dlat=metar_dlat,
+                            metar_dlon=metar_dlon, metar_prefix="vmetar",
+                            fronts=_model_fronts(state, True, g_lat_min, g_lat_max, g_lon_min, g_lon_max),
+                            include_live_metars=(fhr == 0), client=client, overlays=overlays,
+                            data_source=f"NOAA {label} 3km ({sl['cycle_short']})",
+                            model_tier=f"{label} 3km",
+                            grid_resolution=f"0.05° {label} 3km · CONUS only",
+                            qth_forecast=hrrr_conus.sample_hrrr_point(state, pt_lat, pt_lon, label),
                             extra_fields={
-                                "hrrr_cycle": hrrr_sl["cycle_label"],
-                                "hrrr_cycle_short": hrrr_sl["cycle_short"],
-                                "hrrr_available_fhrs": list(hrrr_conus.AVAILABLE_FHRS),
-                                "hrrr_cached_fhrs": hrrr_conus.get_cached_fhrs(),
+                                f"{selected}_cycle": sl["cycle_label"],
+                                f"{selected}_cycle_short": sl["cycle_short"],
+                                f"{selected}_available_fhrs": list(hrrr_conus.AVAILABLE_FHRS),
+                                f"{selected}_cached_fhrs": (hrrr_conus.get_cached_fhrs() if selected == "hrrr"
+                                                            else rrfs_conus.get_cached_fhrs(state)),
                             },
                         )
-                else:
-                    hrrr_warming = hrrr_conus.trigger_hrrr_warmup(client, hrrr_fhr)
 
             gfs_state = await gfs_global.ensure_global_gfs(client, fhr=fhr_norm)
             if gfs_state is not None:
@@ -1587,12 +1629,11 @@ async def get_synoptic_viewport(
                     metar_dlat=metar_dlat,
                     metar_dlon=metar_dlon,
                     metar_prefix="vmetar",
-                    derive_fronts=derive_fronts,
                     include_live_metars=(fhr_norm == 0),
                     client=client,
                     qth_lat=pt_lat,
                     qth_lon=pt_lon,
-                    hrrr_warming=hrrr_warming,
+                    hrrr_warming=hrrr_warming, overlays=overlays,
                 )
 
         # Open-Meteo fallback path (clamped to regional spans to respect batch budgets)

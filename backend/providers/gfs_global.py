@@ -244,6 +244,21 @@ async def _ensure_active_cycle(
             t = utc_now - timedelta(hours=back_h)
             cyc = (t.hour // 6) * 6
             ymd = t.strftime("%Y%m%d")
+            # An exact analysis on disk also confirms that run exists. Probe
+            # only newer candidates, even on the first request after restart.
+            path = _cycle_cache_path(ymd, cyc)
+            if not force_refresh and path.exists():
+                if _ACTIVE_CYCLE == (ymd, cyc) and 0 in _GFS_STATES:
+                    _LAST_CYCLE_CHECK = time.monotonic()
+                    return _ACTIVE_CYCLE
+                disk = await asyncio.to_thread(_load_npz, path)
+                if disk and disk["cycle_id"] == f"{ymd}_{cyc:02d}z_f000":
+                    if _ACTIVE_CYCLE != (ymd, cyc):
+                        _GFS_STATES.clear()
+                    _ACTIVE_CYCLE = (ymd, cyc)
+                    _GFS_STATES[0] = disk
+                    _LAST_CYCLE_CHECK = time.monotonic()
+                    return _ACTIVE_CYCLE
             idx_url = f"{GFS_S3_BASE}/gfs.{ymd}/{cyc:02d}/atmos/gfs.t{cyc:02d}z.pgrb2.0p25.f000.idx"
             try:
                 r = await client.get(idx_url, timeout=8.0)

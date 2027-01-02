@@ -25,7 +25,7 @@ export function modelRun(grid: SynopticPayload | null) {
 export function frameHours(grid: SynopticPayload | null) {
   // A regional HRRR viewport can also step into the longer GFS forecast.
   const list = grid?.available_fhrs?.length ? grid.available_fhrs : defaultHours;
-  return [...new Set([0, ...list, ...(grid?.hrrr_available_fhrs ?? [])])]
+  return [...new Set([0, ...list, ...(grid?.hrrr_available_fhrs ?? []), ...(grid?.rrfs_available_fhrs ?? [])])]
     .filter(h => Number.isInteger(h) && h >= 0 && h <= 120).sort((a, b) => a - b);
 }
 

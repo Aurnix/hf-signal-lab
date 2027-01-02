@@ -4,6 +4,8 @@ import { useContext as useDisplayContext } from "react";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./map.css";
 import { MapLayers } from "./MapLayers";
+import { useMapObservations } from "./useMapObservations";
+import { cacheableGrid, RecentViews, savedModel, saveModel } from "../mapCache";
 import { ForecastTimeline } from "./ForecastTimeline";
 import { historyStations, replayHours } from "../mapHistory";
 import { HistoryReadout, HistoryStatus, ReplayMap, useMapHistory } from "./MapHistory";
@@ -36,6 +38,7 @@ import type {
   WeatherSnapshot,
   HfRxMapPin,
   MapLayerFlags,
+  MapModel,
   MarineBuoy,
   RoutePreset,
   RouteWaypoint,
@@ -445,6 +448,8 @@ export const SynopticMap: React.FC<Props> = ({
     nexradUrl: null,
   });
   const lastVpKeyRef = useRef<string>("");
+  const recentViews = useRef(new RecentViews<SynopticPayload>());
+  const [modelChoice, setModelChoice] = useState<MapModel>(savedModel);
   const drawnBarbsRef = useRef<{ x: number; y: number; barb: SynopticPayload["wind_barbs"][number] }[]>([]);
   const drawnMetarsRef = useRef<{ x: number; y: number; metar: SynopticPayload["metar_pins"][number] }[]>([]);
   const drawnBuoysRef = useRef<DrawnBuoy[]>([]);
@@ -541,7 +546,11 @@ export const SynopticMap: React.FC<Props> = ({
   replayCycleRef.current = replay.active ? replayPlan.cycle : null;
   const inHistory = !isHfRxActive && forecastHour < 0;
   const stationIds = historyStations(location, dashboardSynoptic?.metar_pins ?? [], dashboard?.weather.metar?.icao);
-  const candidate = isHfRxActive ? dashboardSynoptic : (viewportSynoptic ?? dashboardSynoptic);
+  const requestedModel = replay.active ? "gfs" : modelChoice;
+  const observedGrid = useMapObservations(isHfRxActive || forecastHour !== 0 ? null : viewportSynoptic,
+    !!layers.metar_pins || !!probe, showBuoys);
+  const candidate = isHfRxActive ? dashboardSynoptic :
+    (observedGrid ?? viewportSynoptic ?? (requestedModel === "auto" ? dashboardSynoptic : null));
   // Never paint the last frame under the new lead time while a slice loads.
   const synoptic = isHfRxActive || ((candidate?.forecast_hour ?? 0) === forecastHour && !frameError &&
     !(replay.active && mesoLoading))
@@ -554,7 +563,8 @@ export const SynopticMap: React.FC<Props> = ({
     const id = window.setInterval(() => setClock(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
-  const imagery = synoptic?.rainviewer ?? dashboardSynoptic?.rainviewer;
+  const imagery = synoptic?.rainviewer?.radar.length || synoptic?.rainviewer?.satellite.length
+    ? synoptic.rainviewer : dashboardSynoptic?.rainviewer ?? synoptic?.rainviewer;
   const radarFrames = radarHistory(imagery?.radar ?? [], clock);
   const lastPast = radarFrames.filter(f => f.kind === "past").at(-1);
   const satFrames = (imagery?.satellite ?? []).filter(f => imageCurrent(f.time, clock, 90));
@@ -579,6 +589,7 @@ export const SynopticMap: React.FC<Props> = ({
   const activeNexradUrl = useNexradHd ? nexradHdUrl : null;
   const hasProbe = probe !== null;
   const retry = () => {
+    recentViews.current.clear();
     setFrameError("");
     lastVpKeyRef.current = "";
     triggerViewportFetchRef.current(true);
@@ -993,7 +1004,6 @@ export const SynopticMap: React.FC<Props> = ({
       zoom: 4.1,
       minZoom: 2,
       maxZoom: 18,
-      preserveDrawingBuffer: true,
       attributionControl: { compact: true },
     });
 
@@ -1325,6 +1335,7 @@ export const SynopticMap: React.FC<Props> = ({
       const latSpan = Math.max(0.01, latMax - latMin);
       const lonSpan = Math.max(0.01, lonMax - lonMin);
       const activeFhr = fhrRef.current;
+      const loc = locationRef.current;
 
       const zRounded = Math.round(zoom * 10) / 10;
       setZoomReadout((prev) => (prev === zRounded ? prev : zRounded));
@@ -1372,6 +1383,7 @@ export const SynopticMap: React.FC<Props> = ({
       // Return to base dashboard slice only when back inside regional zoom & fhr=0 & base covers viewport
       if (
         !force &&
+        requestedModel === "auto" &&
         activeFhr === 0 &&
         zoom >= 3.8 &&
         zoom < 5.5 &&
@@ -1392,27 +1404,40 @@ export const SynopticMap: React.FC<Props> = ({
       }
 
       const step = chooseIsobarStep(latSpan, lonSpan);
-      const tier = zoom >= 7.5 ? "regional" : "global";
+      const tier = requestedModel === "auto" ? (zoom >= 7.5 ? "regional" : "global") : requestedModel;
       const refSpan = Math.max(latSpan, lonSpan);
       const quant = refSpan > 40 ? 2.0 : refSpan > 16 ? 1.0 : refSpan >= 6 ? 0.5 : refSpan >= 2 ? 0.2 : 0.1;
       const q = (v: number) => (Math.round(v / quant) * quant).toFixed(2);
-      const key = `${q(latMin)}:${q(latMax)}:${q(lonMin)}:${q(lonMax)}:${step}:f${activeFhr}:${tier}`;
-
-      if (!force && key === lastVpKeyRef.current && vpSynRef.current && curFhr === activeFhr) {
+      // The dashboard often finishes after the first map request. A late
+      // dashboard for the same run should not invalidate those early views.
+      const cycle = replayCycleRef.current ?? "live";
+      const obsolete = (grid: SynopticPayload) => cycle === "live" && grid.model === "gfs" &&
+        baseSyn?.model === "gfs" && modelRun(grid) < modelRun(baseSyn);
+      const context = `${loc.lat}:${loc.lon}:${cycle}:${step}:f${activeFhr}:${tier}:`;
+      const key = context + [latMin, latMax, lonMin, lonMax].map(q).join(":");
+      const hit = recentViews.current.get(key);
+      if (hit && !obsolete(hit)) {
+        if (hrrrTimerRef.current !== null) window.clearTimeout(hrrrTimerRef.current);
+        hrrrTimerRef.current = null;
+        setFrameError("");
+        lastVpKeyRef.current = key;
+        setViewportSynoptic(hit);
         return;
       }
+
       if (
         !force &&
-        vpSynRef.current && lastVpKeyRef.current.endsWith(tier) &&
+        recentViews.current.get(lastVpKeyRef.current) &&
+        vpSynRef.current && !obsolete(vpSynRef.current) && lastVpKeyRef.current.startsWith(context) &&
         curFhr === activeFhr &&
         vpSynRef.current.isobar_step_hpa === step &&
         !outsideCur &&
         !widerThanCur
       ) {
-        // Once we already have a 1 hPa local mesoscale grid covering this viewport,
-        // zooming deeper (z10..z18) doesn't need new fetches.
-        if (step === 1 && refSpan < 2.2) return;
-        if (latSpan > curLatSpan * 0.62) return;
+        // The server's smallest padded slice is 0.696° across. Don't
+        // stretch a whole state grid over a street-level view.
+        if (step === 1 && Math.max(curLatSpan, curLonSpan) <= 0.7) return;
+        if (latSpan > curLatSpan * 0.62 && lonSpan > curLonSpan * 0.62) return;
       }
 
       if (key !== lastVpKeyRef.current && hrrrTimerRef.current !== null) {
@@ -1422,7 +1447,7 @@ export const SynopticMap: React.FC<Props> = ({
 
       setMesoLoading(true);
       setFrameError("");
-      const delayMs = force ? 0 : 220;
+      const delayMs = force ? 0 : 120;
       const runFetch = () => {
         if (hrrrTimerRef.current !== null) {
           window.clearTimeout(hrrrTimerRef.current);
@@ -1431,7 +1456,6 @@ export const SynopticMap: React.FC<Props> = ({
         abortRef.current?.abort();
         const ctrl = new AbortController();
         abortRef.current = ctrl;
-        const loc = locationRef.current;
         setMesoLoading(true);
         api
           .synopticViewport(
@@ -1439,13 +1463,12 @@ export const SynopticMap: React.FC<Props> = ({
             latMax,
             lonMin,
             lonMax,
-            // Stay in the global model tier while following the pinned run.
-            // A zoom-triggered regional model can use a different issue time.
-            replayCycleRef.current == null ? zoom : Math.min(zoom, 7.4),
+            zoom,
             ctrl.signal,
             activeFhr,
             loc.lat,
-            loc.lon
+            loc.lon,
+            requestedModel
           )
           .then((data) => {
             if (ctrl.signal.aborted || activeFhr !== fhrRef.current || isHfRxActiveRef.current) return;
@@ -1454,6 +1477,7 @@ export const SynopticMap: React.FC<Props> = ({
               throw new Error("Requested frame unavailable");
             }
             setFrameError("");
+            if (cacheableGrid(data, requestedModel)) recentViews.current.set(key, data);
             lastVpKeyRef.current = key;
             setViewportSynoptic(data);
 
@@ -1506,7 +1530,7 @@ export const SynopticMap: React.FC<Props> = ({
     // this wait, and a slow or failed dashboard cannot strand the map.
     const initialBounds = map.getBounds();
     const regionalWidth = 36; // get_synoptic_map covers 18 degrees either side of Home.
-    awaitingRegion.current = !dashboardSynRef.current && !isHfRxActiveRef.current && fhrRef.current === 0 &&
+    awaitingRegion.current = requestedModel === "auto" && !dashboardSynRef.current && !isHfRxActiveRef.current && fhrRef.current === 0 &&
       initialBounds.getEast() - initialBounds.getWest() <= regionalWidth * 1.05;
     if (!awaitingRegion.current) handleMoveEnd(false);
     const fallback = window.setTimeout(() => {
@@ -1531,7 +1555,7 @@ export const SynopticMap: React.FC<Props> = ({
       abortRef.current = null;
       setMesoLoading(false);
     };
-  }, [mapReady]);
+  }, [mapReady, requestedModel]);
 
   useEffect(() => {
     if (awaitingRegion.current && dashboard?.wx_bundle) triggerViewportFetchRef.current(false);
@@ -1834,16 +1858,20 @@ export const SynopticMap: React.FC<Props> = ({
           ctx.fillStyle = color;
           ctx.lineWidth = 2.2;
           ctx.setLineDash([7, 4]);
-          traceWrappedPolyline(ctx, pts, wrapThresholdX);
+          // A fixed synoptic front can be much wider than the canvas.
+          // Reject jumps across the world seam, not long local segments.
+          const halfWorld = 256 * 2 ** zoom;
+          traceWrappedPolyline(ctx, pts, halfWorld);
           ctx.stroke();
 
           for (let i = 0; i < pts.length - 1; i++) {
             const p0 = pts[i];
             const p1 = pts[i + 1];
-            if (Math.abs(p1.x - p0.x) > wrapThresholdX) continue;
+            if (Math.abs(p1.x - p0.x) > halfWorld) continue;
             if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 18) continue;
             const mx = (p0.x + p1.x) / 2;
             const my = (p0.y + p1.y) / 2;
+            if (mx < -8 || mx > rect.width + 8 || my < -8 || my > rect.height + 8) continue;
             const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
             ctx.save();
             ctx.translate(mx, my);
@@ -2702,6 +2730,10 @@ export const SynopticMap: React.FC<Props> = ({
   const qth = matchesPoint(synoptic) ? synoptic?.qth_forecast : null;
   const activeModelLabel = isHfRxActive && hfRxMeta ? packetLabel(hfRxMeta)
     : synoptic?.model_tier ?? (synoptic ? "Open-Meteo" : "—");
+  const fallback = !isHfRxActive && synoptic && requestedModel !== "auto" && synoptic.model !== requestedModel;
+  const modelHint = fallback
+    ? `${requestedModel.toUpperCase()} unavailable for this area or hour · Showing ${activeModelLabel}`
+    : "Auto uses GFS globally and a cached regional model at close zoom. HRRR and RRFS cover the contiguous US through +18h.";
   const run = modelRun(synoptic);
   const stamp = synoptic?.grid_state && synoptic.grid_state !== "fresh" ? synoptic.grid_state : "";
   const source = [activeModelLabel, Number.isFinite(run) ? "run " + utc(run) : null,
@@ -2731,14 +2763,12 @@ export const SynopticMap: React.FC<Props> = ({
     <div className="panel synoptic-panel">
       <div className="panel-head map-heading">
         <strong>{inHistory ? "Observation history" : "Synoptic map"}</strong>
-        <span title={inHistory ? "AviationWeather · Latest METAR in each UTC hour" : gridInfo} className={stamp ? "map-warn" : ""}>
-          {inHistory ? (replay.frame?.reports.length ?? 0) + " METARs · Live layers paused" : source}
-        </span>
         {isHrrrWarming && <span title="Regional model downloading">HRRR pending</span>}
         <span className="map-context" aria-live="polite">
           {inHistory ? <b>{replay.frame && utc(replay.frame.start) + " hour"}</b>
             : frameError ? <b className="map-warn">{frameError}</b>
             : mesoLoading || (!synoptic && !isHfRxActive) ? <><Loader2 size={12} className="spin" /> Loading grid</>
+            : fallback ? <b className="map-warn" title={modelHint}>{requestedModel.toUpperCase()} unavailable</b>
             : isHfRxActive ? "Packet locked"
             : isForecastMode ? <b className="map-warn">+{forecastHour}h · Live layers paused</b>
             : layers.radar && !offlineModeActive ? "Radar " + radarNote
@@ -2746,6 +2776,26 @@ export const SynopticMap: React.FC<Props> = ({
               ? `MSLP ${fmtBaro(synoptic.pressure_range.min_hpa, null, units)}–${fmtBaro(synoptic.pressure_range.max_hpa, null, units)}`
               : "No pressure grid"}
         </span>
+        <span title={inHistory ? "AviationWeather · Latest METAR in each UTC hour" : gridInfo}
+          className={stamp || fallback ? "map-warn map-source" : "map-source"}>
+          {inHistory ? (replay.frame?.reports.length ?? 0) + " METARs · Live layers paused" : source}
+        </span>
+        {!isHfRxActive && !replay.active && <select aria-label="Forecast model" className="map-model"
+          title={modelHint} value={modelChoice} onChange={event => {
+            const choice = event.target.value as MapModel;
+            abortRef.current?.abort();
+            lastVpKeyRef.current = "";
+            setFrameError("");
+            setFhrPlaying(false);
+            setViewportSynoptic(null);
+            setModelChoice(choice);
+            saveModel(choice);
+          }}>
+          <option value="auto">Auto</option>
+          <option value="gfs">GFS</option>
+          <option value="hrrr">HRRR</option>
+          <option value="rrfs">RRFS</option>
+        </select>}
       </div>
       <div
         className="map-stage" data-point-side={pointOnRight ? "right" : "left"}
@@ -2763,7 +2813,7 @@ export const SynopticMap: React.FC<Props> = ({
             open={layerOpen} setOpen={v => openPanel(v ? "layers" : null)} source={gridInfo}
             refresh={retry} details={{
               isobars: count(synoptic?.isobars.length), wind_barbs: count(synoptic?.wind_barbs.length),
-              fronts: "Derived · " + count(synoptic?.fronts.length),
+              fronts: "Estimated from temperature and wind · " + count(synoptic?.fronts.length),
               radar: radarNote, sat_ir: satNote, metar_pins: count(synoptic?.metar_pins.length),
               buoys: count(synoptic?.buoy_pins?.length), grayline: "Current sun",
               hf_rx: count(packetPins?.length), offline_map: offlineLayersReady ? "Vector coastlines" : "Loading",

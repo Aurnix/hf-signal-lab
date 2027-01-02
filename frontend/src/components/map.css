@@ -6,10 +6,18 @@
   font-size: 11px;
 }
 .synoptic-panel .map-stage { min-height: 0; container: plot / size; }
-.map-heading { min-height: 27px; gap: 12px; flex-wrap: nowrap; letter-spacing: .02em; }
+.synoptic-panel .map-heading { min-height: 29px; gap: 9px; flex-wrap: nowrap; padding-block: 3px; letter-spacing: .02em; }
 .map-heading strong { color: var(--text-value); letter-spacing: .08em; }
 .map-heading > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.map-context { margin-left: auto; display: flex; align-items: center; gap: 5px; }
+.map-context { margin-right: auto; display: flex; align-items: center; gap: 5px; }
+.map-source { flex-shrink: 0; max-width: 54%; }
+.map-model {
+  width: 74px; min-width: 74px; padding: 2px 4px; min-height: 22px;
+  font: 700 11px/1.2 var(--font-mono); color: var(--accent); background: var(--map-surface);
+  border: 1px solid var(--map-outline); border-radius: var(--radius-btn); cursor: pointer;
+}
+.map-model:hover, .map-model:focus-visible { border-color: var(--accent); }
+.map-model option { background: var(--panel); color: var(--text-value); }
 .map-warn { color: var(--warn); }
 .map-buttons, .map-sheet {
   border: 1px solid var(--map-outline);
@@ -111,7 +119,7 @@
 @container map (max-width: 750px) {
   .map-buttons :is(select, button), .fc-timeline button { padding-inline: 4px; }
   .map-hint { display: none; }
-  .map-heading { gap: 6px; }
+  .synoptic-panel .map-heading { gap: 6px; }
   .fc-steps { gap: 1px; margin-inline: 3px; }
 }
 @container map (max-width: 650px) {

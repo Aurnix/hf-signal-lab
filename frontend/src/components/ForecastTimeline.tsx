@@ -25,6 +25,7 @@ export function ForecastTimeline({ grid, hours, selected, requested, playing, lo
   const different = requested != null && Number.isFinite(time) && requested !== time;
   const cache = new Set(grid?.cached_fhrs ?? []);
   const regional = new Set(grid?.hrrr_cached_fhrs ?? []);
+  const rrfs = new Set(grid?.rrfs_cached_fhrs ?? []);
   if (replay.active) {
     const stamp = selected < 0 ? replay.frame?.start : loading ? NaN : time;
     const valid = stamp != null && Number.isFinite(stamp) ? utc(stamp) : "";
@@ -75,7 +76,7 @@ export function ForecastTimeline({ grid, hours, selected, requested, playing, lo
     <button aria-label="Next forecast frame" disabled={idx < 0 || idx === hours.length - 1} onClick={() => select(hours[idx + 1])}><ChevronRight /></button>
     <div className="fc-steps">
       {hours.map(h => {
-        const local = [cache.has(h) && "GFS", regional.has(h) && "HRRR"].filter(Boolean).join(" + ");
+        const local = [cache.has(h) && "GFS", regional.has(h) && "HRRR", rrfs.has(h) && "RRFS"].filter(Boolean).join(" + ");
         const hint = Number.isFinite(run) ? " · " + utc(run + HOUR * h) + " for this run" : "";
         return <button key={h} onClick={() => select(h)} aria-pressed={selected === h}
           title={(h ? "+" + h + " hours" : "Analysis") + hint + (local ? " · Cached lead " + local : "")}>

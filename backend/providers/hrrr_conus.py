@@ -54,6 +54,7 @@ TARGET_FIELDS: dict[str, str] = {
 
 _HRRR_STATES: dict[int, dict[str, Any]] = {}
 _ACTIVE_CYCLE: tuple[str, int] | None = None  # (ymd, cyc)
+_ANALYSIS_INDEX: tuple[str, dict[str, tuple[int, int | None]]] | None = None
 _LAST_CYCLE_CHECK: float = 0.0
 _HRRR_LOCKS: dict[int, asyncio.Lock] = {}
 _DISCOVERY_LOCK: asyncio.Lock | None = None
@@ -143,7 +144,7 @@ def _parse_idx_ranges(idx_text: str) -> dict[str, tuple[int, int | None]]:
             if rng is not None:
                 ranges["prmsl"] = rng
                 continue
-        if prmsl_fallback is None and PRESSURE_TOKENS[1] in line:
+        if prmsl_fallback is None and (PRESSURE_TOKENS[1] in line or ":MSLET:mean sea level:" in line):
             prmsl_fallback = _extract_range(i)
             continue
         for token, key in TARGET_FIELDS.items():
@@ -302,9 +303,9 @@ def _decode_raw_values(raw_bytes: bytes) -> tuple[np.ndarray, dict[str, Any]]:
 
 def _decode_hrrr_fields(raw_map: dict[str, bytes]) -> dict[str, np.ndarray]:
     """Decode and regrid all 4 HRRR surface fields with Lambert wind rotation to Earth coordinates."""
-    p_vals, geom = _decode_raw_values(raw_map["prmsl"])
+    p_vals, _ = _decode_raw_values(raw_map["prmsl"])
     t_vals, _ = _decode_raw_values(raw_map["tmp2m"])
-    u_vals, _ = _decode_raw_values(raw_map["u10"])
+    u_vals, geom = _decode_raw_values(raw_map["u10"])
     v_vals, _ = _decode_raw_values(raw_map["v10"])
 
     if geom["uv_rel"] == 1 and geom["cos_rot"] is not None and geom["sin_rot"] is not None:
@@ -333,8 +334,8 @@ def _cycle_cache_path(ymd: str, cyc: int, fhr: int = 0) -> Path:
 
 
 def _save_npz_atomic(path: Path, state: dict[str, Any]) -> None:
-    HRRR_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".hrrr_", suffix=".npz", dir=str(HRRR_CACHE_DIR))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".regional_", suffix=".npz", dir=str(path.parent))
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
@@ -357,7 +358,7 @@ def _save_npz_atomic(path: Path, state: dict[str, Any]) -> None:
             pass
         raise
 
-    trim_cache(HRRR_CACHE_DIR, "hrrr", (0, 6), _MAX_CACHE_FILES)
+    trim_cache(path.parent, path.name.split("_")[0], (0, 6), _MAX_CACHE_FILES)
 
 
 def _load_npz(path: Path) -> dict[str, Any] | None:
@@ -373,7 +374,7 @@ def _load_npz(path: Path) -> dict[str, Any] | None:
             cyc = int(d["cycle_hour"].item())
             fhr = int(d["fhr"].item())
             fetched_at = str(d["fetched_at"].item())
-        if prmsl.shape != (GRID_NY, GRID_NX):
+        if any(a.shape != (GRID_NY, GRID_NX) for a in (prmsl, tmp2m, u10, v10)):
             return None
         return {
             "cycle_id": f"{ymd}_{cyc:02d}z_f{fhr:02d}",
@@ -466,7 +467,7 @@ async def _ensure_active_cycle(
     client: httpx.AsyncClient, force_refresh: bool = False
 ) -> tuple[str, int] | None:
     """Discover the latest hourly NOAA HRRR CONUS cycle, walking back up to 8 hours."""
-    global _ACTIVE_CYCLE, _LAST_CYCLE_CHECK
+    global _ACTIVE_CYCLE, _LAST_CYCLE_CHECK, _ANALYSIS_INDEX
     now = time.monotonic()
     if _ACTIVE_CYCLE is not None and not force_refresh and (now - _LAST_CYCLE_CHECK) < _CHECK_INTERVAL_S:
         return _ACTIVE_CYCLE
@@ -476,15 +477,29 @@ async def _ensure_active_cycle(
         if _ACTIVE_CYCLE is not None and not force_refresh and (now - _LAST_CYCLE_CHECK) < _CHECK_INTERVAL_S:
             return _ACTIVE_CYCLE
 
+        _ANALYSIS_INDEX = None
         utc_now = datetime.now(timezone.utc)
         for back_h in range(0, 9):
             t = utc_now - timedelta(hours=back_h)
             cyc = t.hour
             ymd = t.strftime("%Y%m%d")
+            path = _cycle_cache_path(ymd, cyc)
+            if not force_refresh and path.exists():
+                disk = _HRRR_STATES.get(0)
+                target = f"{ymd}_{cyc:02d}z_f00"
+                if not disk or disk["cycle_id"] != target:
+                    disk = await asyncio.to_thread(_load_npz, path)
+                if disk and disk["cycle_id"] == target:
+                    _ACTIVE_CYCLE = (ymd, cyc)
+                    _HRRR_STATES[0] = disk
+                    _LAST_CYCLE_CHECK = time.monotonic()
+                    return _ACTIVE_CYCLE
             idx_url = f"{HRRR_S3_BASE}/hrrr.{ymd}/conus/hrrr.t{cyc:02d}z.wrfsfcf00.grib2.idx"
             try:
                 r = await client.get(idx_url, timeout=8.0)
-                if r.status_code == 200 and len(_parse_idx_ranges(r.text)) == 4:
+                ranges = _parse_idx_ranges(r.text) if r.status_code == 200 else {}
+                if len(ranges) == 4:
+                    _ANALYSIS_INDEX = (idx_url, ranges)
                     _ACTIVE_CYCLE = (ymd, cyc)
                     _LAST_CYCLE_CHECK = time.monotonic()
                     return _ACTIVE_CYCLE
@@ -498,6 +513,40 @@ async def _ensure_active_cycle(
                 _ACTIVE_CYCLE = (disk["cycle_ymd"], disk["cycle_hour"])
                 _HRRR_STATES[0] = disk
         return _ACTIVE_CYCLE
+
+
+async def fetch_regional_grid(
+    client: httpx.AsyncClient, grib_url: str, ranges: dict[str, tuple[int, int | None]],
+    c_ymd: str, c_cyc: int, fhr: int, cache_path: Path,
+) -> dict[str, Any]:
+    """Fetch just four surface fields from a NOAA Lambert CONUS GRIB2 file."""
+    async def fetch_range(key: str, rng: tuple[int, int | None]) -> tuple[str, bytes]:
+        start, end = rng
+        hdr = {"Range": f"bytes={start}-{end}" if end is not None else f"bytes={start}-"}
+        async with client.stream("GET", grib_url, headers=hdr, timeout=25.0) as resp:
+            if resp.status_code != 206:
+                raise ValueError(f"Missing GRIB range for {key}: HTTP {resp.status_code}")
+            data = await resp.aread()
+            if end is not None and len(data) != end - start + 1:
+                raise ValueError(f"Incomplete GRIB range for {key}")
+            return key, data
+
+    raw = await asyncio.gather(*(fetch_range(k, r) for k, r in ranges.items()))
+    decoded = await asyncio.to_thread(_decode_hrrr_fields, dict(raw))
+    cycle_id = f"{c_ymd}_{c_cyc:02d}z_f{fhr:02d}"
+    return {
+        "cycle_id": cycle_id,
+        "cycle_label": f"{c_ymd[:4]}-{c_ymd[4:6]}-{c_ymd[6:8]} {c_cyc:02d}Z",
+        "cycle_short": f"{c_cyc:02d}Z",
+        "cycle_ymd": c_ymd,
+        "cycle_hour": c_cyc,
+        "fhr": fhr,
+        "valid_time": _valid_time_iso(c_ymd, c_cyc, fhr),
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "loaded_at": time.monotonic(),
+        "cache_path": str(cache_path),
+        **decoded,
+    }
 
 
 async def ensure_hrrr_conus(
@@ -561,6 +610,9 @@ async def ensure_hrrr_conus(
                 c_ymd = t.strftime("%Y%m%d")
                 c_cyc = t.hour
                 grib_url = f"{HRRR_S3_BASE}/hrrr.{c_ymd}/conus/hrrr.t{c_cyc:02d}z.wrfsfcf{fhr:02d}.grib2"
+                if not stage_cycle and _ANALYSIS_INDEX and _ANALYSIS_INDEX[0] == f"{grib_url}.idx":
+                    chosen = (c_ymd, c_cyc, grib_url, _ANALYSIS_INDEX[1])
+                    break
                 try:
                     idx_resp = await client.get(f"{grib_url}.idx", timeout=10.0)
                     if idx_resp.status_code != 200:
@@ -584,31 +636,7 @@ async def ensure_hrrr_conus(
                     _HRRR_STATES[fhr] = disk_loaded
                     return disk_loaded
 
-            async def fetch_range(key: str, rng: tuple[int, int | None]) -> tuple[str, bytes]:
-                start, end = rng
-                hdr = {"Range": f"bytes={start}-{end}" if end is not None else f"bytes={start}-"}
-                resp = await client.get(grib_url, headers=hdr, timeout=25.0)
-                if resp.status_code not in (200, 206):
-                    raise RuntimeError(f"HRRR range fetch failed for {key}: HTTP {resp.status_code}")
-                return key, resp.content
-
-            fetched = await asyncio.gather(*(fetch_range(k, r) for k, r in ranges.items()))
-            raw_map = dict(fetched)
-            decoded = await asyncio.to_thread(_decode_hrrr_fields, raw_map)
-
-            state: dict[str, Any] = {
-                "cycle_id": cycle_id,
-                "cycle_label": f"{c_ymd[:4]}-{c_ymd[4:6]}-{c_ymd[6:8]} {c_cyc:02d}Z",
-                "cycle_short": f"{c_cyc:02d}Z",
-                "cycle_ymd": c_ymd,
-                "cycle_hour": c_cyc,
-                "fhr": fhr,
-                "valid_time": _valid_time_iso(c_ymd, c_cyc, fhr),
-                "fetched_at": datetime.now(timezone.utc).isoformat(),
-                "loaded_at": time.monotonic(),
-                "cache_path": str(cache_path),
-                **decoded,
-            }
+            state = await fetch_regional_grid(client, grib_url, ranges, c_ymd, c_cyc, fhr, cache_path)
             try:
                 await asyncio.to_thread(_save_npz_atomic, cache_path, state)
             except Exception:
@@ -741,7 +769,7 @@ def _gaussian_smooth_3x3(grid: np.ndarray, passes: int = 1) -> np.ndarray:
     return out
 
 
-def sample_hrrr_point(state: dict[str, Any], lat: float, lon: float) -> dict[str, Any] | None:
+def sample_hrrr_point(state: dict[str, Any], lat: float, lon: float, model: str = "HRRR") -> dict[str, Any] | None:
     """Bilinearly interpolate a single point from a loaded HRRR grid; returns None if outside domain."""
     lat_f = float(lat)
     lon_f = ((float(lon) + 180.0) % 360.0) - 180.0
@@ -765,7 +793,7 @@ def sample_hrrr_point(state: dict[str, Any], lat: float, lon: float) -> dict[str
         wcard = "CALM"
 
     cycle_short = state.get("cycle_short") or ""
-    source = f"HRRR 3km ({cycle_short})" if cycle_short else "HRRR 3km"
+    source = f"{model} 3km ({cycle_short})" if cycle_short else f"{model} 3km"
     return {
         "lat": round(lat_f, 4),
         "lon": round(lon_f, 4),
@@ -816,15 +844,14 @@ def slice_hrrr_region(
     c_lons = np.linspace(lon_min, lon_max, native_nx, dtype=np.float64)
 
     p_contour = _sample_hrrr_bilinear(state["prmsl"], c_lats, c_lons)
-    if not np.isfinite(p_contour).any() or float(np.isfinite(p_contour).mean()) < 0.80:
+    if not np.isfinite(p_contour).any():
         return None
-    if not np.isfinite(p_contour).all():
-        p_contour = _fill_nan_neighbors(p_contour, passes=6)
-        if not np.isfinite(p_contour).all():
-            return None
-
+    # Preserve the curved CONUS footprint. Never extend edge values offshore
+    # just to fill the rectangular viewport.
     smooth_passes = 2 if max(lat_span, lon_span) >= 8.0 else 1
     p_contour_smooth = _gaussian_smooth_3x3(p_contour, passes=smooth_passes)
+
+    p_contour_smooth[~np.isfinite(p_contour)] = np.nan
 
     b_lats = np.linspace(lat_min, lat_max, barb_ny, dtype=np.float64)
     b_lons = np.linspace(lon_min, lon_max, barb_nx, dtype=np.float64)
@@ -833,15 +860,7 @@ def slice_hrrr_region(
     t_barb = _sample_hrrr_bilinear(state["tmp2m"], b_lats, b_lons)
     u_barb = _sample_hrrr_bilinear(state["u10"], b_lats, b_lons)
     v_barb = _sample_hrrr_bilinear(state["v10"], b_lats, b_lons)
-    for arr in (p_barb, t_barb, u_barb, v_barb):
-        if not np.isfinite(arr).any() or float(np.isfinite(arr).mean()) < 0.80:
-            return None
-    p_barb = _fill_nan_neighbors(p_barb, passes=6) if not np.isfinite(p_barb).all() else p_barb
-    t_barb = _fill_nan_neighbors(t_barb, passes=6) if not np.isfinite(t_barb).all() else t_barb
-    u_barb = _fill_nan_neighbors(u_barb, passes=6) if not np.isfinite(u_barb).all() else u_barb
-    v_barb = _fill_nan_neighbors(v_barb, passes=6) if not np.isfinite(v_barb).all() else v_barb
-
-    if not all(np.isfinite(a).all() for a in (p_contour_smooth, p_barb, t_barb, u_barb, v_barb)):
+    if not (np.isfinite(p_barb) & np.isfinite(t_barb) & np.isfinite(u_barb) & np.isfinite(v_barb)).any():
         return None
 
     native_pts_in_box = max(

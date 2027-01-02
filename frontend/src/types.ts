@@ -371,6 +371,9 @@ export interface SpaceWeatherPayload {
   };
 }
 
+export type MapModel = "auto" | "gfs" | "hrrr" | "rrfs";
+export type MapObservations = Partial<Pick<SynopticPayload, "metar_pins" | "buoy_pins" | "hf_rx_pins" | "rainviewer">>;
+
 export interface SynopticPayload {
   fetched_at: string;
   center: { lat: number; lon: number };
@@ -386,6 +389,10 @@ export interface SynopticPayload {
   available_fhrs?: number[];
   cached_fhrs?: number[];
   model_tier?: string;
+  model?: Exclude<MapModel, "auto">;
+  viewport_zoom?: number;
+  rrfs_cached_fhrs?: number[];
+  rrfs_available_fhrs?: number[];
   hrrr_warming?: boolean;
   hrrr_available_fhrs?: number[];
   hrrr_cached_fhrs?: number[];

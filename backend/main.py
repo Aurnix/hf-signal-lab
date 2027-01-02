@@ -55,7 +55,9 @@ from .providers.pws import (
 from .providers.route_weather import ROUTE_PRESETS, compute_route_weather
 from .providers.space_weather import get_space_weather
 from .providers.stations import COMMS_CONTACTS, HF_WEATHER_STATIONS
-from .providers.synoptic import get_synoptic_map, get_synoptic_viewport
+from .providers.synoptic import (
+    fetch_bbox_metars, fetch_rainviewer_manifest, get_synoptic_map, get_synoptic_viewport, viewport_density,
+)
 from .providers.themes import get_theme, list_themes, save_user_theme
 from .providers.weather import get_station_weather
 from .providers.winlink_catalog import (
@@ -482,10 +484,12 @@ async def synoptic_viewport(
     lon_max: float = Query(..., ge=-360.0, le=360.0),
     zoom: float = Query(default=6.0, ge=1.0, le=20.0),
     fhr: int = Query(default=0, ge=0, le=120),
+    model: Literal["auto", "gfs", "hrrr", "rrfs"] = "auto",
+    grid_only: bool = False,
     qth_lat: float | None = Query(default=None, ge=-90.0, le=90.0),
     qth_lon: float | None = Query(default=None, ge=-180.0, le=180.0),
 ) -> dict[str, Any]:
-    """Slice global GFS 0.25° / CONUS HRRR 3km (at forecast hour fhr) or Open-Meteo grid for the current map viewport."""
+    """Select a model and slice the requested forecast hour for the map."""
     async with _use_http_client(request) as client:
         out = await get_synoptic_viewport(
             lat_min=lat_min,
@@ -493,11 +497,15 @@ async def synoptic_viewport(
             lon_min=lon_min,
             lon_max=lon_max,
             zoom=zoom,
+            model=model,
+            grid_only=grid_only,
             fhr=fhr,
             qth_lat=qth_lat,
             qth_lon=qth_lon,
             client=client,
         )
+        if grid_only:
+            return {**out, "viewport_zoom": zoom}
         try:
             out["buoy_pins"] = await get_ndbc_buoys_in_bounds(
                 lat_min, lat_max, lon_min, lon_max, limit=24, client=client
@@ -506,6 +514,36 @@ async def synoptic_viewport(
             out["buoy_pins"] = []
         out["hf_rx_pins"] = get_rx_map_pins()
         return out
+
+
+@app.get("/api/synoptic/observations")
+async def synoptic_observations(
+    request: Request,
+    lat_min: float = Query(..., ge=-85, le=85),
+    lat_max: float = Query(..., ge=-85, le=85),
+    lon_min: float = Query(..., ge=-360, le=360),
+    lon_max: float = Query(..., ge=-360, le=360),
+    zoom: float = Query(default=6, ge=1, le=20),
+    metars: bool = True,
+    buoys: bool = True,
+) -> dict[str, Any]:
+    """Retrieve live layers independently so their providers can't delay a local grid."""
+    _, _, limit, dlat, dlon = viewport_density(max(lat_max - lat_min, lon_max - lon_min), zoom)
+    async with _use_http_client(request) as client:
+        jobs = {"rainviewer": fetch_rainviewer_manifest(client)}
+        if metars:
+            jobs["metar_pins"] = fetch_bbox_metars(
+                lat_min, lon_min, lat_max, lon_max, client, max_stations=limit,
+                min_dlat=dlat, min_dlon=dlon, cache_prefix="vmetar",
+            )
+        if buoys:
+            jobs["buoy_pins"] = get_ndbc_buoys_in_bounds(
+                lat_min, lat_max, lon_min, lon_max, limit=24, client=client,
+            )
+        results = await asyncio.gather(*jobs.values(), return_exceptions=True)
+    return {"hf_rx_pins": get_rx_map_pins(), **{
+        key: value for key, value in zip(jobs, results) if not isinstance(value, BaseException)
+    }}
 
 
 @app.get("/api/locations/search")
