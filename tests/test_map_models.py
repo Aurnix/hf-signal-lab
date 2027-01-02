@@ -89,6 +89,17 @@ def test_rrfs_reuses_concurrent_download_ram_and_disk(monkeypatch, tmp_path):
     asyncio.run(check())
 
 
+def test_isobar_levels_stay_on_even_millibars_at_every_scale():
+    # A uniform gradient crosses four even pressure levels at both scales.
+    pressure = [[1001.5, 1003.5, 1005.5, 1007.5, 1009.5] for _ in range(5)]
+    for spacing in (10.0, 2.0, 0.05):
+        axis = [i * spacing for i in range(5)]
+        contours = syn.build_isobars(axis, axis, pressure, 1001.5, 1009.5)
+        assert [c["hpa"] for c in contours] == [1002, 1004, 1006, 1008]
+        assert all(c["lines"] for c in contours)
+    assert syn.build_isobars(axis, axis, [[1011.0] * 5] * 5, 1011.0, 1011.0) == []
+
+
 def test_grid_only_model_choice_and_fallback(monkeypatch):
     calls = []
     data = fields()
@@ -136,6 +147,7 @@ def test_grid_only_model_choice_and_fallback(monkeypatch):
             for model in ("rrfs", "hrrr"):
                 result = await view(model)
                 assert result["model"] == model
+                assert result["isobar_step_hpa"] == 2
                 assert result["qth_forecast"]["source"].startswith(model.upper())
                 assert result["wind_barbs"] and "gfs_cycle" not in result
                 json.dumps(result, allow_nan=False)

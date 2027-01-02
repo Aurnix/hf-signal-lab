@@ -367,16 +367,18 @@ def test_bounded_cache_eviction_and_stale_fallbacks(monkeypatch):
             assert out["grid_resolution"] == "7x9"
             assert out["grid_points"] == 63
             assert len(out["wind_barbs"]) == 63
+            assert out["isobar_step_hpa"] == 2
             assert len(out["isobars"]) >= 1
             for iso in out["isobars"]:
                 for line in iso["lines"]:
                     assert len(line) >= 3
 
             # Small mesoscale viewport (<6 deg) serves locally re-contoured cached slice during cooldown
-            # with 1 hPa isobars & zero empty-grid disappearance, and suppresses synoptic fronts
+            # with the same 2 hPa interval, and suppresses synoptic fronts
             vp = await synoptic.get_synoptic_viewport(39.0, 42.0, -79.0, -76.0, zoom=8.0, client=c)
             assert vp["grid_resolution"] in ("11x13 (cached)", "9x11", "7x9", "5x7")
             assert len(vp["wind_barbs"]) >= 35
+            assert vp["isobar_step_hpa"] == 2
             assert len(vp["isobars"]) >= 1
             assert vp["fronts"] == []
 
@@ -824,6 +826,7 @@ def test_hf_rx_store_offgrid_dashboard_and_endpoints(tmp_path, monkeypatch):
         assert dash["hf_rx_meta"]["active"] is True
         assert dash["hf_rx_meta"]["from_callsign"] == "NMC-WX"
         assert len(dash["synoptic"]["isobars"]) >= 2
+        assert dash["synoptic"]["isobar_step_hpa"] == 2
         assert len(dash["weather"]["hourly"]) >= 24
         assert dash["marine"]["available"] is True
 

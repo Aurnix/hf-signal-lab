@@ -573,30 +573,13 @@ def _reconstruct_synoptic(
     p_max = max(flat_p)
     lat_span = abs(lats[-1] - lats[0]) if ny > 1 else 0.0
     lon_span = abs(lons[-1] - lons[0]) if nx > 1 else 0.0
-    step_hpa = 4 if (max(lat_span, lon_span) > 16.0 or (p_max - p_min) > 20.0) else 2
+    wide_grid = max(lat_span, lon_span) > 16.0 or (p_max - p_min) > 20.0
 
     # Upsample 3x with synoptic's bilinear upsampler before marching squares
     up_lats, up_lons, up_pressure = synoptic_mod._upsample_grid_bilinear(
         lats, lons, p_grid, factor=3
     )
-    cell_span = min(
-        abs(up_lats[1] - up_lats[0]) if len(up_lats) > 1 else 1.0,
-        abs(up_lons[1] - up_lons[0]) if len(up_lons) > 1 else 1.0,
-    )
-    stitch_eps = max(1e-5, min(1e-3, cell_span * 0.05))
-    decimals = 4 if cell_span < 0.5 else 3
-    min_poly_len = cell_span * 0.5
-
-    start_level = int(math.floor(p_min / float(step_hpa)) * step_hpa)
-    end_level = int(math.ceil(p_max / float(step_hpa)) * step_hpa)
-    isobars: list[dict[str, Any]] = []
-    for level in range(start_level, end_level + 1, step_hpa):
-        segs = synoptic_mod._marching_squares_segments(up_lats, up_lons, up_pressure, float(level))
-        lines = synoptic_mod._stitch_segments(
-            segs, eps=stitch_eps, decimals=decimals, min_length=min_poly_len
-        )
-        if lines:
-            isobars.append({"hpa": level, "lines": lines})
+    isobars = synoptic_mod.build_isobars(up_lats, up_lons, up_pressure, p_min, p_max)
 
     # Convert wind speed/dir back to meteorological (u, v) for baroclinic front detection
     u_grid: list[list[float]] = [[0.0] * nx for _ in range(ny)]
@@ -626,7 +609,7 @@ def _reconstruct_synoptic(
     if decoded_centers:
         centers = decoded_centers
     elif ny >= 3 and nx >= 3:
-        min_prominence = 0.35 if step_hpa >= 4 else 0.25
+        min_prominence = 0.35 if wide_grid else 0.25
         centers = synoptic_mod._find_pressure_centers(lats, lons, p_grid, min_prominence=min_prominence)
     else:
         centers = []
@@ -646,7 +629,7 @@ def _reconstruct_synoptic(
         "model_tier": "HF-RX",
         "grid_resolution": f"{ny}x{nx} (HF-RX)",
         "grid_points": ny * nx,
-        "isobar_step_hpa": step_hpa,
+        "isobar_step_hpa": synoptic_mod.ISOBAR_STEP_HPA,
         "pressure_range": {"min_hpa": round(p_min, 1), "max_hpa": round(p_max, 1)},
         "isobars": isobars,
         "centers": centers,

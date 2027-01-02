@@ -106,7 +106,6 @@ export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrr
           }}
         >
           {activeModelLabel}
-          {interval ? ` · ${interval}` : ""}
         </span>
       </div>
       {isHrrrWarming && (
@@ -118,7 +117,7 @@ export function SynopticLegend({ topBarBottom, onClose, activeModelLabel, isHrrr
       {/* Isobars */}
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         <div style={{ color: "var(--text-soft)", fontWeight: 700, fontSize: 9.5, letterSpacing: "0.05em" }}>
-          ISOBARS ({display(units).pressure})
+          ISOBARS · {interval ? `Every ${interval}` : display(units).pressure}
         </div>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>

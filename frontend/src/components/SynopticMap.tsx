@@ -240,13 +240,6 @@ function fmtPreciseCoords(lat: number, lon: number): string {
   return `${Math.abs(lat).toFixed(4)}°${ns}, ${Math.abs(normLon).toFixed(4)}°${ew}`;
 }
 
-function chooseIsobarStep(latSpan: number, lonSpan: number): number {
-  const span = Math.max(latSpan, lonSpan);
-  if (span > 16) return 4;
-  if (span >= 6) return 2;
-  return 1;
-}
-
 function boundsOverlapConus(north: number, south: number, west: number, east: number): boolean {
   const wNorm = ((((west + 180) % 360) + 360) % 360) - 180;
   const eNorm = ((((east + 180) % 360) + 360) % 360) - 180;
@@ -1403,7 +1396,6 @@ export const SynopticMap: React.FC<Props> = ({
         return;
       }
 
-      const step = chooseIsobarStep(latSpan, lonSpan);
       const tier = requestedModel === "auto" ? (zoom >= 7.5 ? "regional" : "global") : requestedModel;
       const refSpan = Math.max(latSpan, lonSpan);
       const quant = refSpan > 40 ? 2.0 : refSpan > 16 ? 1.0 : refSpan >= 6 ? 0.5 : refSpan >= 2 ? 0.2 : 0.1;
@@ -1413,7 +1405,7 @@ export const SynopticMap: React.FC<Props> = ({
       const cycle = replayCycleRef.current ?? "live";
       const obsolete = (grid: SynopticPayload) => cycle === "live" && grid.model === "gfs" &&
         baseSyn?.model === "gfs" && modelRun(grid) < modelRun(baseSyn);
-      const context = `${loc.lat}:${loc.lon}:${cycle}:${step}:f${activeFhr}:${tier}:`;
+      const context = `${loc.lat}:${loc.lon}:${cycle}:f${activeFhr}:${tier}:`;
       const key = context + [latMin, latMax, lonMin, lonMax].map(q).join(":");
       const hit = recentViews.current.get(key);
       if (hit && !obsolete(hit)) {
@@ -1430,13 +1422,12 @@ export const SynopticMap: React.FC<Props> = ({
         recentViews.current.get(lastVpKeyRef.current) &&
         vpSynRef.current && !obsolete(vpSynRef.current) && lastVpKeyRef.current.startsWith(context) &&
         curFhr === activeFhr &&
-        vpSynRef.current.isobar_step_hpa === step &&
         !outsideCur &&
         !widerThanCur
       ) {
         // The server's smallest padded slice is 0.696° across. Don't
         // stretch a whole state grid over a street-level view.
-        if (step === 1 && Math.max(curLatSpan, curLonSpan) <= 0.7) return;
+        if (Math.max(curLatSpan, curLonSpan) <= 0.7) return;
         if (latSpan > curLatSpan * 0.62 && lonSpan > curLonSpan * 0.62) return;
       }
 
@@ -1813,12 +1804,10 @@ export const SynopticMap: React.FC<Props> = ({
       }[] = [];
       if (layers.isobars && synoptic.isobars?.length) {
         ctx.save();
-        const step = synoptic.isobar_step_hpa ?? 4;
-
         for (const iso of synoptic.isobars) {
           const isLow = iso.hpa <= isobarLimitsHpa.low;
           const isHigh = iso.hpa >= isobarLimitsHpa.high;
-          const isMajor = step >= 4 ? iso.hpa % 8 === 0 : iso.hpa % 4 === 0;
+          const isMajor = iso.hpa % 4 === 0;
           ctx.strokeStyle = isLow
             ? isMajor
               ? "rgba(248, 81, 73, 0.80)"

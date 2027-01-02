@@ -18,6 +18,7 @@ from .weather import c_to_f, decode_metar_conditions, kmh_to_kt
 HEADERS = {"User-Agent": "Aurnix-Skywave/1.0"}
 USE_GLOBAL_GFS = True
 USE_CONUS_HRRR = True
+ISOBAR_STEP_HPA = 2  # 2 millibars, approximately 0.06 inHg
 NEXRAD_HD_TILE_URL = (
     "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png"
 )
@@ -164,7 +165,7 @@ def _slice_cached_synoptic(
     lat_max: float,
     lon_min: float,
     lon_max: float,
-    step_hpa: int,
+    min_prominence: float,
     derive_fronts: bool,
     rv_payload: dict[str, Any],
     metar_pins: list[dict[str, Any]],
@@ -218,24 +219,7 @@ def _slice_cached_synoptic(
     p_min = min(min(r) for r in pressure_grid)
     p_max = max(max(r) for r in pressure_grid)
     up_lats, up_lons, up_pressure = _upsample_grid_bilinear(lats, lons, pressure_grid, factor=2)
-    cell_span = min(
-        abs(up_lats[1] - up_lats[0]) if len(up_lats) > 1 else 1.0,
-        abs(up_lons[1] - up_lons[0]) if len(up_lons) > 1 else 1.0,
-    )
-    stitch_eps = max(1e-5, min(1e-3, cell_span * 0.05))
-    decimals = 4 if cell_span < 0.5 else 3
-    min_poly_len = cell_span * 0.5
-
-    start_level = int(math.floor(p_min / float(step_hpa)) * step_hpa)
-    end_level = int(math.ceil(p_max / float(step_hpa)) * step_hpa)
-    isobars: list[dict[str, Any]] = []
-    for level in range(start_level, end_level + 1, step_hpa):
-        segs = _marching_squares_segments(up_lats, up_lons, up_pressure, float(level))
-        lines = _stitch_segments(segs, eps=stitch_eps, decimals=decimals, min_length=min_poly_len)
-        if lines:
-            isobars.append({"hpa": level, "lines": lines})
-
-    min_prominence = 0.35 if step_hpa >= 4 else 0.25
+    isobars = build_isobars(up_lats, up_lons, up_pressure, p_min, p_max)
     centers = _find_pressure_centers(lats, lons, pressure_grid, min_prominence=min_prominence)
     fronts = (
         _derive_baroclinic_fronts(lats, lons, temp_grid, u_grid, v_grid, centers)
@@ -261,7 +245,7 @@ def _slice_cached_synoptic(
         "hrrr_warming": False,
         "hrrr_status": hrrr_conus.get_hrrr_status(),
         "qth_forecast": None,
-        "isobar_step_hpa": step_hpa,
+        "isobar_step_hpa": ISOBAR_STEP_HPA,
         "pressure_range": {"min_hpa": round(p_min, 1), "max_hpa": round(p_max, 1)},
         "isobars": isobars,
         "centers": centers,
@@ -343,14 +327,24 @@ def _upsample_grid_bilinear(
     return up_lats, up_lons, up_grid
 
 
-def _choose_isobar_step(lat_span: float, lon_span: float) -> int:
-    """Select zoom-adaptive isobar contour interval in hPa."""
-    span = max(lat_span, lon_span)
-    if span > 16.0:
-        return 4
-    if span >= 6.0:
-        return 2
-    return 1
+def build_isobars(
+    lats: list[float], lons: list[float], pressure: list[list[float]],
+    p_min: float, p_max: float, *, stitch_factor: float = 0.05,
+) -> list[dict[str, Any]]:
+    """Use the same even hPa levels on all charts, regardless of zoom or display units."""
+    if len(lats) < 2 or len(lons) < 2:
+        return []
+    cell_span = min(abs(lats[1] - lats[0]), abs(lons[1] - lons[0]))
+    stitch_eps = max(1e-5, min(1e-3, cell_span * stitch_factor))
+    decimals = 4 if cell_span < 0.5 else 3
+    first = math.ceil(p_min / ISOBAR_STEP_HPA) * ISOBAR_STEP_HPA
+    isobars = []
+    for level in range(first, math.floor(p_max) + 1, ISOBAR_STEP_HPA):
+        segs = _marching_squares_segments(lats, lons, pressure, float(level))
+        lines = _stitch_segments(segs, eps=stitch_eps, decimals=decimals, min_length=cell_span * 0.5)
+        if lines:
+            isobars.append({"hpa": level, "lines": lines})
+    return isobars
 
 
 def _marching_squares_segments(
@@ -956,7 +950,7 @@ async def _build_synoptic_payload(
     lon_max: float,
     ny: int,
     nx: int,
-    step_hpa: int,
+    min_prominence: float,
     metar_max: int,
     metar_dlat: float,
     metar_dlon: float,
@@ -1096,24 +1090,7 @@ async def _build_synoptic_payload(
         up_lats, up_lons, up_pressure = _upsample_grid_bilinear(
             lats, lons, pressure_grid, factor=upsample_factor
         )
-        cell_span = min(
-            abs(up_lats[1] - up_lats[0]) if len(up_lats) > 1 else 1.0,
-            abs(up_lons[1] - up_lons[0]) if len(up_lons) > 1 else 1.0,
-        )
-        stitch_eps = max(1e-5, min(1e-3, cell_span * 0.05))
-        decimals = 4 if cell_span < 0.5 else 3
-        min_poly_len = cell_span * 0.5
-
-        start_level = int(math.floor(p_min / float(step_hpa)) * step_hpa)
-        end_level = int(math.ceil(p_max / float(step_hpa)) * step_hpa)
-        isobars: list[dict[str, Any]] = []
-        for level in range(start_level, end_level + 1, step_hpa):
-            segs = _marching_squares_segments(up_lats, up_lons, up_pressure, float(level))
-            lines = _stitch_segments(segs, eps=stitch_eps, decimals=decimals, min_length=min_poly_len)
-            if lines:
-                isobars.append({"hpa": level, "lines": lines})
-
-        min_prominence = 0.35 if step_hpa >= 4 else 0.25
+        isobars = build_isobars(up_lats, up_lons, up_pressure, p_min, p_max)
         centers = _find_pressure_centers(lats, lons, pressure_grid, min_prominence=min_prominence)
         fronts = (
             _derive_baroclinic_fronts(lats, lons, temp_grid, u_grid, v_grid, centers)
@@ -1148,7 +1125,7 @@ async def _build_synoptic_payload(
         "hrrr_warming": False,
         "hrrr_status": hrrr_conus.get_hrrr_status(),
         "qth_forecast": None,
-        "isobar_step_hpa": step_hpa,
+        "isobar_step_hpa": ISOBAR_STEP_HPA,
         "pressure_range": {"min_hpa": round(p_min, 1) if p_min is not None else None,
                            "max_hpa": round(p_max, 1) if p_max is not None else None},
         "isobars": isobars,
@@ -1180,7 +1157,7 @@ async def _build_from_gridded_slice(
     lat_max: float,
     lon_min: float,
     lon_max: float,
-    step_hpa: int,
+    min_prominence: float,
     metar_max: int,
     metar_dlat: float,
     metar_dlon: float,
@@ -1230,24 +1207,7 @@ async def _build_from_gridded_slice(
     pressures = [p for row in c_press for p in row if math.isfinite(p)]
     p_min, p_max = min(pressures), max(pressures)
 
-    cell_span = min(
-        abs(c_lats[1] - c_lats[0]) if len(c_lats) > 1 else 0.25,
-        abs(c_lons[1] - c_lons[0]) if len(c_lons) > 1 else 0.25,
-    )
-    stitch_eps = max(1e-5, min(1e-3, cell_span * 0.06))
-    decimals = 4 if cell_span < 0.5 else 3
-    min_poly_len = cell_span * 0.5
-
-    start_level = int(math.floor(p_min / float(step_hpa)) * step_hpa)
-    end_level = int(math.ceil(p_max / float(step_hpa)) * step_hpa)
-    isobars: list[dict[str, Any]] = []
-    for level in range(start_level, end_level + 1, step_hpa):
-        segs = _marching_squares_segments(c_lats, c_lons, c_press, float(level))
-        lines = _stitch_segments(segs, eps=stitch_eps, decimals=decimals, min_length=min_poly_len)
-        if lines:
-            isobars.append({"hpa": level, "lines": lines})
-
-    min_prominence = 0.35 if step_hpa >= 4 else 0.25
+    isobars = build_isobars(c_lats, c_lons, c_press, p_min, p_max, stitch_factor=0.06)
     centers = _find_pressure_centers(b_lats, b_lons, b_press, min_prominence=min_prominence)
     wind_barbs: list[dict[str, Any]] = []
     for j, lt in enumerate(b_lats):
@@ -1292,7 +1252,7 @@ async def _build_from_gridded_slice(
         "qth_forecast": qth_forecast,
         "grid_resolution": grid_resolution,
         "grid_points": sl["native_points"],
-        "isobar_step_hpa": step_hpa,
+        "isobar_step_hpa": ISOBAR_STEP_HPA,
         "pressure_range": {"min_hpa": round(p_min, 1), "max_hpa": round(p_max, 1)},
         "isobars": isobars,
         "centers": centers,
@@ -1318,7 +1278,7 @@ async def _build_from_gfs_global(
     lon_max: float,
     barb_ny: int,
     barb_nx: int,
-    step_hpa: int,
+    min_prominence: float,
     metar_max: int,
     metar_dlat: float,
     metar_dlon: float,
@@ -1351,7 +1311,7 @@ async def _build_from_gfs_global(
         lat_max=lat_max,
         lon_min=lon_min,
         lon_max=lon_max,
-        step_hpa=step_hpa,
+        min_prominence=min_prominence,
         metar_max=metar_max,
         metar_dlat=metar_dlat,
         metar_dlon=metar_dlon,
@@ -1411,7 +1371,7 @@ async def get_synoptic_map(
                     lon_max=lon_max,
                     barb_ny=13,
                     barb_nx=17,
-                    step_hpa=4,
+                    min_prominence=0.35,
                     metar_max=36,
                     metar_dlat=0.9,
                     metar_dlon=1.25,
@@ -1436,7 +1396,7 @@ async def get_synoptic_map(
             lon_max=lon_max,
             ny=13,
             nx=17,
-            step_hpa=4,
+            min_prominence=0.35,
             metar_max=36,
             metar_dlat=0.9,
             metar_dlon=1.25,
@@ -1467,7 +1427,7 @@ async def get_synoptic_map(
                 lon_max=lon_max,
                 ny=7,
                 nx=9,
-                step_hpa=4,
+                min_prominence=0.35,
                 metar_max=36,
                 metar_dlat=0.9,
                 metar_dlon=1.25,
@@ -1535,11 +1495,11 @@ async def get_synoptic_viewport(
     fhr_norm = gfs_global.normalize_fhr(fhr)
     raw_lat_span = max(0.0, lat_max - lat_min)
     raw_lon_span = max(0.0, lon_max - lon_min)
-    step_hpa = _choose_isobar_step(raw_lat_span, raw_lon_span)
     c_lat = 0.5 * (lat_min + lat_max)
     c_lon = 0.5 * (lon_min + lon_max)
     c_lon_norm = ((c_lon + 180.0) % 360.0) - 180.0
     ref_span = max(raw_lat_span, raw_lon_span)
+    min_prominence = 0.35 if ref_span > 16.0 else 0.25
     derive_fronts = 6.0 <= ref_span <= 85.0
 
     pt_lat = qth_lat if qth_lat is not None and qth_lon is not None else c_lat
@@ -1595,7 +1555,7 @@ async def get_synoptic_viewport(
                             sl, center_lat=c_lat, center_lon=c_lon_norm,
                             lat_min=sl["contour_lats"][0], lat_max=sl["contour_lats"][-1],
                             lon_min=sl["contour_lons"][0], lon_max=sl["contour_lons"][-1],
-                            step_hpa=step_hpa, metar_max=metar_max, metar_dlat=metar_dlat,
+                            min_prominence=min_prominence, metar_max=metar_max, metar_dlat=metar_dlat,
                             metar_dlon=metar_dlon, metar_prefix="vmetar",
                             fronts=_model_fronts(state, True, g_lat_min, g_lat_max, g_lon_min, g_lon_max),
                             include_live_metars=(fhr == 0), client=client, overlays=overlays,
@@ -1624,7 +1584,7 @@ async def get_synoptic_viewport(
                     lon_max=g_lon_max,
                     barb_ny=barb_ny,
                     barb_nx=barb_nx,
-                    step_hpa=step_hpa,
+                    min_prominence=min_prominence,
                     metar_max=metar_max,
                     metar_dlat=metar_dlat,
                     metar_dlon=metar_dlon,
@@ -1655,7 +1615,7 @@ async def get_synoptic_viewport(
         def _q(val: float) -> float:
             return round(round(val / quant) * quant, 2)
 
-        cache_key = f"synvp:{_q(q_lat_min)}:{_q(q_lat_max)}:{_q(q_lon_min)}:{_q(q_lon_max)}:{step_hpa}"
+        cache_key = f"synvp:{_q(q_lat_min)}:{_q(q_lat_max)}:{_q(q_lon_min)}:{_q(q_lon_max)}:{min_prominence}"
         cached = _cache_get(cache_key, 360.0)
         if cached is not None:
             return {**cached, "grayline": grayline_terminator()}
@@ -1696,7 +1656,7 @@ async def get_synoptic_viewport(
                 lat_max=q_lat_max,
                 lon_min=q_lon_min,
                 lon_max=q_lon_max,
-                step_hpa=step_hpa,
+                min_prominence=min_prominence,
                 derive_fronts=derive_fronts,
                 rv_payload=rv_p,
                 metar_pins=mp,
@@ -1713,7 +1673,7 @@ async def get_synoptic_viewport(
             lon_max=q_lon_max,
             ny=vp_ny,
             nx=vp_nx,
-            step_hpa=step_hpa,
+            min_prominence=min_prominence,
             metar_max=metar_max,
             metar_dlat=metar_dlat,
             metar_dlon=metar_dlon,
@@ -1741,7 +1701,7 @@ async def get_synoptic_viewport(
                 lat_max=q_lat_max,
                 lon_min=q_lon_min,
                 lon_max=q_lon_max,
-                step_hpa=step_hpa,
+                min_prominence=min_prominence,
                 derive_fronts=derive_fronts,
                 rv_payload=out["rainviewer"],
                 metar_pins=out["metar_pins"],
@@ -1758,7 +1718,7 @@ async def get_synoptic_viewport(
                 lon_max=q_lon_max,
                 ny=5,
                 nx=7,
-                step_hpa=step_hpa,
+                min_prominence=min_prominence,
                 metar_max=metar_max,
                 metar_dlat=metar_dlat,
                 metar_dlon=metar_dlon,
