@@ -2,6 +2,10 @@
 
 Skywave is a desktop workstation for local weather, HF propagation, off-grid forecasts and simulated communications. It continues HF Signal Lab on the same station files in `~/.hf-signal-lab` and the same packet formats. See [Local storage](#local-storage) for browser profiles and notebook upgrades.
 
+## 2.7 kHz HF bench
+
+Run `python app.py --hf-bench --web` to open the standalone [Fireball bench and field log](HF_BENCH.md) on port 8768. From the workstation or focused desk, press **K** and search **HF WAV**. Compare four waveforms, time a sustained transfer, inspect a return window, check the audio passband and recover missing data from a second recording. The local bench requires the matching Fireball modem. It never plays audio, keys a transmitter or changes the mailbox.
+
 ## Mail & Channels
 
 Open **Mail (5)** and **Channels (6)** to use [Fireball Network](NETWORK.md). Queue callsign mail, chat in threads, send a photo preview, carry a file between stations and collect delivery receipts without a Winlink account. Open **K → Trusted IP mailbox** for a one-time exchange or an optional 15-minute live link with an approved node.
@@ -26,7 +30,7 @@ For the native WebView2 window run `.\launch.bat`. For a local server use `.\lau
 
 ## Local storage
 
-- The native Windows app uses separate browser profiles in `~/.hf-signal-lab/webview/station` and `~/.hf-signal-lab/webview/mail`. WebView2 offers Save As for downloads. With `--web`, your browser handles storage and downloads. Browser data belongs to the current profile, host and port.
+- The native Windows app uses separate browser profiles under `~/.hf-signal-lab/webview/` for `station`, `mail` and `hf-bench`. WebView2 offers Save As for downloads. With `--web`, your browser handles storage and downloads. Browser data belongs to the current profile, host and port.
 - Run `.\launch.bat --private` for a temporary embedded browser profile. Native practice uses one automatically. This leaves ordinary station files, mail, backend caches and saved downloads in place.
 - Each browser origin shares one DX notebook across station callsigns. The first successful edit copies the existing v1 book into v2, including the edit. Older builds keep using v1. Later edits to those two copies stay separate. Save important notes before clearing browser data.
 

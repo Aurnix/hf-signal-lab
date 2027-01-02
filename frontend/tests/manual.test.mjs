@@ -19,6 +19,9 @@ test("search favors the control name, supports multiple terms and clears", () =>
   assert.equal(matchingTopics("Skywave Mail")[0].id, "native-mail");
   assert.equal(matchingTopics("Station overview")[0].id, "overview");
   assert.equal(matchingTopics("record attempt")[0].id, "book");
+  assert.equal(matchingTopics("Record   attempt")[0].id, "book");
+  assert.equal(matchingTopics("HF bench")[0].id, "hf-bench");
+  assert.equal(matchingTopics("Inspect WAV")[0].id, "hf-bench");
   assert.equal(matchingTopics("route planner")[0].id, "route");
   assert.equal(matchingTopics("bulletin reader")[0].id, "catalog");
   assert.equal(matchingTopics("star section")[0].id, "catalog");

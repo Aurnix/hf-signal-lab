@@ -31,8 +31,11 @@ def main(argv: list[str] | None = None) -> int:
                       help="Local Mail & Channels with saved stations (loopback only)")
     mode.add_argument("--network-lab", action="store_true",
                       help="Practice Mail & Channels with disposable stations (loopback only)")
+    mode.add_argument("--hf-bench", action="store_true",
+                      help="Open the isolated 2.7 kHz HF bench and field log (loopback only)")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 for LAN PWS push)")
-    parser.add_argument("--port", type=int, help="HTTP port (default 8765, --mail 8766, --network-lab 8767)")
+    parser.add_argument("--port", type=int,
+                        help="HTTP port (default 8765, --mail 8766, --network-lab 8767, --hf-bench 8768)")
     parser.add_argument("--web", action="store_true", help="Open in default browser instead of native window")
     parser.add_argument("--server-only", action="store_true", help="Run backend server only (no UI window)")
     parser.add_argument("--debug", action="store_true", help="Enable WebView DevTools")
@@ -40,17 +43,21 @@ def main(argv: list[str] | None = None) -> int:
                         help="Discard native browser storage on exit (always on in practice). "
                              "Does not remove station files, settings or saved downloads.")
     args = parser.parse_args(argv)
-    desk = args.mail or args.network_lab
+    desk = args.mail or args.network_lab or args.hf_bench
     if desk and args.host != "127.0.0.1":
-        parser.error("Mail & Channels modes require --host 127.0.0.1")
+        parser.error("Mail & Channels and the HF bench require --host 127.0.0.1")
     if args.port is None:
-        args.port = 8767 if args.network_lab else 8766 if args.mail else 8765
+        args.port = 8768 if args.hf_bench else 8767 if args.network_lab else 8766 if args.mail else 8765
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
 
     application = "backend.main:app"
     title = "Aurnix Skywave — Weather Station v1.0.0-beta"
-    if desk:
+    if args.hf_bench:
+        from backend.mail_app import create_hf_app
+        application = create_hf_app()
+        title = "Aurnix Skywave — Fireball HF bench"
+    elif desk:
         from backend.mail_app import create_app
         application = create_app(practice=args.network_lab)
         title = "Aurnix Skywave — Mail & Channels" + (" · Practice" if args.network_lab else "")
@@ -100,9 +107,8 @@ def main(argv: list[str] | None = None) -> int:
         private = args.network_lab or args.private
         # Never point a disposable webview at a persistent directory. The
         # renderer may delete the entire private profile on shutdown.
-        storage = None if private else str(
-            Path.home() / ".hf-signal-lab" / "webview" / ("mail" if args.mail else "station")
-        )
+        profile = "hf-bench" if args.hf_bench else "mail" if args.mail else "station"
+        storage = None if private else str(Path.home() / ".hf-signal-lab" / "webview" / profile)
         webview.create_window(
             title=title,
             url=url,

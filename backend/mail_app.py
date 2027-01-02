@@ -1,4 +1,4 @@
-"""Loopback-only Mail & Channels. No weather, Internet or radio startup tasks."""
+"""Loopback-only desks. No weather, Internet or radio startup tasks."""
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .providers import network
+from .providers import hf_bench, network
 from .providers.wx_bundle import decode_wx_grid_v2
 
 DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
@@ -72,6 +72,7 @@ def create_app(*, practice: bool = False) -> FastAPI:
                   openapi_url=None, docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     app.include_router(network.router, dependencies=[Depends(check_storage)])
+    app.include_router(hf_bench.router, dependencies=[Depends(check_storage)])
 
     @app.get("/api/health", dependencies=[Depends(check_storage)])
     def health():
@@ -84,11 +85,28 @@ def create_app(*, practice: bool = False) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    return _with_frontend(app, "mail.html", "Mail & Channels")
+
+
+def create_hf_app() -> FastAPI:
+    """A standalone lab with no station, mailbox, rig or dashboard endpoints."""
+    app = FastAPI(title="Skywave HF bench", openapi_url=None, docs_url=None, redoc_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+    app.include_router(hf_bench.router)
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok"}
+
+    return _with_frontend(app, "hf.html", "HF bench")
+
+
+def _with_frontend(app: FastAPI, filename: str, name: str) -> FastAPI:
     @app.get("/")
     def index():
-        page = DIST / "mail.html"
+        page = DIST / filename
         if not page.is_file():
-            raise HTTPException(503, "Mail & Channels is missing. Build the Skywave frontend.")
+            raise HTTPException(503, f"{name} is missing. Build the Skywave frontend.")
         return FileResponse(page, headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": (

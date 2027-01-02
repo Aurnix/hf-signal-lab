@@ -112,6 +112,38 @@ def test_restricted_static_routes_and_weather_decode():
         assert c.post("/api/wx-bundle/decode", json={"wire_b64": "invalid!"}).status_code == 400
 
 
+def test_hf_only_desk_has_no_station_lifespan_or_routes(monkeypatch):
+    dist = mail_app.DIST
+    dist.mkdir()
+    (dist / "mail.html").write_text("desk")
+    monkeypatch.setattr(network_practice, "practice", lambda: pytest.fail("No practice stations"))
+    with client(mail_app.create_hf_app()) as c:
+        assert c.get("/").status_code == 503
+        (dist / "hf.html").write_text("lab")
+        page = c.get("/")
+        assert page.text == "lab" and "connect-src 'self'" in page.headers["content-security-policy"]
+        assert c.get("/api/health").json() == {"status": "ok"}
+        assert c.post("/api/hf-bench/status", json={}).status_code == 200
+        for path in (STATION, "/api/wx-bundle/decode", "/api/hf-rx/ingest"):
+            assert c.post(path, json={}).status_code == 404
+        for path in ("/mail.html", "/api/rig/status", "/api/config", "/api/dashboard", "/docs"):
+            assert c.get(path).status_code == 404
+        assert not config_store.CONFIG_PATH.exists() and not network.ROOT.exists()
+
+
+def test_hf_only_launcher(monkeypatch):
+    config = []
+    monkeypatch.setattr(launcher.uvicorn.Server, "run", lambda server: config.append(server.config))
+    assert launcher.main(["--hf-bench", "--server-only"]) == 0
+    cfg, = config
+    assert cfg.port == 8768 and cfg.host == "127.0.0.1"
+    assert cfg.app.title == "Skywave HF bench" and not cfg.proxy_headers
+    for args in (["--host", "0.0.0.0"], ["--network-lab"], ["--mail"], ["--port", "65536"]):
+        with pytest.raises(SystemExit) as error:
+            launcher.main(["--hf-bench", *args])
+        assert error.value.code == 2
+
+
 @pytest.mark.parametrize("hub", [False, True])
 def test_practice_isolated_for_full_lifetime(monkeypatch, hub):
     root, config = network.ROOT, os.environ[CONFIG]

@@ -67,6 +67,15 @@
 .fn-dialog header,.fn-dialog header>div,.fn-dialog footer,.fn-dialog nav { display:flex; gap:10px; align-items:center; flex:none; }
 .fn-dialog header { justify-content:space-between; padding:14px 20px 8px; }
 .fn-dialog header svg { color:var(--accent); }
+.fn-dialog header .fn-bench { margin-left:auto; font-size:13px; color:var(--accent); border-color:var(--border); }
+@media(max-width:460px) {
+  .fn-dialog header:has(.fn-bench) { gap:6px; }
+  .fn-dialog header:has(.fn-bench) strong,.fn-dialog header .fn-bench svg { display:none; }
+  .fn-dialog header .fn-bench,.fn-dialog header .fn-bench+button { padding:3px 5px; min-height:30px; }
+}
+@media(max-width:340px) {
+  .fn-dialog header:has(.fn-bench)>div>svg { display:none; }
+}
 .fn-dialog h2,.fn-dialog h3,.fn-dialog h4,.fn-dialog p { margin:0; letter-spacing:normal; }
 .fn-dialog h2 { font:680 19px/1.3 var(--sky-face); color:var(--text-value); }
 .fn-dialog h3 { font-size:17px; color:var(--text-value); }

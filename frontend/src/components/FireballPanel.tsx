@@ -5,6 +5,7 @@ import { burstTiming, codecLabel, controlLabel, directBaseline, directLabels, fa
   type DirectMode, type ModemStatus, type Trial } from "../fireball";
 import { useWorkspaceState } from "../workspace";
 import { showTopic } from "../manual";
+import { useHFBench } from "../hfBench/Host";
 import "./fireball.css";
 
 type Sample = NonNullable<ReturnType<typeof toSample>>;
@@ -150,6 +151,7 @@ function Result({ trial: t, trials }: {trial: Trial; trials: Trial[]}) {
 }
 
 export function FireballPanel({ frame, source, apply, hasSample }: Props) {
+  const openBench = useHFBench();
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const [status, setStatus] = useState<ModemStatus | null>(null);
@@ -312,6 +314,7 @@ export function FireballPanel({ frame, source, apply, hasSample }: Props) {
     </button>
     <dialog className="display-dialog fb-panel" aria-labelledby={title} ref={dialog} data-help="fireball">
       <header><h2 id={title}>Fireball · Loopback lab</h2>
+        <button className="chrome-btn" disabled={busy} aria-haspopup="dialog" onClick={openBench}>2.7 kHz HF bench</button>
         <button className="chrome-btn" onClick={() => showTopic("fireball")}>Setup &amp; help</button>
         <button className="chrome-btn" aria-label="Close Fireball" onClick={() => dialog.current?.close()}><X size={15}/></button>
       </header>

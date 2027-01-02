@@ -11,6 +11,8 @@ import app as launcher
 @pytest.mark.parametrize("args,profile", [
     ([], "station"),
     (["--mail"], "mail"),
+    (["--hf-bench"], "hf-bench"),
+    (["--hf-bench", "--private"], None),
     (["--network-lab"], None),
     (["--private"], None),
     (["--mail", "--private"], None),

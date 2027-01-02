@@ -16,6 +16,7 @@ import { TransferMeters, TransferProgress } from "./TransferProgress";
 import { pendingHF, savePendingHF } from "./resumeSettings";
 import type { ExchangeTarget } from "./types";
 import { useWorkspaceState } from "../workspace";
+import { useHFBench } from "../hfBench/Host";
 
 const pages = [
   ["Exchange", ArrowRightLeft], ["Files", HardDrive], ["IP node", Globe], ["Routing", Route],
@@ -68,6 +69,7 @@ function DeviceNotice() {
 }
 
 export function Exchange(props: Props) {
+  const openBench = useHFBench();
   const {station: s, profiles, modem, link, setLink, switchTo, reload, close} = props;
   const me = s.callsign;
   const ref = useRef<HTMLDialogElement>(null);
@@ -200,6 +202,9 @@ export function Exchange(props: Props) {
     onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
     <header>
       <div><Network size={22}/><h2 id="fn-title">Fireball Network</h2><strong>{me}</strong></div>
+      <button className="fn-bench" disabled={!!busy} aria-haspopup="dialog" title="2.7 kHz HF simulations and WAV tools" onClick={openBench}>
+        <RadioTower size={15}/>HF bench
+      </button>
       <button type="button" title="Close" aria-label="Close network" disabled={!!busy} onClick={close}><X size={18}/></button>
     </header>
     {props.live.state && <LivePanel {...props.live}/>}
